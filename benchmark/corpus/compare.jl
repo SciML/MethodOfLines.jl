@@ -1,0 +1,77 @@
+# Compare two aggregated result files: ratios new/old, flagging changes beyond THRESHOLD.
+#
+#   forge julia --project=benchmark/corpus benchmark/corpus/compare.jl OLD.json NEW.json [THRESHOLD=0.05]
+#
+# Ratio > 1 means NEW is slower or allocates more. Exit status 1 if any metric regressed.
+
+using JSON
+
+const WALL_PHASES = ["discretize", "symbolic_discretize", "dae_problem", "mtkcompile", "ode_problem", "solve"]
+const E2E_PHASES = ["discretize", "mtkcompile", "ode_problem", "solve"]
+const RHS_PHASES = ["rhs_discretize", "rhs_ode"]
+
+function metrics(sys)
+    m = Dict{String, Float64}()
+    for ph in WALL_PHASES
+        p = get(sys["phases"], ph, nothing)
+        p === nothing && continue
+        p["cold"] === nothing || (m["$ph cold s"] = p["cold"]["wall_s"])
+        if p["warm"] !== nothing
+            m["$ph warm s"] = p["warm"]["wall_s"]
+            m["$ph warm bytes"] = p["warm"]["bytes"]
+        end
+    end
+    for which in ("cold", "warm")
+        ps = [get(sys["phases"], ph, nothing) for ph in E2E_PHASES]
+        if all(p -> p !== nothing && p[which] !== nothing, ps)
+            m["END-TO-END $which s"] = sum(p[which]["wall_s"] for p in ps)
+        end
+    end
+    for ph in RHS_PHASES
+        p = get(sys["phases"], ph, nothing)
+        p === nothing && continue
+        m["$ph median ns"] = p["median_ns"]
+        m["$ph allocs"] = p["allocs"]
+    end
+    return m
+end
+
+function main(old_file, new_file, threshold = 0.05)
+    old = JSON.parsefile(old_file)["systems"]
+    new = JSON.parsefile(new_file)["systems"]
+    regressions = 0
+    totals_old = Dict{String, Float64}()
+    totals_new = Dict{String, Float64}()
+    println(rpad("system", 28), rpad("metric", 28), lpad("old", 14), lpad("new", 14), lpad("ratio", 9), "  flag")
+    for name in sort(collect(intersect(keys(old), keys(new))))
+        mo, mn = metrics(old[name]), metrics(new[name])
+        for k in sort(collect(intersect(keys(mo), keys(mn))))
+            a, b = mo[k], mn[k]
+            totals_old[k] = get(totals_old, k, 0.0) + a
+            totals_new[k] = get(totals_new, k, 0.0) + b
+            ratio = a == 0 ? (b == 0 ? 1.0 : Inf) : b / a
+            flag = ratio > 1 + threshold ? "REGRESSION" : ratio < 1 - threshold ? "improved" : ""
+            flag == "REGRESSION" && (regressions += 1)
+            # skip the quiet rows to keep the table readable
+            isempty(flag) && !startswith(k, "END-TO-END") && continue
+            println(rpad(name, 28), rpad(k, 28), lpad(string(round(a; sigdigits = 4)), 14), lpad(string(round(b; sigdigits = 4)), 14), lpad(string(round(ratio; digits = 3)), 9), "  ", flag)
+        end
+    end
+    println("\nTotals over systems present in both files (sum of each metric):")
+    for k in sort(collect(keys(totals_old)))
+        a, b = totals_old[k], totals_new[k]
+        ratio = a == 0 ? (b == 0 ? 1.0 : Inf) : b / a
+        flag = ratio > 1 + threshold ? "REGRESSION" : ratio < 1 - threshold ? "improved" : ""
+        println(rpad("TOTAL", 28), rpad(k, 28), lpad(string(round(a; sigdigits = 4)), 14), lpad(string(round(b; sigdigits = 4)), 14), lpad(string(round(ratio; digits = 3)), 9), "  ", flag)
+    end
+    for name in setdiff(keys(old), keys(new))
+        println("only in OLD: $name")
+    end
+    for name in setdiff(keys(new), keys(old))
+        println("only in NEW: $name")
+    end
+    println("\n$regressions per-system metric(s) regressed by more than $(round(Int, 100threshold))%")
+    return regressions == 0 ? 0 : 1
+end
+
+abspath(PROGRAM_FILE) == @__FILE__() && exit(main(ARGS[1], ARGS[2], length(ARGS) >= 3 ? parse(Float64, ARGS[3]) : 0.05))

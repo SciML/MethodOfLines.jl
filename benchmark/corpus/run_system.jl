@@ -1,0 +1,132 @@
+# Measure one corpus system in this (fresh) process and write one JSON file.
+#
+#   forge julia --project=benchmark/corpus benchmark/corpus/run_system.jl NAME OUT.json [PROFILE_DIR]
+#
+# Every phase runs twice: the first call ("cold") includes compilation of whatever that
+# phase has not yet compiled in this process, the second ("warm") is steady state. Phases
+# run in order, so a phase's cold number only contains the compilation not already paid
+# by an earlier phase (symbolic_discretize and dae_problem are warm after `discretize`).
+# With PROFILE_DIR, flat profiles of the warm phases are written there as well.
+
+using BenchmarkTools, JSON, Profile, Pkg
+using SciMLBase, ModelingToolkit, MethodOfLines
+using OrdinaryDiffEqSSPRK: SSPRK33
+
+include("systems.jl")
+include("profiling.jl")
+
+const SKIP_WARM_AFTER_S = 300.0   # do not repeat a phase whose first call took longer
+
+stats(t) = (;
+    wall_s = t.time, bytes = t.bytes, gc_s = t.gctime,
+    compile_s = t.compile_time, recompile_s = t.recompile_time,
+)
+
+const PHASES = Dict{String, Any}()
+const ERRORS = Dict{String, String}()
+const WARM_CALLS = Dict{String, Function}()
+
+# Run `f` twice, record both timings, and return the first result (nothing on error).
+function phase!(name, f)
+    try
+        GC.gc()
+        t1 = @timed f()
+        entry = Dict{String, Any}("cold" => stats(t1), "warm" => nothing)
+        if t1.time < SKIP_WARM_AFTER_S
+            GC.gc()
+            entry["warm"] = stats(@timed f())
+        end
+        PHASES[name] = entry
+        WARM_CALLS[name] = f
+        println(
+            stderr, "  $name: cold $(round(t1.time; digits = 3)) s, warm ",
+            entry["warm"] === nothing ? "skipped" : "$(round(entry["warm"].wall_s; digits = 3)) s"
+        )
+        return t1.value
+    catch e
+        ERRORS[name] = sprint(showerror, e)[1:min(end, 2000)]
+        println(stderr, "  $name FAILED: ", first(ERRORS[name], 300))
+        return nothing
+    end
+end
+
+function rhs_phase!(name, prob)
+    prob === nothing && return
+    try
+        u0 = copy(prob.u0)
+        p = prob.p
+        if prob isa SciMLBase.DAEProblem
+            du0 = copy(prob.du0)
+            res = similar(u0)
+            f = prob.f
+            call = () -> f(res, du0, u0, p, 0.0)
+        else
+            du = similar(u0)
+            f = prob.f
+            call = () -> f(du, u0, p, 0.0)
+        end
+        call()
+        b = @benchmark $call() samples = 200 evals = 1 seconds = 3
+        PHASES[name] = Dict(
+            "median_ns" => median(b).time, "min_ns" => minimum(b).time,
+            "allocs" => b.allocs, "bytes" => b.memory, "samples" => length(b.times),
+        )
+        WARM_CALLS[name] = call
+        println(stderr, "  $name: median $(round(median(b).time / 1.0e3; digits = 2)) us, allocs $(b.allocs)")
+    catch e
+        ERRORS[name] = sprint(showerror, e)[1:min(end, 2000)]
+        println(stderr, "  $name FAILED: ", first(ERRORS[name], 300))
+    end
+    return
+end
+
+function package_versions()
+    keep = (
+        "MethodOfLines", "ModelingToolkit", "ModelingToolkitBase", "Symbolics", "SymbolicUtils",
+        "PDEBase", "SciMLBase", "DiffEqBase", "OrdinaryDiffEqCore", "OrdinaryDiffEqSSPRK", "SymbolicIndexingInterface",
+    )
+    return Dict(d.name => string(d.version) for (_, d) in Pkg.dependencies() if d.name in keep && d.version !== nothing)
+end
+
+function main(name, out, profile_dir)
+    haskey(SYSTEMS, name) || error("unknown system $name; known: $(sort(collect(keys(SYSTEMS))))")
+    println(stderr, "== $name")
+    (; pdesys, disc, dt) = SYSTEMS[name]()
+
+    prob = phase!("discretize", () -> discretize(pdesys, disc))
+    sys_tspan = phase!("symbolic_discretize", () -> symbolic_discretize(pdesys, disc))
+    sys_tspan === nothing && return finish(name, out, prob, nothing, profile_dir)
+    sys, tspan = sys_tspan
+
+    # `discretize` builds a DAEProblem straight from the symbolic system; staggered
+    # grids go through mtkcompile inside `discretize` instead, so there is no such phase.
+    dae_called = prob isa SciMLBase.DAEProblem
+    dae_called && phase!("dae_problem", () -> MethodOfLines._dae_problem(sys, tspan, disc))
+
+    simp = phase!("mtkcompile", () -> mtkcompile(sys))
+    odeprob = simp === nothing ? nothing : phase!("ode_problem", () -> ODEProblem(simp, nothing, tspan))
+
+    if odeprob !== nothing
+        short = remake(odeprob; tspan = (tspan[1], tspan[1] + 5dt))
+        phase!("solve", () -> solve(short, SSPRK33(); dt, adaptive = false, save_everystep = false))
+    end
+    rhs_phase!("rhs_discretize", prob)
+    rhs_phase!("rhs_ode", odeprob)
+    return finish(name, out, prob, odeprob, profile_dir)
+end
+
+function finish(name, out, prob, odeprob, profile_dir)
+    meta = Dict(
+        "julia" => string(VERSION), "threads" => Threads.nthreads(),
+        "n_unknowns" => prob === nothing ? nothing : length(prob.u0),
+        "problem_type" => prob === nothing ? nothing : string(nameof(typeof(prob))),
+        "large" => name in LARGE, "versions" => package_versions(),
+    )
+    open(out, "w") do io
+        JSON.print(io, Dict("system" => name, "meta" => meta, "phases" => PHASES, "errors" => ERRORS), 1)
+    end
+    profile_dir === nothing || profile_phases(name, profile_dir, WARM_CALLS, PHASES)
+    return
+end
+
+main(ARGS[1], ARGS[2], length(ARGS) >= 3 ? ARGS[3] : nothing)
