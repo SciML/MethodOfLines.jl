@@ -45,12 +45,12 @@ function main(old_file, new_file, threshold = 0.05)
     totals_old = Dict{String, Float64}()
     totals_new = Dict{String, Float64}()
     println(rpad("system", 28), rpad("metric", 28), lpad("old", 14), lpad("new", 14), lpad("ratio", 9), "  flag")
+    for name in sort(collect(keys(new))), (ph, msg) in get(new[name], "errors", Dict())
+        println(rpad(name, 28), rpad("ERROR in NEW: $ph", 28), "  ", first(replace(string(msg), "\n" => " "), 100))
+        missing_count += 1
+    end
     for name in sort(collect(intersect(keys(old), keys(new))))
         mo, mn = metrics(old[name]), metrics(new[name])
-        for (ph, msg) in get(new[name], "errors", Dict())
-            println(rpad(name, 28), rpad("ERROR in NEW: $ph", 28), "  ", first(replace(string(msg), "\n" => " "), 100))
-            missing_count += 1
-        end
         for k in sort(collect(setdiff(keys(mo), keys(mn))))
             println(rpad(name, 28), rpad(k, 28), lpad(string(round(mo[k]; sigdigits = 4)), 14), lpad("MISSING", 14), "  MISSING in NEW")
             missing_count += 1

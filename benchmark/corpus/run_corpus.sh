@@ -12,7 +12,12 @@
 # Admission is serialised under a lock and each admitted run reserves an estimate
 # (LIGHT_GB, default 4; HEAVY_GB, default 10) that later admissions subtract from MemAvailable,
 # and the gate is re-checked before every retry. Exit status is non-zero, and nothing is
-# aggregated, if any system fails all its attempts or leaves no result file.
+# aggregated, if any system fails all its attempts, has a phase that threw (run_system.jl exits
+# 3; allow expected errors with CORPUS_ALLOW_ERRORS=phase1,phase2), or leaves no result file.
+#
+# The project environment is not committed with a manifest: run
+#   forge julia --project=benchmark/corpus -e 'using Pkg; Pkg.instantiate()'
+# once first (Project.toml has a [sources] entry that develops this checkout).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 project="${CORPUS_PROJECT:-$here}"   # CORPUS_PROJECT: alternative environment (e.g. a masters stack)
@@ -49,10 +54,16 @@ admit() {
   [[ "$HEAVY" == *" $1 "* ]] && need=$HEAVY_KB
   while true; do
     exec 9> "$dir/.admit.lock"; flock 9
+    # A reservation is "KB PID"; drop those whose owner died without releasing.
+    local f
+    for f in "$dir"/.resv.*; do
+      [ -e "$f" ] || continue
+      kill -0 "$(awk '{print $2}' "$f")" 2>/dev/null || rm -f "$f"
+    done
     reserved=$(cat "$dir"/.resv.* 2>/dev/null | awk '{s+=$1} END {print s+0}')
     avail=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)
     if [ $(( avail - reserved - need )) -ge "$MIN_AVAIL_KB" ]; then
-      echo "$need" > "$dir/.resv.$1"; exec 9>&-; return
+      echo "$need $BASHPID" > "$dir/.resv.$1"; exec 9>&-; return
     fi
     exec 9>&-; sleep 10
   done
@@ -66,10 +77,11 @@ run_one() {
     admit "$name"
     local retry_env=()
     [ "$attempt" -gt 1 ] && retry_env=(CORPUS_RETRY=1)
-    if env "${retry_env[@]}" forge julia --project="$project" "$here/run_system.jl" "$name" "$dir/$name.json" ${profile:+"$profile"} >> "$dir/$name.log" 2>&1; then
-      release "$name"; return 0
-    fi
+    local rc=0
+    env "${retry_env[@]}" forge julia --project="$project" "$here/run_system.jl" "$name" "$dir/$name.json" ${profile:+"$profile"} >> "$dir/$name.log" 2>&1 || rc=$?
     release "$name"
+    [ $rc -eq 0 ] && return 0
+    [ $rc -eq 3 ] && break   # a phase threw: deterministic, recorded in the JSON, not worth retrying
   done
   echo "FAILED $name (see $dir/$name.log)" >&2
   touch "$dir/$name.failed"

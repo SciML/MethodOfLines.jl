@@ -151,6 +151,11 @@ function finish(name, out, prob, odeprob, profile_dir)
         )
         open(io -> JSON.print(io, d, 1), out, "w")
     end
+    # Exit 3 when a phase threw so the scheduler records a failure; CORPUS_ALLOW_ERRORS
+    # (comma-separated phase names) lists errors that are expected for a system.
+    allowed = split(get(ENV, "CORPUS_ALLOW_ERRORS", ""), ',')
+    unexpected = [ph for ph in keys(ERRORS) if !(ph in allowed)]
+    isempty(unexpected) || (println(stderr, "phases failed: ", join(unexpected, ", ")); exit(3))
     return
 end
 

@@ -22,7 +22,16 @@ function profile_phases(system, dir, calls, phases)
     for ph in PROFILED
         haskey(calls, ph) || continue
         # Profiling can segfault in the Julia runtime; a retry resumes after the phases already written.
-        isfile(joinpath(dir, "$system-$ph-allocs.txt")) && continue
+        if isfile(joinpath(dir, "$system-$ph-allocs.txt"))
+            # Completed in an earlier attempt: keep its recorded peaks in this process's max.
+            rss = joinpath(dir, "$system-$ph-rss.json")
+            if isfile(rss)
+                for v in values(JSON.parsefile(rss))
+                    PROFILE_PEAK_RSS[] = max(PROFILE_PEAK_RSS[], v)
+                end
+            end
+            continue
+        end
         # A marker survives a crash; a phase that crashed twice is skipped rather than retried forever.
         marker = joinpath(dir, "$system-$ph.inprogress")
         crashes = isfile(marker) ? parse(Int, read(marker, String)) : 0
