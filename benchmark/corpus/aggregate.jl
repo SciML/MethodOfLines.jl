@@ -72,6 +72,16 @@ function markdown(systems)
         end
         println(io, "| $n | ", join(row, " | "), " |")
     end
+    println(io, "\n### Peak RSS per phase (MiB; HWM reset at the start of each phase); size scale and profiling pass peak\n")
+    rss_phases = [WALL_PHASES; RHS_PHASES]
+    println(io, "| system | scale | ", join(rss_phases, " | "), " | overall | profiling pass |")
+    println(io, "|", join(fill("---", length(rss_phases) + 4), "|"), "|")
+    for n in names
+        d = systems[n]
+        vals = [(c = get(get(d, "phases", Dict()), p, nothing); c === nothing ? nothing : get(c, "peak_rss_mb", nothing)) for p in rss_phases]
+        m = d["meta"]
+        println(io, "| $n | $(get(m, "scale", 1)) | ", join(fmt.(vals), " | "), " | $(fmt(get(m, "peak_rss_mb", nothing))) | $(fmt(get(m, "profile_peak_rss_mb", nothing))) |")
+    end
     errs = [(n, k, v) for n in names for (k, v) in systems[n]["errors"]]
     if !isempty(errs)
         println(io, "\n### Errors\n")

@@ -9,17 +9,33 @@ using Profile
 const PROFILED = ("discretize", "dae_problem", "mtkcompile", "ode_problem", "solve")
 const PROFILE_SECONDS = 2.0      # sample for at least this long per phase
 const PROFILE_MAX_REPS = 50
+# Profile.Allocs keeps a stack trace per sampled allocation, so its memory grows with the
+# number of allocations of the profiled call. Skip phases that allocate more than this per
+# call and size the sample rate so about ALLOC_TARGET_SAMPLES allocations are recorded.
+const ALLOC_MAX_BYTES = 8 * 2^30
+const ALLOC_TARGET_SAMPLES = 50_000
 
 function profile_phases(system, dir, calls, phases)
     mkpath(dir)
     Profile.init(n = 20_000_000, delay = 0.001)
     for ph in PROFILED
         haskey(calls, ph) || continue
+        # Profiling can segfault in the Julia runtime; a retry resumes after the phases already written.
+        isfile(joinpath(dir, "$system-$ph-allocs.txt")) && continue
+        # A marker survives a crash; a phase that crashed twice is skipped rather than retried forever.
+        marker = joinpath(dir, "$system-$ph.inprogress")
+        crashes = isfile(marker) ? parse(Int, read(marker, String)) : 0
+        if crashes >= 2
+            write(joinpath(dir, "$system-$ph-allocs.txt"), "# skipped: profiler crashed on this phase $crashes times\n")
+            continue
+        end
+        write(marker, string(crashes + 1))
         f = calls[ph]
         wall = something(phases[ph]["warm"], phases[ph]["cold"]).wall_s
         reps = clamp(ceil(Int, PROFILE_SECONDS / wall), 1, PROFILE_MAX_REPS)
         GC.gc()
         Profile.clear()
+        reset_peak_rss()
         Profile.@profile for _ in 1:reps
             f()
         end
@@ -29,7 +45,16 @@ function profile_phases(system, dir, calls, phases)
             Profile.print(IOContext(io, :displaysize => (100, 240)); format = :flat, sortedby = :count, mincount = max(2, reps), noisefloor = 0)
         end
         write_function_counts(base * ".json", wall)
-        alloc_profile(base * "-allocs.txt", f)
+        cpu_rss = peak_rss_mb()
+        reset_peak_rss()
+        bytes = something(phases[ph]["warm"], phases[ph]["cold"]).bytes
+        if bytes > ALLOC_MAX_BYTES
+            write(base * "-allocs.txt", "# skipped: warm call allocates $(round(bytes / 2^30; digits = 1)) GiB (> cap)\n")
+        else
+            alloc_profile(base * "-allocs.txt", f, bytes)
+        end
+        write(base * "-rss.json", """{"cpu_profile_peak_rss_mb": $cpu_rss, "alloc_profile_peak_rss_mb": $(peak_rss_mb())}\n""")
+        rm(marker)
     end
     return
 end
@@ -82,10 +107,12 @@ function write_function_counts(path, wall)
     return
 end
 
-function alloc_profile(path, f)
+function alloc_profile(path, f, bytes)
+    # ~100 bytes per allocation on average is a rough guide; clamp to [0.0005, 0.05].
+    rate = clamp(ALLOC_TARGET_SAMPLES / (bytes / 100), 0.0005, 0.05)
     f()   # warm
     Profile.Allocs.clear()
-    Profile.Allocs.@profile sample_rate = 0.05 f()
+    Profile.Allocs.@profile sample_rate = rate f()
     res = Profile.Allocs.fetch()
     by_type = Dict{String, Int}()
     by_site = Dict{String, Int}()
@@ -103,11 +130,11 @@ function alloc_profile(path, f)
         by_site[site] = get(by_site, site, 0) + a.size
     end
     open(path, "w") do io
-        println(io, "# sampled allocations (sample_rate 0.05), bytes scaled by 1/0.05")
+        println(io, "# sampled allocations (sample_rate $rate), bytes scaled by 1/rate")
         for (title, d) in (("by type", by_type), ("by first MOL/Symbolics/SU/MTK frame", by_site))
             println(io, "\n## ", title)
             for (k, v) in first(sort(collect(d); by = last, rev = true), 40)
-                println(io, rpad(round(Int, v / 0.05), 14), k)
+                println(io, rpad(round(Int, v / rate), 14), k)
             end
         end
     end

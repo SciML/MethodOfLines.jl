@@ -9,14 +9,24 @@
 
 using JSON
 
+# MOL = this package; MTK = the symbolic stack; ODE = problem construction and solvers.
+function group(pkg)
+    pkg == "MethodOfLines" && return "MOL"
+    pkg in ("ModelingToolkit", "ModelingToolkitBase", "Symbolics", "SymbolicUtils", "SymbolicIndexingInterface", "TermInterface", "DomainSets", "PDEBase") && return pkg == "PDEBase" ? "MOL" : "MTK"
+    (startswith(pkg, "OrdinaryDiffEq") || pkg in ("SciMLBase", "DiffEqBase", "RecursiveArrayTools", "DiffEqCallbacks")) && return "ODE"
+    return pkg == "Base" ? "Base" : "other"
+end
+
 function main(dir, out, top = 40)
     incl = Dict{String, Float64}()
     self = Dict{String, Float64}()
     where_ = Dict{String, Tuple{Float64, String}}()   # best (largest) location per function
     systems = Dict{String, Set{String}}()
     phase_sum = Dict{String, Float64}()
+    by_group = Dict{Tuple{String, String}, Float64}()   # (phase, group) -> self seconds
+    top_by_phase = Dict{String, Dict{String, Float64}}()   # phase -> function -> inclusive seconds
     for f in readdir(dir; join = true)
-        endswith(f, ".json") || continue
+        (endswith(f, ".json") && !endswith(f, "-rss.json")) || continue
         base = splitext(basename(f))[1]
         sysname, phase = match(r"^(.*)-([a-z_]+)$", base).captures
         d = JSON.parsefile(f)
@@ -34,8 +44,14 @@ function main(dir, out, top = 40)
             push!(get!(systems, key, Set{String}()), sysname)
             v > get(where_, key, (0.0, ""))[1] && (where_[key] = (v, loc))
         end
+        for (k, v) in d["inclusive_s"]
+            pkg, fn, _ = split(k, "|"; limit = 3)
+            pf = get!(top_by_phase, phase, Dict{String, Float64}())
+            pf["$pkg|$fn"] = get(pf, "$pkg|$fn", 0.0) + v
+        end
         for (k, v) in d["self_s"]
             pkg, fn, loc = split(k, "|"; limit = 3)
+            by_group[(phase, group(pkg))] = get(by_group, (phase, group(pkg)), 0.0) + v
             key = "$pkg|$fn"
             self[key] = get(self, key, 0.0) + v
             v > get(where_, key, (0.0, ""))[1] && (where_[key] = (v, loc))
@@ -47,6 +63,20 @@ function main(dir, out, top = 40)
             io, "Warm wall seconds per call, summed over the corpus; phase totals: ",
             join(["$k $(round(v; digits = 2)) s" for (k, v) in sort(collect(phase_sum))], ", "), "\n"
         )
+        println(io, "### Self seconds per warm call by owner (summed over systems)\n\n| phase | MOL | MTK | ODE | Base | other |\n|---|---|---|---|---|---|")
+        for ph in sort(unique(first.(keys(by_group))))
+            println(io, "| $ph | ", join([round(get(by_group, (ph, g), 0.0); digits = 2) for g in ("MOL", "MTK", "ODE", "Base", "other")], " | "), " |")
+        end
+        println(io)
+        for ph in sort(collect(keys(top_by_phase)))
+            println(io, "### Top inclusive frames in $ph (summed over systems; Base/Core wrappers dropped)\n\n| function | package | seconds |\n|---|---|---|")
+            rows = [(k, v) for (k, v) in top_by_phase[ph] if !startswith(k, "Base|") && !startswith(k, "other|")]
+            for (k, v) in first(sort(rows; by = last, rev = true), 12)
+                p = split(k, "|")
+                println(io, "| `$(p[2])` | $(p[1]) | $(round(v; digits = 2)) |")
+            end
+            println(io)
+        end
         for (title, d) in (("Inclusive (function and everything it calls)", incl), ("Self (function body only, excluding callees)", self))
             println(io, "### $title\n\n| function | package | file:line (dominant call site) | seconds | systems |\n|---|---|---|---|---|")
             for (k, v) in first(sort(collect(d); by = last, rev = true), top)

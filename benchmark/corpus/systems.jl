@@ -9,6 +9,9 @@ include(joinpath(@__DIR__, "..", "weno", "grids.jl"))
 include(joinpath(@__DIR__, "..", "weno", "problems.jl"))
 
 const SYSTEMS = Dict{String, Function}()
+# CORPUS_SCALE shrinks (or grows) the grid of the memory-heavy 2D/3D systems; it is recorded in the JSON.
+const SCALE = parse(Float64, get(ENV, "CORPUS_SCALE", "1"))
+scaled(n) = max(6, round(Int, n * SCALE))
 const LARGE = Set(["weno_burgers1d_large", "brusselator2d_large"])
 
 # 1D linear diffusion, Dirichlet left / Neumann right.
@@ -95,8 +98,8 @@ function brusselator2d(N)
     dx = 1 / N
     return (; pdesys, disc = MOLFiniteDifference([x => dx, y => dx], t; approx_order = 2), dt = 0.1 * dx^2 / α)
 end
-SYSTEMS["brusselator2d"] = () -> brusselator2d(32)
-SYSTEMS["brusselator2d_large"] = () -> brusselator2d(64)
+SYSTEMS["brusselator2d"] = () -> brusselator2d(scaled(32))
+SYSTEMS["brusselator2d_large"] = () -> brusselator2d(scaled(64))
 
 # 2D Gray-Scott, Neumann on all four sides, two coupled nonlinear variables.
 SYSTEMS["grayscott2d_neumann"] = function ()
@@ -121,7 +124,7 @@ SYSTEMS["grayscott2d_neumann"] = function ()
     ]
     domains = [t ∈ Interval(0.0, 10.0), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
     @named pdesys = PDESystem(eq, bcs, domains, [t, x, y], [u(t, x, y), v(t, x, y)])
-    dx = 1 / 40
+    dx = 1 / scaled(40)
     return (; pdesys, disc = MOLFiniteDifference([x => dx, y => dx], t), dt = 0.1 * dx^2 / Du / 100)
 end
 
@@ -162,7 +165,7 @@ SYSTEMS["heat3d_dirichlet"] = function ()
         z ∈ Interval(0.0, 1.0),
     ]
     @named pdesys = PDESystem(eq, bcs, domains, [t, x, y, z], [u(t, x, y, z)])
-    dx = 1 / 14
+    dx = 1 / scaled(14)
     return (; pdesys, disc = MOLFiniteDifference([x => dx, y => dx, z => dx], t), dt = 0.1 * dx^2 / 3)
 end
 
