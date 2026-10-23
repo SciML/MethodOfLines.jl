@@ -15,9 +15,9 @@
 # aggregated, if any system fails all its attempts, has a phase that threw (run_system.jl exits
 # 3; allow expected errors with CORPUS_ALLOW_ERRORS=phase1,phase2), or leaves no result file.
 #
-# The project environment is not committed with a manifest: run
-#   forge julia --project=benchmark/corpus -e 'using Pkg; Pkg.instantiate()'
-# once first (Project.toml has a [sources] entry that develops this checkout).
+# The project environment is not committed with a manifest. Set it up once, developing this
+# checkout (run_system.jl refuses to run against any other MethodOfLines):
+#   forge julia --project=benchmark/corpus -e 'using Pkg; Pkg.develop(path = "../.."); Pkg.instantiate()'
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 project="${CORPUS_PROJECT:-$here}"   # CORPUS_PROJECT: alternative environment (e.g. a masters stack)

@@ -7,8 +7,8 @@
 
 using JSON
 
-const WALL_PHASES = ["discretize", "symbolic_discretize", "dae_problem", "mtkcompile", "ode_problem", "solve"]
-const E2E_PHASES = ["discretize", "mtkcompile", "ode_problem", "solve"]
+const WALL_PHASES = ["discretize", "symbolic_discretize", "dae_problem", "mtkcompile", "ode_problem", "rhs_first_call", "solve"]
+const E2E_PHASES = ["discretize", "mtkcompile", "ode_problem", "rhs_first_call", "solve"]
 const RHS_PHASES = ["rhs_discretize", "rhs_ode"]
 
 function metrics(sys)
@@ -23,7 +23,7 @@ function metrics(sys)
         end
     end
     for which in ("cold", "warm")
-        ps = [get(sys["phases"], ph, nothing) for ph in E2E_PHASES]
+        ps = [get(sys["phases"], ph, nothing) for ph in E2E_PHASES if ph != "rhs_first_call" || haskey(sys["phases"], ph)]
         if all(p -> p !== nothing && p[which] !== nothing, ps)
             m["END-TO-END $which s"] = sum(p[which]["wall_s"] for p in ps)
         end

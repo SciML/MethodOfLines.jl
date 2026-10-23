@@ -4,12 +4,13 @@
 
 using JSON
 
-const WALL_PHASES = ["discretize", "symbolic_discretize", "dae_problem", "mtkcompile", "ode_problem", "solve"]
+const WALL_PHASES = ["discretize", "symbolic_discretize", "dae_problem", "mtkcompile", "ode_problem", "rhs_first_call", "solve"]
 # Full stack, fresh process: PDESystem -> discretize -> mtkcompile -> ODEProblem -> solve.
 # symbolic_discretize and dae_problem are parts of discretize and are not added again.
-const E2E_PHASES = ["discretize", "mtkcompile", "ode_problem", "solve"]
+const E2E_PHASES = ["discretize", "mtkcompile", "ode_problem", "rhs_first_call", "solve"]
 function e2e(d, which)
-    vals = [cell(d, ph, which) for ph in E2E_PHASES]
+    # rhs_first_call is absent from results that predate it; treat it as optional.
+    vals = [cell(d, ph, which) for ph in E2E_PHASES if ph != "rhs_first_call" || haskey(d["phases"], ph)]
     any(isnothing, vals) && return nothing
     return sum(v["wall_s"] for v in vals)
 end

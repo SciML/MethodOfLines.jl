@@ -12,6 +12,19 @@ using BenchmarkTools, JSON, Profile, Pkg
 using SciMLBase, ModelingToolkit, MethodOfLines
 using OrdinaryDiffEqSSPRK: SSPRK33
 
+# The benchmark must exercise this checkout, not a registered MethodOfLines (`[sources]` in
+# Project.toml is ignored before Julia 1.11): refuse to run against anything else.
+const CHECKOUT = dirname(dirname(@__DIR__))
+startswith(abspath(pathof(MethodOfLines)), CHECKOUT * "/") || error(
+    "MethodOfLines is loaded from $(pathof(MethodOfLines)), not from this checkout ($CHECKOUT). ",
+    "Run `Pkg.develop(path = \"../..\")` in benchmark/corpus first."
+)
+const CHECKOUT_SHA = try
+    readchomp(`git -C $CHECKOUT rev-parse HEAD`)
+catch
+    "unknown"
+end
+
 include("systems.jl")
 include("profiling.jl")
 
@@ -119,6 +132,10 @@ function main(name, out, profile_dir)
     odeprob = simp === nothing ? nothing : phase!("ode_problem", () -> ODEProblem(simp, nothing, tspan))
 
     if odeprob !== nothing
+        # The MTK-generated RHS compiles on its first call; keep that out of the solve phase.
+        u0, p = copy(odeprob.u0), odeprob.p
+        du = similar(u0)
+        phase!("rhs_first_call", () -> odeprob.f(du, u0, p, tspan[1]))
         short = remake(odeprob; tspan = (tspan[1], tspan[1] + 5dt))
         phase!("solve", () -> solve(short, SSPRK33(); dt, adaptive = false, save_everystep = false))
     end
@@ -132,12 +149,15 @@ function finish(name, out, prob, odeprob, profile_dir)
         "julia" => string(VERSION), "threads" => Threads.nthreads(),
         "n_unknowns" => prob === nothing ? nothing : length(prob.u0),
         "problem_type" => prob === nothing ? nothing : string(nameof(typeof(prob))),
-        "large" => name in LARGE, "scale" => SCALE, "stack" => get(ENV, "CORPUS_STACK", "registered"), "peak_rss_mb" => maximum(
+        "large" => name in LARGE, "scale" => SCALE, "stack" => get(ENV, "CORPUS_STACK", "registered"),
+        "mol_path" => dirname(dirname(pathof(MethodOfLines))), "mol_checkout_sha" => CHECKOUT_SHA, "peak_rss_mb" => maximum(
             (p["peak_rss_mb"] for p in values(PHASES) if haskey(p, "peak_rss_mb")); init = 0.0
         ), "versions" => package_versions(),
     )
-    # A retry (CORPUS_RETRY, after a profiler segfault) keeps the first attempt's timings.
-    haskey(ENV, "CORPUS_RETRY") && isfile(out) || open(out, "w") do io
+    # A retry (CORPUS_RETRY, after a profiler segfault) keeps the first attempt's timings, unless
+    # that attempt recorded errors: then this attempt's complete result replaces it.
+    keep = haskey(ENV, "CORPUS_RETRY") && isfile(out) && isempty(JSON.parsefile(out)["errors"])
+    keep || open(out, "w") do io
         JSON.print(io, Dict("system" => name, "meta" => meta, "phases" => PHASES, "errors" => ERRORS), 1)
     end
     if profile_dir !== nothing

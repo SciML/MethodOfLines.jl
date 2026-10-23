@@ -19,10 +19,12 @@ const ALLOC_TARGET_SAMPLES = 50_000
 function profile_phases(system, dir, calls, phases)
     mkpath(dir)
     Profile.init(n = 20_000_000, delay = 0.001)
+    # Only a resume (CORPUS_RETRY) may reuse profiles and crash markers from an earlier attempt.
+    resume = haskey(ENV, "CORPUS_RETRY")
     for ph in PROFILED
         haskey(calls, ph) || continue
         # Profiling can segfault in the Julia runtime; a retry resumes after the phases already written.
-        if isfile(joinpath(dir, "$system-$ph-allocs.txt"))
+        if resume && isfile(joinpath(dir, "$system-$ph-allocs.txt"))
             # Completed in an earlier attempt: keep its recorded peaks in this process's max.
             rss = joinpath(dir, "$system-$ph-rss.json")
             if isfile(rss)
@@ -34,7 +36,7 @@ function profile_phases(system, dir, calls, phases)
         end
         # A marker survives a crash; a phase that crashed twice is skipped rather than retried forever.
         marker = joinpath(dir, "$system-$ph.inprogress")
-        crashes = isfile(marker) ? parse(Int, read(marker, String)) : 0
+        crashes = resume && isfile(marker) ? parse(Int, read(marker, String)) : 0
         if crashes >= 2
             write(joinpath(dir, "$system-$ph-allocs.txt"), "# skipped: profiler crashed on this phase $crashes times\n")
             continue
