@@ -6,6 +6,7 @@
 
 using Profile
 
+const PROFILE_PEAK_RSS = Ref(0.0)   # max VmHWM over all profiling intervals of this process
 const PROFILED = ("discretize", "dae_problem", "mtkcompile", "ode_problem", "solve")
 const PROFILE_SECONDS = 2.0      # sample for at least this long per phase
 const PROFILE_MAX_REPS = 50
@@ -46,6 +47,7 @@ function profile_phases(system, dir, calls, phases)
         end
         write_function_counts(base * ".json", wall)
         cpu_rss = peak_rss_mb()
+        PROFILE_PEAK_RSS[] = max(PROFILE_PEAK_RSS[], cpu_rss)
         reset_peak_rss()
         bytes = something(phases[ph]["warm"], phases[ph]["cold"]).bytes
         if bytes > ALLOC_MAX_BYTES
@@ -53,6 +55,7 @@ function profile_phases(system, dir, calls, phases)
         else
             alloc_profile(base * "-allocs.txt", f, bytes)
         end
+        PROFILE_PEAK_RSS[] = max(PROFILE_PEAK_RSS[], peak_rss_mb())
         write(base * "-rss.json", """{"cpu_profile_peak_rss_mb": $cpu_rss, "alloc_profile_peak_rss_mb": $(peak_rss_mb())}\n""")
         rm(marker)
     end
@@ -74,13 +77,15 @@ function write_function_counts(path, wall)
     data, lidict = Profile.retrieve()
     self = Dict{String, Int}()
     incl = Dict{String, Int}()
+    incl_fn = Dict{String, Int}()   # per function (any line), counted once per sample
     total = 0
     seen = Set{String}()
+    seen_fn = Set{String}()
     first_in_sample = true
     leaf = true
     for ip in data
         if ip == 0   # sample separator
-            empty!(seen); leaf = true
+            empty!(seen); empty!(seen_fn); leaf = true
             continue
         end
         infos = get(lidict, ip, nothing)
@@ -93,6 +98,11 @@ function write_function_counts(path, wall)
                 total += 1
                 leaf = false
             end
+            fn_key = string(owner(fi.file), "|", fi.func)
+            if !(fn_key in seen_fn)
+                push!(seen_fn, fn_key)
+                incl_fn[fn_key] = get(incl_fn, fn_key, 0) + 1
+            end
             if !(key in seen)
                 push!(seen, key)
                 incl[key] = get(incl, key, 0) + 1
@@ -102,7 +112,7 @@ function write_function_counts(path, wall)
     total == 0 && (total = 1)
     scale(d) = Dict(k => v / total * wall for (k, v) in d)
     open(path, "w") do io
-        JSON.print(io, Dict("wall_s" => wall, "samples" => total, "self_s" => scale(self), "inclusive_s" => scale(incl)))
+        JSON.print(io, Dict("wall_s" => wall, "samples" => total, "self_s" => scale(self), "inclusive_s" => scale(incl), "inclusive_fn_s" => scale(incl_fn)))
     end
     return
 end

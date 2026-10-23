@@ -2,7 +2,8 @@
 #
 #   forge julia --project=benchmark/corpus benchmark/corpus/compare.jl OLD.json NEW.json [THRESHOLD=0.05]
 #
-# Ratio > 1 means NEW is slower or allocates more. Exit status 1 if any metric regressed.
+# Ratio > 1 means NEW is slower or allocates more. Exit status 1 if any metric regressed, if a
+# metric or system measured in OLD is missing from NEW, or if NEW recorded errors.
 
 using JSON
 
@@ -40,11 +41,20 @@ function main(old_file, new_file, threshold = 0.05)
     old = JSON.parsefile(old_file)["systems"]
     new = JSON.parsefile(new_file)["systems"]
     regressions = 0
+    missing_count = 0
     totals_old = Dict{String, Float64}()
     totals_new = Dict{String, Float64}()
     println(rpad("system", 28), rpad("metric", 28), lpad("old", 14), lpad("new", 14), lpad("ratio", 9), "  flag")
     for name in sort(collect(intersect(keys(old), keys(new))))
         mo, mn = metrics(old[name]), metrics(new[name])
+        for (ph, msg) in get(new[name], "errors", Dict())
+            println(rpad(name, 28), rpad("ERROR in NEW: $ph", 28), "  ", first(replace(string(msg), "\n" => " "), 100))
+            missing_count += 1
+        end
+        for k in sort(collect(setdiff(keys(mo), keys(mn))))
+            println(rpad(name, 28), rpad(k, 28), lpad(string(round(mo[k]; sigdigits = 4)), 14), lpad("MISSING", 14), "  MISSING in NEW")
+            missing_count += 1
+        end
         for k in sort(collect(intersect(keys(mo), keys(mn))))
             a, b = mo[k], mn[k]
             totals_old[k] = get(totals_old, k, 0.0) + a
@@ -65,13 +75,15 @@ function main(old_file, new_file, threshold = 0.05)
         println(rpad("TOTAL", 28), rpad(k, 28), lpad(string(round(a; sigdigits = 4)), 14), lpad(string(round(b; sigdigits = 4)), 14), lpad(string(round(ratio; digits = 3)), 9), "  ", flag)
     end
     for name in setdiff(keys(old), keys(new))
-        println("only in OLD: $name")
+        println("only in OLD: $name (MISSING in NEW)")
+        missing_count += 1
     end
     for name in setdiff(keys(new), keys(old))
         println("only in NEW: $name")
     end
     println("\n$regressions per-system metric(s) regressed by more than $(round(Int, 100threshold))%")
-    return regressions == 0 ? 0 : 1
+    println("$missing_count missing or errored measurement(s) in NEW")
+    return regressions == 0 && missing_count == 0 ? 0 : 1
 end
 
 abspath(PROGRAM_FILE) == @__FILE__() && exit(main(ARGS[1], ARGS[2], length(ARGS) >= 3 ? parse(Float64, ARGS[3]) : 0.05))

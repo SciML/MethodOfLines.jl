@@ -143,9 +143,12 @@ function finish(name, out, prob, odeprob, profile_dir)
     if profile_dir !== nothing
         reset_peak_rss()
         profile_phases(name, profile_dir, WARM_CALLS, PHASES)
-        # Rewrite the result with the profiling pass's own peak so it never hides in the phase numbers.
+        # Rewrite the result with the profiling pass's own peak (the max over every CPU and
+        # Allocs interval, which profiling.jl resets between) so it never hides in the phase numbers.
         d = JSON.parsefile(out)
-        d["meta"]["profile_peak_rss_mb"] = max(peak_rss_mb(), get(d["meta"], "profile_peak_rss_mb", 0.0))
+        d["meta"]["profile_peak_rss_mb"] = max(
+            peak_rss_mb(), PROFILE_PEAK_RSS[], get(d["meta"], "profile_peak_rss_mb", 0.0)
+        )
         open(io -> JSON.print(io, d, 1), out, "w")
     end
     return

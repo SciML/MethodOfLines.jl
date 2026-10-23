@@ -31,23 +31,32 @@ function main(dir, out, top = 40)
         sysname, phase = match(r"^(.*)-([a-z_]+)$", base).captures
         d = JSON.parsefile(f)
         phase_sum[phase] = get(phase_sum, phase, 0.0) + d["wall_s"]
-        best = Dict{String, Tuple{Float64, String}}()
+        # Inclusive time per function: profiles written by current code carry `inclusive_fn_s`
+        # (a function counted once per sample). Older profiles only have per-line entries, so
+        # sum the lines of a function, capped at the phase wall time (recursion double counts).
+        fn_incl = Dict{String, Float64}()
+        loc_of = Dict{String, Tuple{Float64, String}}()
         for (k, v) in d["inclusive_s"]
             pkg, fn, loc = split(k, "|"; limit = 3)
             key = "$pkg|$fn"
-            if v > get(best, key, (0.0, ""))[1]
-                best[key] = (v, loc)
+            fn_incl[key] = get(fn_incl, key, 0.0) + v
+            v > get(loc_of, key, (0.0, ""))[1] && (loc_of[key] = (v, loc))
+        end
+        if haskey(d, "inclusive_fn_s")
+            fn_incl = Dict{String, Float64}(d["inclusive_fn_s"])
+        else
+            for k in keys(fn_incl)
+                fn_incl[k] = min(fn_incl[k], d["wall_s"])
             end
         end
-        for (key, (v, loc)) in best
+        for (key, v) in fn_incl
             incl[key] = get(incl, key, 0.0) + v
             push!(get!(systems, key, Set{String}()), sysname)
-            v > get(where_, key, (0.0, ""))[1] && (where_[key] = (v, loc))
+            haskey(loc_of, key) && v > get(where_, key, (0.0, ""))[1] && (where_[key] = (v, loc_of[key][2]))
         end
-        for (k, v) in d["inclusive_s"]
-            pkg, fn, _ = split(k, "|"; limit = 3)
-            pf = get!(top_by_phase, phase, Dict{String, Float64}())
-            pf["$pkg|$fn"] = get(pf, "$pkg|$fn", 0.0) + v
+        pf = get!(top_by_phase, phase, Dict{String, Float64}())
+        for (key, v) in fn_incl
+            pf[key] = get(pf, key, 0.0) + v
         end
         for (k, v) in d["self_s"]
             pkg, fn, loc = split(k, "|"; limit = 3)
