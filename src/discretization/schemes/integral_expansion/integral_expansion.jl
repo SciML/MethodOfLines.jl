@@ -22,27 +22,26 @@ function _euler_integral_lower_to_II(II, s, jx, u, ufunc, dx) #where {T,N,Wind,D
     return sym_dot(weights, ufunc(u, Itap, x)) +
            _euler_integral_lower_to_II(II - I1, s, jx, u, ufunc, dx)
 end
-function _euler_integral_II_to_upper(II, s, jx, u, ufunc, dx) #where {T,N,Wind,DX<:Number}
+function _euler_integral_II_to_upper(II, s, jx, u, ufunc, dx)
     j, x = jx
-    if II[j] == length(s, x) # recursively arrived at upper end of the domain
+    i = II[j]
+    if i == length(s, x)
         return Num(0)
     end
-    # unit index in direction of the derivative
     I1 = unitindex(ndims(u, s), j)
-    # dx for multiplication
     Itap = [II, II + I1]
+    width = dx isa Number ? dx : dx[i]
 
-    if dx isa Number # Uniform dx
-        weights = [dx / 2, dx / 2]
-    elseif dx isa AbstractVector # Nonuniform dx
-        weights = fill(dx[II[j] + 1] / 2, 2)
-    else
-        error("Unsupported type of dx: $(type(dx))")
+    upper = s.vars.intervals[x][2]
+    grid = s.grid[x]
+    if grid[i + 1] > upper
+        # The edge-aligned grid ends at a ghost point. Interpolate to the boundary.
+        clipped_width = upper - grid[i]
+        right_weight = clipped_width * (clipped_width / width) / 2
+        return sym_dot([clipped_width - right_weight, right_weight], ufunc(u, Itap, x))
     end
-    
-    # sym_do computes from II to II + I1, 
-    # and recursive call computes from II + I1 to upper end of domain
-    return sym_dot(weights, ufunc(u, Itap, x)) +
+
+    return sym_dot([width / 2, width / 2], ufunc(u, Itap, x)) +
            _euler_integral_II_to_upper(II + I1, s, jx, u, ufunc, dx)
 end
 
@@ -75,16 +74,19 @@ end
         II::CartesianIndex, s::DiscreteSpace, depvars, indexmap, terms)
     ufunc(u, I, x) = s.discvars[u][I]
 
-    eulerrules = reduce(safe_vcat, [
-        reduce(safe_vcat, [
-        [
-            # integrals from lower domain end to x:
-            Integral(x in DomainSets.ClosedInterval(s.vars.intervals[x][1], Num(x)))(u) => euler_integral(:lower_boundary_to_x, Idx(II, s, u, indexmap), s, (x2i(s, u, x), x), u, ufunc), 
-            # integrals from x to upper domain end:
-            Integral(x in DomainSets.ClosedInterval(Num(x), s.vars.intervals[x][2]))(u) => euler_integral(:x_to_upper_boundary, Idx(II, s, u, indexmap), s, (x2i(s, u, x), x), u, ufunc)
-        ]
-    for x in ivs(u, s)]) for u in depvars] )
-
+    eulerrules = Pair[]
+    for u in depvars, x in ivs(u, s)
+        lo, hi = s.vars.intervals[x]
+        I = Idx(II, s, u, indexmap)
+        jx = (x2i(s, u, x), x)
+        push!(
+            eulerrules,
+            Integral(x in DomainSets.ClosedInterval(lo, Num(x)))(u) =>
+                euler_integral(:lower_boundary_to_x, I, s, jx, u, ufunc),
+            Integral(x in DomainSets.ClosedInterval(Num(x), hi))(u) =>
+                euler_integral(:x_to_upper_boundary, I, s, jx, u, ufunc)
+        )
+    end
     return eulerrules
 end
 
