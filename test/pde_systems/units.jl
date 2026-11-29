@@ -57,11 +57,8 @@ for disc in [
     stencil = first(equations(sys))
     @test Set(get_unit.(terms(stencil.lhs - stencil.rhs))) == Set((u"1/s", u"m^2/s"))
 
-    # Convert the PDE problem into an ODE problem
-    # Here we are disabling unit checks because MOL does not currently
-    # handle units correctly. In the future, we should add unit handling
-    # and re-enable these checks.
-    prob = discretize(pdesys, disc; system_kwargs = [:checks => ~ModelingToolkit.CheckUnits])
+    # Numeric grid weights omit inverse length units, so the stencil fails unit validation.
+    prob = discretize(pdesys, disc; checks = ~ModelingToolkit.CheckUnits)
 
     # Solve ODE problem
     sol = solve(prob, Tsit5(), saveat = 0.1)
