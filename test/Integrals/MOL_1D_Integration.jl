@@ -194,6 +194,7 @@ end
     @variables u(..)
     Dt = Differential(t)
     Dx = Differential(x)
+    tmax = 1.0
     xmin = 0.0
     xmax = 2.0
 
@@ -205,7 +206,7 @@ end
         u(t, 0) ~ 0.0,
     ]                   # Boundary condition
     domains = [
-        t ∈ Interval(0.0, 1.0),
+        t ∈ Interval(0.0, tmax),
         x ∈ Interval(xmin, xmax),
     ]
     @named pde_system = PDESystem(eqs, bcs, domains, [t, x], [u(t, x)])
@@ -214,6 +215,8 @@ end
     disc = MOLFiniteDifference([x => 50], t)
     prob = discretize(pde_system, disc)
     sol = solve(prob; saveat = 0.1)
+    @test SciMLBase.successful_retcode(sol)
+    @test sol[t][end] == tmax
 
     # Extract numerical solution at grid points
     xdisc = sol[x]
@@ -331,6 +334,7 @@ end
     @variables u(..)
     Dt = Differential(t)
     Dx = Differential(x)
+    tmax = 1.0
     xmin = 0.0
     xmax = 4π
 
@@ -347,7 +351,7 @@ end
         u(t, xmax) ~ sin(xmax) * cos(t),  # Boundary condition at x = 4π (sin(4π) = 0)
     ]
     domains = [
-        t ∈ Interval(0.0, 1.0),
+        t ∈ Interval(0.0, tmax),
         x ∈ Interval(xmin, xmax),
     ]
     @named pde_system = PDESystem(eqs, bcs, domains, [t, x], [u(t, x)])
@@ -356,6 +360,8 @@ end
     disc = MOLFiniteDifference([x => 200], t)
     prob = discretize(pde_system, disc)
     sol = solve(prob; saveat = 0.1)
+    @test SciMLBase.successful_retcode(sol)
+    @test sol[t][end] == tmax
 
     # Extract numerical solution at grid points
     xdisc = sol[x]
@@ -556,4 +562,57 @@ end
         )
         @test_throws ArgumentError("Upper-bound running integrals are not supported on StaggeredGrid.") discretize(system, disc)
     end
+end
+
+@testset "Unsupported upper-bound integrals" begin
+    @parameters t x y
+    @variables u(..)
+    Dt = Differential(t)
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+
+    @testset "Upper interval form" for should_transform in (true, false)
+        for interval in (
+                DomainSets.OpenInterval(x, 1.0),
+                DomainSets.Interval{:open, :closed}(x, 1.0),
+                DomainSets.Interval{:closed, :open}(x, 1.0),
+                DomainSets.ClosedInterval(x, 0.75),
+                DomainSets.ClosedInterval(x + 0.1, 1.0),
+                DomainSets.ClosedInterval(x, x + 0.1),
+            )
+            integrate = Integral(x in interval)
+            @named system = PDESystem(
+                [Dt(u(t, x)) + integrate(u(t, x)) ~ 1 - x],
+                [u(0, x) ~ 1.0], domains, [t, x], [u(t, x)]
+            )
+            disc = MOLFiniteDifference([x => 0.25], t; should_transform)
+            @test_throws ArgumentError("Upper-bound running integrals require ClosedInterval(x, xmax) with x the spatial integration variable and xmax its physical upper boundary.") discretize(system, disc)
+        end
+    end
+
+    integrate = Integral(x in DomainSets.ClosedInterval(x, 1.0))
+    domains_2d = [domains; y ∈ Interval(0.0, 1.0)]
+    bcs = [u(0, x, y) ~ x, u(t, x, 0) ~ x + integrate(u(t, x, y))]
+    @named boundary_system = PDESystem(
+        [Dt(u(t, x, y)) ~ (Differential(y)^2)(u(t, x, y))],
+        bcs, domains_2d, [t, x, y], [u(t, x, y)]
+    )
+    @testset "Boundary condition on $grid_align" for grid_align in (
+            center_align, edge_align, MethodOfLines.StaggeredGrid(),
+        )
+        disc = MOLFiniteDifference([x => 0.25, y => 0.25], t; grid_align, edge_aligned_var = [])
+        @test_throws ArgumentError("Upper-bound running integrals are not supported in boundary conditions.") symbolic_discretize(boundary_system, disc)
+    end
+
+    @named multidimensional_system = PDESystem(
+        [Dt(u(t, x, y)) + integrate(u(t, x, y)) ~ 1 - x],
+        [u(0, x, y) ~ 1.0], domains_2d, [t, x, y], [u(t, x, y)]
+    )
+    disc = MOLFiniteDifference([x => 0.25, y => 0.25], t)
+    @test_throws ArgumentError("Upper-bound running integrals require a one-dimensional time-dependent PDE.") symbolic_discretize(multidimensional_system, disc)
+
+    @named stationary_system = PDESystem(
+        [u(x) + integrate(u(x)) ~ 2 - x],
+        [], [x ∈ Interval(0.0, 1.0)], [x], [u(x)]
+    )
+    @test_throws ArgumentError("Upper-bound running integrals require a one-dimensional time-dependent PDE.") symbolic_discretize(stationary_system, MOLFiniteDifference([x => 0.25]))
 end
