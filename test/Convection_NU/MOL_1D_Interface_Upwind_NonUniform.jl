@@ -1153,9 +1153,11 @@ end
         [u1(t, x1), u2(t, x2), w(t, x2)],
     )
     # A graded vector mirrored about its midpoint has the same gaps, in order away from the seam, on
-    # both sides of it ([0.0625, 0.125] at approx_order 2), though they are not all equal.
+    # both sides of it ([0.0625, 0.125] at approx_order 2), though they are not all equal. Moving the
+    # third node makes the second gaps differ; w is not connected, so lookup still returns the grids.
     graded = [0.0, 0.0625, 0.1875, 0.3125, 0.5, 0.6875, 0.8125, 0.9375, 1.0]
-    for nodes in (nodes, graded)
+    asymmetric = [0.0, 0.0625, 0.25, 0.3125, 0.5, 0.6875, 0.8125, 0.9375, 1.0]
+    for nodes in (nodes, graded, asymmetric)
         same = MOLFiniteDifference([x1 => nodes, x2 => nodes], t)
         grids = get_discrete(matching, same)
         @test grids[x1] == nodes && grids[x2] == nodes

@@ -141,10 +141,9 @@ end
 # Connected axes may have unequal grid spacings at the seam, or different node vectors, only for
 # first-order `UpwindScheme()` off staggered grids, whose stencils use the actual coordinates
 # (src/discretization/schemes/upwind_difference), and for WENO on node vectors. Every other stencil
-# that straddles the seam would use one spacing and be silently wrong. On matching grids (for
-# `get_discrete`, also equal graded vectors whose gaps agree in order away from the seam) the
-# axis-wide node-vector check concerns stencil construction only, so `get_discrete`
-# (`stencils = false`) returns the grids and symbolic construction raises it.
+# that straddles the seam would use one spacing and be silently wrong. When both axes are given the
+# same specification, the axis-wide node-vector check concerns stencil construction only, so
+# `get_discrete` (`stencils = false`) leaves it to symbolic construction.
 function validate_interface_seams(
         pdes, boundarymap, s, discretization::MOLFiniteDifference; stencils = true
     )
@@ -156,8 +155,8 @@ function validate_interface_seams(
         # Different step specifications (node vectors) keep the derivative checks but have no spacing test.
         # Grid lookup needs only the grids to agree at the seam, which corresponding gaps of a graded
         # vector do; the stencils need one spacing for all of them.
-        matching = !mismatched_interface_dxs(b, discretization) &&
-            (spacings_match || (!stencils && pairwise))
+        different = mismatched_interface_dxs(b, discretization)
+        matching = !different && (spacings_match || (!stencils && pairwise))
         what = if matching
             nothing
         else
@@ -170,7 +169,7 @@ function validate_interface_seams(
             )
         end
         if what === nothing
-            (stencils || !matching) && validate_node_vector_orders(b, pdes, s)
+            (stencils || different) && validate_node_vector_orders(b, pdes, s)
             continue
         end
         gaps = "(nearest first: $spacings1 in $(b.x), $spacings2 in $(b.x2))"
