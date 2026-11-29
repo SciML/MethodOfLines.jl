@@ -36,6 +36,9 @@ const is_TRAVIS = haskey(ENV, "TRAVIS")
         @time @safetestset "MOLFiniteDifference Interface" begin
             include("pde_systems/schroedinger.jl")
         end
+        @time @safetestset "Free Dirac tutorial" begin
+            include("dirac_tutorial.jl")
+        end
     end
     
     if GROUP == "All" || GROUP == "Brusselator"
