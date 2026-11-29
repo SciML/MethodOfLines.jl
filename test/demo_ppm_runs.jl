@@ -1,31 +1,29 @@
-using MethodOfLines, DomainSets, OrdinaryDiffEq, ModelingToolkit
+using DomainSets: Interval
+using MethodOfLines
+using ModelingToolkit
+using OrdinaryDiffEqLowOrderRK: Euler
+using SciMLBase: ODEProblem, solve, successful_retcode
 
-@parameters x t
+@parameters t x
 @variables u(..)
-Dx = Differential(x)
 Dt = Differential(t)
-x_min = 0.0
-x_max = 1.0
-t_min = 0.0
-t_max = 6.0
+Dx = Differential(x)
 
-analytic_u(t, x) = x / (t + 1)
+velocity = 1.0
+dx = 1 / 16
+dt = dx / (2 * abs(velocity))
+tmax = 4dt
+exact(t, x) = sinpi(2 * (x - velocity * t))
 
-eq = Dt(u(t, x)) ~ -u(t, x) * Dx(u(t, x))
-
-bcs = [u(0, x) ~ x,
-    u(t, x_min) ~ analytic_u(t, x_min),
-    u(t, x_max) ~ analytic_u(t, x_max)]
-
-domains = [t ∈ Interval(t_min, t_max),
-    x ∈ Interval(x_min, x_max)]
-
-dx = 0.05
-
+eq = Dt(u(t, x)) ~ -velocity * Dx(u(t, x))
+bcs = [u(0, x) ~ exact(0, x), u(t, 0) ~ exact(t, 0), u(t, 1) ~ exact(t, 1)]
+domains = [t ∈ Interval(0.0, tmax), x ∈ Interval(0.0, 1.0)]
 @named pdesys = PDESystem(eq, bcs, domains, [t, x], [u(t, x)])
 
-disc = MOLFiniteDifference([x => dx], t, advection_scheme=PPMScheme(0.1))
+disc = MOLFiniteDifference([x => dx], t; advection_scheme = PPMScheme(abs(velocity) * dt))
+sys, tspan = symbolic_discretize(pdesys, disc)
+prob = ODEProblem(mtkcompile(sys), nothing, tspan)
+sol = solve(prob, Euler(); dt, adaptive = false)
 
-prob = discretize(pdesys, disc)
-
-sol = solve(prob, Euler(), dt=0.1)
+@assert successful_retcode(sol)
+@assert length(sol.t) == 5 && sol.t[end] == tmax

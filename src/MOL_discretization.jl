@@ -14,23 +14,20 @@ function PDEBase.interface_errors(
     if discretization.advection_scheme isa PPMScheme
         discretization.grid_align isa StaggeredGrid &&
             throw(ArgumentError("PPMScheme does not support staggered grids."))
+        discretization.grid_align isa CenterAlignedGrid ||
+            throw(ArgumentError("PPMScheme requires a center-aligned grid."))
+        v.time === nothing &&
+            throw(ArgumentError("PPMScheme requires a time-dependent advection equation."))
+        isempty(discretization.ports) ||
+            throw(ArgumentError("PPMScheme does not support PointPorts."))
         Cx = unwrap_const(safe_unwrap(discretization.advection_scheme.Cx))
         Cx isa Real && isfinite(Cx) && !iszero(Cx) ||
             throw(ArgumentError("PPMScheme requires a finite nonzero real swept distance Cx."))
-        for x in indvars
-            spacing = discretization.dxs[x]
-            spacing isa AbstractVector &&
-                throw(ArgumentError("PPMScheme does not support explicit grid vectors for $x. Supply a uniform spacing or a point count."))
-            domain = v.intervals[x]
-            dx = prepare_dx(spacing, domain, discretization.grid_align)
-            dx isa Real && isfinite(dx) && dx > 0 ||
-                throw(ArgumentError("PPMScheme requires positive uniform spacing for $x."))
-            lo, hi = domain
-            axis = lo:dx:hi
-            axis isa StepRangeLen ||
-                throw(ArgumentError("PPMScheme requires a scalar spacing for $x that produces a floating-point grid."))
-            last(axis) == hi ||
-                throw(ArgumentError("PPMScheme requires uniform spacing that divides the domain of $x exactly."))
+        if length(indvars) == length(depvars) == 1
+            eqs = get_eqs(pdesys)
+            length(eqs) == 1 ||
+                throw(ArgumentError("PPMScheme requires a single scalar advection equation."))
+            ppm_velocity(only(eqs), only(depvars), only(indvars), v.time)
         end
     end
     return
@@ -57,7 +54,14 @@ end
 function PDEBase.check_boundarymap(
         boundarymap, v::PDEBase.VariableMap, discretization::MOLFiniteDifference
     )
-    return _check_interface_boundarymap(boundarymap, discretization)
+    _check_interface_boundarymap(boundarymap, discretization)
+    if discretization.advection_scheme isa PPMScheme
+        length(v.x̄) == 1 ||
+            throw(ArgumentError("PPMScheme requires exactly one spatial dimension."))
+        length(v.ū) == 1 ||
+            throw(ArgumentError("PPMScheme requires a single scalar advection equation."))
+    end
+    return nothing
 end
 
 # Kept for backwards compatibility with direct 2-arg calls; the PDEBase
@@ -67,8 +71,14 @@ function PDEBase.check_boundarymap(boundarymap, discretization::MOLFiniteDiffere
 end
 
 function _check_interface_boundarymap(boundarymap, discretization::MOLFiniteDifference)
-    bs = filter_interfaces(flatten_vardict(boundarymap))
     ascheme = discretization.advection_scheme
+    boundaries = flatten_vardict(boundarymap)
+    if ascheme isa PPMScheme
+        any(b -> b isa PDEBase.AbstractInterfaceBoundary, boundaries) &&
+            throw(ArgumentError("PPMScheme does not support connected or periodic boundaries. Use a single nonperiodic domain."))
+        return nothing
+    end
+    bs = filter_interfaces(boundaries)
     for b in bs
         dx1 = discretization.dxs[Num(b.x)]
         dx2 = discretization.dxs[Num(b.x2)]

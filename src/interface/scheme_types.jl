@@ -19,8 +19,10 @@ extent(scheme::AbstractScheme, dorder, dx) = extent(scheme, dorder)
 """
     PPMScheme(Cx)
 
-Piecewise parabolic advection for constant velocities on uniform grids. Each
-velocity's sign is determined from the PDE during discretization.
+Piecewise parabolic advection for one scalar first-order PDE with a nonzero
+constant velocity on a single, uniform, center-aligned grid. The velocity is
+determined from the PDE during discretization. Connected and periodic boundaries
+are unsupported.
 
 `Cx` is a swept distance in spatial units. Use `abs(Cx) = abs(velocity) * dt`
 for the actual fixed step `dt`. The reconstruction uses the Courant number

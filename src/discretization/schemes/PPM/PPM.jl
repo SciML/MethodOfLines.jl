@@ -43,63 +43,73 @@ function ppm_outflow_trace(Im2, Im1, II, Ip1, Ip2, udisc, dx, courant)
     return ppm_du(aL, aR, a0, courant)
 end
 
-function ppm(II, s, rightward, bs, jx, u, dx, courant)
-    j, x = jx
-    axis = unitindex(ndims(u, s), j)
-    I1 = rightward ? axis : -axis
+function ppm_axis(spacing, domain, x, approx_order)
+    spacing = unwrap_const(safe_unwrap(spacing))
+    spacing isa AbstractVector &&
+        throw(ArgumentError("PPMScheme does not support explicit grid vectors for $x. Supply a uniform spacing or a point count."))
+    lo, hi = float.(domain)
+    lo, hi = promote(lo, hi)
+    isfinite(lo) && isfinite(hi) && lo < hi ||
+        throw(ArgumentError("PPMScheme requires a finite interval of positive length for $x."))
 
-    Im3 = bwrap(II - 3I1, bs, s, jx)
-    Im2 = bwrap(II - 2I1, bs, s, jx)
-    Im1 = bwrap(II - I1, bs, s, jx)
-    Ip1 = bwrap(II + I1, bs, s, jx)
-    Ip2 = bwrap(II + 2I1, bs, s, jx)
-    n = length(s, x)
-    all(I -> 1 <= I[j] <= n, (Im1, II, Ip1, Ip2)) || return nothing
+    n = if spacing isa Integer
+        spacing
+    else
+        spacing isa Real && isfinite(spacing) && spacing > 0 ||
+            throw(ArgumentError("PPMScheme requires positive uniform spacing for $x."))
+        intervals = (hi - lo) / spacing
+        # Allow roundoff in computing the interval count, then pin both grid endpoints.
+        nearest = round(intervals)
+        isapprox(intervals, nearest; rtol = 8 * eps(typeof(intervals)), atol = 0) &&
+            1 <= nearest < typemax(Int) ||
+            throw(ArgumentError("PPMScheme requires uniform spacing that divides the domain of $x within rounding tolerance."))
+        Int(nearest) + 1
+    end
+    minimum_points = max(6, approx_order + 1)
+    n >= minimum_points ||
+        throw(ArgumentError("PPMScheme requires at least $minimum_points grid points for boundary extrapolation in $x."))
+    return range(lo, hi; length = n)
+end
 
-    Im2 = 1 <= Im2[j] <= n ? Im2 : Im1
-    Im3 = 1 <= Im3[j] <= n ? Im3 : Im2
-
-    # Both cells sharing a face reconstruct the trace from the same upstream cell.
-    udisc = s.discvars[u]
-    outgoing = ppm_outflow_trace(Im2, Im1, II, Ip1, Ip2, udisc, dx, courant)
-    incoming = ppm_outflow_trace(Im3, Im2, Im1, II, Ip1, udisc, dx, courant)
+function ppm(i, udisc, rightward, dx, courant)
+    offset = rightward ? 1 : -1
+    upstream = clamp(i - 3offset, 1, length(udisc))
+    # Neighboring updates reconstruct their shared face from the same upstream cell.
+    outgoing = ppm_outflow_trace(i - 2offset, i - offset, i, i + offset, i + 2offset, udisc, dx, courant)
+    incoming = ppm_outflow_trace(upstream, i - 2offset, i - offset, i, i + offset, udisc, dx, courant)
     return (rightward ? outgoing - incoming : incoming - outgoing) / dx
 end
 
-function ppm_advection(pde, s, eqvar, depvars, scheme)
+function ppm_velocity(pde, u, x, t)
     residual = pde.lhs - pde.rhs
-    time_coefficient, _, time_linear = s.time === nothing ?
-        (0, nothing, false) : Symbolics.linear_expansion(residual, Differential(s.time)(eqvar))
-    at = unwrap_const(safe_unwrap(time_coefficient))
-    Cx = unwrap_const(safe_unwrap(scheme.Cx))
-    advection = Tuple[]
-    for u in depvars, x in ivs(u, s)
-        derivative = Differential(x)(u)
-        a, _, linear = Symbolics.linear_expansion(residual, derivative)
-        ax = unwrap_const(safe_unwrap(a))
-        linear && ax isa Real && iszero(ax) && continue
-
-        if linear && ax isa Real && time_linear && isequal(u, eqvar) && at isa Real && isfinite(at) && !iszero(at)
-            velocity = ax / at
-            if isfinite(velocity) && !iszero(velocity)
-                courant = abs(Cx / s.dxs[x])
-                0 < courant <= 1 ||
-                    throw(ArgumentError("PPMScheme requires a Courant number abs(Cx)/dx in (0, 1] for $x, got $courant."))
-                push!(advection, (x, velocity > 0, courant))
-                continue
-            end
-        end
-        throw(ArgumentError("PPMScheme requires a finite, nonzero constant advection velocity for $derivative in $pde. The velocity must be known at discretization time."))
+    if any(>(1), d_orders(x, [pde])) || any(>(1), d_orders(t, [pde]))
+        throw(ArgumentError("PPMScheme supports only first-order derivatives in the PDE."))
     end
-    return advection
+    derivative = Differential(x)(u)
+    ax, remainder, space_linear = Symbolics.linear_expansion(residual, derivative)
+    at, source, time_linear = Symbolics.linear_expansion(remainder, Differential(t)(u))
+    ax = unwrap_const(safe_unwrap(ax))
+    at = unwrap_const(safe_unwrap(at))
+    if space_linear && time_linear && ax isa Real && at isa Real && isfinite(at) && !iszero(at)
+        velocity = ax / at
+        if isfinite(velocity) && !iszero(velocity)
+            find_spatial_differential(source, (x, t)) === nothing ||
+                throw(ArgumentError("PPMScheme requires first-order derivatives of the scalar field in the PDE."))
+            return velocity
+        end
+    end
+    throw(ArgumentError("PPMScheme requires a finite, nonzero constant advection velocity for $derivative in $pde. The velocity must be known at discretization time."))
 end
 
-function generate_PPM_rules(II, s, u, bcmap, indexmap, advection)
-    return map(advection) do (x, rightward, courant)
-        dx = s.dxs[x]
-        bs = filter_interfaces(bcmap[operation(u)][x])
-        (Differential(x))(u) => ppm(
-            Idx(II, s, u, indexmap), s, rightward, bs, (x2i(s, u, x), x), u, dx, courant
-        )
-    end
+function ppm_advection(pde, s, u, scheme)
+    length(s.ū) == 1 ||
+        throw(ArgumentError("PPMScheme requires a single scalar advection equation."))
+    x = only(s.x̄)
+    velocity = ppm_velocity(pde, u, x, s.time)
+    dx = s.dxs[x]
+    Cx = unwrap_const(safe_unwrap(scheme.Cx))
+    courant = abs(Cx / dx)
+    0 < courant <= 1 ||
+        throw(ArgumentError("PPMScheme requires a Courant number abs(Cx)/dx in (0, 1] for $x, got $courant."))
+    return Differential(x)(u), velocity > 0, dx, courant
 end

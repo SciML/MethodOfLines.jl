@@ -139,8 +139,7 @@ function PDEBase.discretize_equation!(
         discretization::MOLFiniteDifference
     )
     scheme = derivweights.advection_scheme
-    advection = scheme isa PPMScheme ?
-        ppm_advection(pde, s, eqvar, idx_depvars(depvars, s, indexmap), scheme) : nothing
+    advection = scheme isa PPMScheme ? ppm_advection(pde, s, eqvar, scheme) : nothing
     nbceqs0 = length(disc_state.bceqs)
     # Boundary handling is shared with the pointwise fallback.
     boundaryvalfuncs = generate_boundary_val_funcs(
@@ -187,12 +186,14 @@ function PDEBase.discretize_equation!(
     end
 
     interior = interiormap.I[pde]
-    eqs = if advection !== nothing && !isempty(interior)
+    eqs = if advection !== nothing
+        derivative, rightward, dx, courant = advection
+        udisc = s.discvars[eqvar]
         vec(
             map(interior) do II
                 discretize_equation_at_point(
                     II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs;
-                    extra_rules = generate_PPM_rules(II, s, eqvar, bcmap, indexmap, advection)
+                    extra_rules = [derivative => ppm(II[1], udisc, rightward, dx, courant)]
                 )
             end
         )

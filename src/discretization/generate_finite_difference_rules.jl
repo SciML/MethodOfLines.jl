@@ -79,9 +79,8 @@ function generate_finite_difference_rules(
                 )
             )
         elseif derivweights.advection_scheme isa PPMScheme
-            advection_rules = generate_winding_rules(
-                II, s, stencilvars, derivweights, bmap, indexmap, terms; skip = [1]
-            )
+            # The pointwise equation builder supplies the PPM replacement.
+            advection_rules = []
         else
             error("Unsupported advection scheme $(derivweights.advection_scheme) encountered.")
         end
