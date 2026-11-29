@@ -3,18 +3,24 @@ pages = [
     "Tutorials" => [
         "tutorials/brusselator.md",
         "tutorials/heat.md",
+        "tutorials/nonuniform_weno.md",
+        "tutorials/weno_showcase.md",
         "tutorials/params.md",
+        "tutorials/neural_network_term.md",
+        "tutorials/brusselator_ude.md",
+        "tutorials/brusselator_ude_2d.md",
         "tutorials/heatss.md",
         "tutorials/sispde.md",
         "tutorials/icbc_sampled.md",
         "tutorials/PIDE.md",
-        "tutorials/schroedinger.md"
+        "tutorials/schroedinger.md",
     ],
-    "Performance Tips" => "performance.md",
     "MOLFiniteDifference" => "MOLFiniteDifference.md",
+    "PseudospectralDiscretization" => "pseudospectral.md",
     "Solution Interface - PDESolutions" => "solutions.md",
     "Grid and Solution Retrieval - Deprecated" => "get_grid.md",
     "Boundary Conditions" => "boundary_conditions.md",
+    "Connector Ports" => "connectors.md",
     "Advection Schemes" => "advection_schemes.md",
     "Non-Uniform Rectilinear Grids" => "nonuniform.md",
     "Curvilinear Grids" => "curvilinear_grids.md",
@@ -22,5 +28,5 @@ pages = [
     "How it Works" => "howitworks.md",
     "Notes for Developers: Implement a Scheme" => "devnotes.md",
     "Generated Examples" => ["generated/bruss_code.md", "generated/bruss_ode_eqs.md"],
-    "API Reference" => ["api/discretization.md", "api/utils.md"]
+    "API Reference" => ["api/discretization.md", "api/connectors.md", "api/developer.md", "api/utils.md"],
 ]

@@ -72,7 +72,7 @@ Dict{Sym{Real, Base.ImmutableDict{DataType, Any}}, StepRangeLen{Float64, Base.Tw
 ```
 """
 struct DiscreteSpace{N, M, G} <: AbstractCartesianDiscreteSpace
-    vars::Any
+    vars::PDEBase.VariableMap
     discvars::Any
     axies::Any
     grid::Any
@@ -85,7 +85,8 @@ end
 # * The move to DiscretizedVariable with a smart recursive getindex and custom dict based index type (?) will allow for sampling whole expressions at once, leading to much greater flexibility. Both Sym and Array interfaces will be implemented. Derivatives become the demarcation between different types of sampling => Derivatives are a custom subtype of DiscretizedVariable, with special subtypes for Nonlinear laplacian/spherical/ other types of derivatives with special handling. There is a pre discretized equation step that recognizes and replaces these with rules, and then the resulting equation is simply indexed into to generate the interior/BCs.
 
 function PDEBase.construct_discrete_space(
-        vars::PDEBase.VariableMap, discretization::MOLFiniteDifference{G}) where {G}
+        vars::PDEBase.VariableMap, discretization::MOLFiniteDifference{G}
+    ) where {G}
     x̄ = vars.x̄
     t = vars.time
     depvars = vars.ū
@@ -105,21 +106,67 @@ function PDEBase.construct_discrete_space(
     grid = Dict(grid)
 
     # Build symbolic variables
-    Iaxies = [u => CartesianIndices(((axes(axies[x])[1]
-              for x in remove(arguments(u), t))...,))
-              for u in depvars]
-    Igrid = [u => CartesianIndices(((axes(grid[x])[1]
-             for x in remove(arguments(u), t))...,))
-             for u in depvars]
+    Iaxies = [
+        u => CartesianIndices(
+            (
+                (
+                    axes(axies[x])[1]
+                        for x in remove(arguments(u), t)
+                )...,
+            )
+        )
+            for u in depvars
+    ]
+    Igrid = [
+        u => CartesianIndices(
+            (
+                (
+                    axes(grid[x])[1]
+                        for x in remove(arguments(u), t)
+                )...,
+            )
+        )
+            for u in depvars
+    ]
 
     depvarsdisc = discretize_dep_vars(depvars, grid, vars)
 
     return DiscreteSpace{nspace, length(depvars), G}(
-        vars, Dict(depvarsdisc), axies, grid, Dict(dxs), Dict(Iaxies), Dict(Igrid), nothing)
+        vars, Dict(depvarsdisc), axies, grid, Dict(dxs), Dict(Iaxies), Dict(Igrid), nothing
+    )
 end
 
-function PDEBase.construct_discrete_space(vars::PDEBase.VariableMap,
-        discretization::MOLFiniteDifference{G}) where {G <: StaggeredGrid}
+iscollection(v) = v isa Union{AbstractVector, Tuple, AbstractSet}
+
+"""
+    edge_aligned_dims(discretization)
+
+Map the operation of each dependent variable named by the `edge_aligned_var` keyword of a
+`StaggeredGrid` discretization to the spatial directions in which it is edge aligned.
+The keyword takes one entry or a collection of them. An entry is either a variable, edge
+aligned in every spatial direction, or a pair `u => x` or `u => (x, y)` naming the
+directions in which `u` is edge aligned.
+"""
+function edge_aligned_dims(discretization)
+    v = discretization.kwargs[:edge_aligned_var]
+    t = safe_unwrap(discretization.time)
+    return Dict(
+        map(iscollection(v) ? v : (v,)) do entry
+            u = unwrap(entry isa Pair ? entry.first : entry)
+            dims = if entry isa Pair
+                [unwrap(x) for x in (iscollection(entry.second) ? entry.second : (entry.second,))]
+            else
+                filter(x -> !isequal(x, t), arguments(u))
+            end
+            operation(u) => dims
+        end
+    )
+end
+
+function PDEBase.construct_discrete_space(
+        vars::PDEBase.VariableMap,
+        discretization::MOLFiniteDifference{G}
+    ) where {G <: StaggeredGrid}
     x̄ = vars.x̄
     t = vars.time
     depvars = vars.ū
@@ -139,33 +186,77 @@ function PDEBase.construct_discrete_space(vars::PDEBase.VariableMap,
     grid = Dict(grid)
 
     # Build symbolic variables
-    Iaxies = [u => CartesianIndices(((axes(axies[x])[1]
-              for x in remove(arguments(u), t))...,))
-              for u in depvars]
-    Igrid = [u => CartesianIndices(((axes(grid[x])[1]
-             for x in remove(arguments(u), t))...,))
-             for u in depvars]
+    Iaxies = [
+        u => CartesianIndices(
+            (
+                (
+                    axes(axies[x])[1]
+                        for x in remove(arguments(u), t)
+                )...,
+            )
+        )
+            for u in depvars
+    ]
+    Igrid = [
+        u => CartesianIndices(
+            (
+                (
+                    axes(grid[x])[1]
+                        for x in remove(arguments(u), t)
+                )...,
+            )
+        )
+            for u in depvars
+    ]
 
     depvarsdisc = discretize_dep_vars(depvars, grid, vars)
 
-    # determine which variables are grid/stagger aligned
-    edge_aligned_var = operation(unwrap(discretization.kwargs[:edge_aligned_var]))
-    center_aligned_var = operation(unwrap(depvars[findfirst(
-        u -> operation(unwrap(u)) !== edge_aligned_var, depvars)]))
+    # the alignment of each variable in each of its spatial directions: center aligned
+    # unless `edge_aligned_var` names that direction
+    edge = edge_aligned_dims(discretization)
+    depvar_ops = [operation(unwrap(u)) for u in depvars]
+    for (op, dims) in edge
+        u = findfirst(isequal(op), depvar_ops)
+        u === nothing && throw(
+            ArgumentError(
+                "`edge_aligned_var` names $op, which is not a dependent variable of the system ($(join(depvar_ops, ", ")))."
+            )
+        )
+        uivs = remove(arguments(unwrap(depvars[u])), t)
+        for x in dims
+            any(isequal(x), uivs) || throw(
+                ArgumentError(
+                    "`edge_aligned_var` edge aligns $op in $x, which is not one of its spatial variables ($(join(uivs, ", ")))."
+                )
+            )
+        end
+    end
     staggered_dict = Dict(
-        edge_aligned_var => EdgeAlignedVar, center_aligned_var => CenterAlignedVar)
+        map(depvars) do u
+            op = operation(unwrap(u))
+            dims = get(edge, op, [])
+            op => Dict(
+                x => (any(isequal(x), dims) ? EdgeAlignedVar : CenterAlignedVar)
+                    for x in remove(arguments(unwrap(u)), t)
+            )
+        end
+    )
 
     return DiscreteSpace{nspace, length(depvars), G}(
         vars, Dict(depvarsdisc), axies, grid, Dict(dxs),
-        Dict(Iaxies), Dict(Igrid), staggered_dict)
+        Dict(Iaxies), Dict(Igrid), staggered_dict
+    )
 end
 
 function Base.getproperty(s::DiscreteSpace, p::Symbol)
-    if p in [:ū, :x̄, :ps, :time, :args, :x2i, :i2x]
-        getfield(s.vars, p)
-    else
-        getfield(s, p)
-    end
+    p === :ū && return getfield(getfield(s, :vars), :ū)
+    p === :x̄ && return getfield(getfield(s, :vars), :x̄)
+    p === :ps && return getfield(getfield(s, :vars), :ps)
+    p === :time && return getfield(getfield(s, :vars), :time)
+    p === :args && return getfield(getfield(s, :vars), :args)
+    p === :x2i && return getfield(getfield(s, :vars), :x2i)
+    p === :i2x && return getfield(getfield(s, :vars), :i2x)
+    return getfield(s, p)
 end
 
 """
@@ -213,31 +304,68 @@ map dependent variables
     t = vars.time
     depvarsdisc = map(depvars) do u
         op = SymbolicUtils.operation(u)
-        if op isa SymbolicUtils.BasicSymbolic{SymbolicUtils.FnType{Tuple, Real}}
-            sym = Symbol(string(op))
-        else
-            sym = nameof(op)
-        end
+        sym = nameof(op)
         if t === nothing
             uaxes = collect(axes(grid[x])[1] for x in arguments(u))
-            u => unwrap.(collect(first(@variables $sym[uaxes...])))
+            arrvar = unwrap(first(@variables $sym[uaxes...]))
+            arrvar = add_MTK_metadata(arrvar, u)
+            u => unwrap.(collect(arrvar))
         elseif isequal(SymbolicUtils.arguments(u), [t])
             u => fill(safe_unwrap(u), ()) #Create a 0-dimensional array
         else
             uaxes = collect(axes(grid[x])[1] for x in remove(arguments(u), t))
-            u => unwrap.(collect(first(@variables $sym(t)[uaxes...])))
+            arrvar = unwrap(first(@variables $sym(t)[uaxes...]))
+            arrvar = add_MTK_metadata(arrvar, u)
+            u => unwrap.(collect(arrvar))
         end
     end
     return depvarsdisc
 end
 
+@inline function add_MTK_metadata(arrvar, original)
+    METADATA = [
+        ModelingToolkit.VariableBounds
+        ModelingToolkit.VariableConnectType
+        ModelingToolkit.VariableDescription
+        ModelingToolkit.VariableInput
+        ModelingToolkit.VariableIrreducible
+        ModelingToolkit.VariableMisc
+        ModelingToolkit.VariableOutput
+        ModelingToolkit.VariableStatePriority
+        ModelingToolkit.VariableType
+        ModelingToolkit.VariableUnit
+    ]
+    for ctx in METADATA
+        if hasmetadata(original, ctx)
+            arrvar = setmetadata(arrvar, ctx, getmetadata(original, ctx))
+        end
+    end
+    return arrvar
+end
+
 """
 Gets the parameter symbols of the system
 """
-params(s::DiscreteSpace) = s.ps
+params(s::DiscreteSpace) = getfield(s.vars, :ps)
 
 get_grid_type(::DiscreteSpace{N, M, G}) where {N, M, G} = G
 PDEBase.get_discvars(s::DiscreteSpace) = s.discvars
+
+"""
+    get_system_unknowns(s::DiscreteSpace)
+
+The unknowns of the discretized system: one per dependent variable, in the order of
+`s.ū`. A variable with spatial arguments is represented by the array variable
+`u(t)[1:n, ...]` whose elements `s.discvars[u]` holds; a variable of `t` alone is the
+scalar `u(t)` itself.
+"""
+PDEBase.get_system_unknowns(s::DiscreteSpace) = map(u -> system_unknown(s, u), s.ū)
+
+function system_unknown(s::DiscreteSpace, u)
+    disc = s.discvars[u]
+    ndims(disc) == 0 && return safe_unwrap(disc[])
+    return first(arguments(safe_unwrap(first(disc))))
+end
 
 prepare_dx(dx::Integer, xdomain, ::CenterAlignedGrid) = (xdomain[2] - xdomain[1]) / (dx - 1)
 prepare_dx(dx::Integer, xdomain, ::EdgeAlignedGrid) = (xdomain[2] - xdomain[1]) / dx
@@ -274,57 +402,89 @@ function Idx(II::CartesianIndex, s::DiscreteSpace, u, indexmap)
     return II
 end
 
+# `Idx` cannot invent an axis missing from `indexmap`.
+idx_depvars(depvars, s, indexmap) =
+    filter(u -> all(x -> haskey(indexmap, x), ivs(u, s)), depvars)
+
 """
 A function that returns what to replace independent variables with in boundary equations
 """
 @inline function axiesvals(s::DiscreteSpace{N, M, G}, u_, x_, I) where {N, M, G}
     u = depvar(u_, s)
-    map(ivs(u, s)) do x
+    return map(ivs(u, s)) do x
         if isequal(x, x_)
             x => (I[x2i(s, u, x)] == 1 ? first(s.axies[x]) : last(s.axies[x]))
         else
-            x => s.grid[x][I[x2i(s, u, x)]]
+            x => s.grid[x][I[x2i(s, u, x)]] + staggered_shift(s, u, x)
         end
     end
 end
 
 function gridvals(s::DiscreteSpace{N}, u) where {N}
-    ndims(u, s) == 0 ? [] :
-    map(y -> [x => s.grid[x][y.I[x2i(s, u, x)]] for x in ivs(u, s)], s.Igrid[u])
+    return ndims(u, s) == 0 ? [] :
+        map(y -> gridvals(s, u, y), s.Igrid[u])
 end
 function gridvals(s::DiscreteSpace{N}, u, I::CartesianIndex) where {N}
-    ndims(u, s) == 0 ? [] : [x => s.grid[x][I[x2i(s, u, x)]] for x in ivs(u, s)]
+    return ndims(u, s) == 0 ? [] :
+        [x => s.grid[x][I[x2i(s, u, x)]] + staggered_shift(s, u, x) for x in ivs(u, s)]
+end
+
+"""
+    staggered_alignment(s, u, x)
+
+`EdgeAlignedVar` or `CenterAlignedVar`: the alignment of the variable `u` in the direction
+`x` of a `StaggeredGrid` discrete space.
+"""
+staggered_alignment(s::DiscreteSpace, u, x) = s.staggeredvars[operation(u)][x]
+
+"""
+    staggered_shift(s, u, x)
+
+The offset of the points of `u` in direction `x` from the grid points: half a step where
+`u` is edge aligned on a `StaggeredGrid`, matching the taps of its staggered stencils,
+and zero otherwise.
+"""
+staggered_shift(s::DiscreteSpace, u, x) = 0
+function staggered_shift(s::DiscreteSpace{N, M, G}, u, x) where {N, M, G <: StaggeredGrid}
+    staggered_alignment(s, u, x) == EdgeAlignedVar || return 0
+    s.dxs[x] isa Number ||
+        throw(ArgumentError("StaggeredGrid requires a uniform grid in $x."))
+    return s.dxs[x] / 2
 end
 
 function varmaps(s::DiscreteSpace, depvars, II, indexmap)
-    [u => s.discvars[u][Idx(II, s, u, indexmap)] for u in depvars]
+    return [
+        u => s.discvars[u][Idx(II, s, u, indexmap)]
+            for u in idx_depvars(depvars, s, indexmap)
+    ]
 end
 
 function valmaps(s::DiscreteSpace, u, depvars, II, indexmap)
-    length(II) == 0 ? [] : vcat(varmaps(s, depvars, II, indexmap), gridvals(s, u, II))
+    return length(II) == 0 ? [] : vcat(varmaps(s, depvars, II, indexmap), gridvals(s, u, II))
 end
 
 valmaps(s, u, depvars, indexmap) = valmaps.([s], [u], [depvars], s.Igrid[u], [indexmap])
 
-function map_symbolic_to_discrete(II::CartesianIndex, s::DiscreteSpace{N, M}) where {N, M}
-    vcat([s.ū[k] => s.discvars[k][II] for k in 1:M],
-        [s.x̄[j] => s.grid[j][II[j]] for j in 1:N])
-end
-
 # TODO: Allow other grids
 
-@inline function generate_grid(x̄, axies, intervals,
-        discretization::MOLFiniteDifference{G}) where {G <: CenterAlignedGrid}
+@inline function generate_grid(
+        x̄, axies, intervals,
+        discretization::MOLFiniteDifference{G}
+    ) where {G <: CenterAlignedGrid}
     return axies
 end
 
-@inline function generate_grid(x̄, axies, intervals,
-        discretization::MOLFiniteDifference{G}) where {G <: StaggeredGrid}
+@inline function generate_grid(
+        x̄, axies, intervals,
+        discretization::MOLFiniteDifference{G}
+    ) where {G <: StaggeredGrid}
     return axies
 end
 
-@inline function generate_grid(x̄, axies, intervals,
-        discretization::MOLFiniteDifference{G}) where {G <: EdgeAlignedGrid}
+@inline function generate_grid(
+        x̄, axies, intervals,
+        discretization::MOLFiniteDifference{G}
+    ) where {G <: EdgeAlignedGrid}
     dict = Dict(axies)
     return map(x̄) do x
         xdomain = intervals[x]
