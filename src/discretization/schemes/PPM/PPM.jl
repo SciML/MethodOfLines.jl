@@ -5,8 +5,8 @@ function ppm_interp(Im2, Im1, II, Ip1, Ip2, udisc, dx::Number)
     u_p1 = udisc[Ip1]
     u_p2 = udisc[Ip2]
 
-    ap = (7 / 12) * (u_0 + u_p1) - (1 / 12) * (u_p2 - u_m1)
-    am = (7 / 12) * (u_m1 + u_0) - (1 / 12) * (u_p1 - u_m2)
+    ap = (7 / 12) * (u_0 + u_p1) - (1 / 12) * (u_p2 + u_m1)
+    am = (7 / 12) * (u_m1 + u_0) - (1 / 12) * (u_p1 + u_m2)
     return am, ap, u_0
 end
 
@@ -71,18 +71,23 @@ function ppm_zone_boundary_correct(am, ap, a0)
 end
 
 """
-Computes the spatial derivative as per CW84 1.11-1.13.
-True PPM requires knowledge of u and Δt, which we don't have;
-instead, we use the Courant number as an interpolation hyperparameter
-and always use the positive-advection version of PPM.
+Average of the limited parabola over the fraction of the cell swept through
+its right face, following Colella and Woodward (1984), equations 1.11–1.13.
 """
 function ppm_du(aL, aR, a0, courant)
     a6 = 6 * (a0 - (aL + aR) / 2)
     return aR - (courant / 2) * (aR - aL - (1 - 2 * courant / 3) * a6)
 end
 
-function ppm_dudx(am, ap, ap2, a0, a1, Cx, dx::Number, II, Ip1)
-    return (ppm_du(ap, ap2, a1, Cx / dx) - ppm_du(am, ap, a0, Cx / dx)) / dx
+function ppm_right_trace(Im2, Im1, II, Ip1, Ip2, udisc, dx, courant)
+    am, ap, a0 = ppm_interp(Im2, Im1, II, Ip1, Ip2, udisc, dx)
+    left_average = udisc[Im1]
+    right_average = udisc[Ip1]
+    # Limit shared interface values to the range of their adjacent cell averages.
+    am = clamp(am, min(left_average, a0), max(left_average, a0))
+    ap = clamp(ap, min(a0, right_average), max(a0, right_average))
+    aL, aR = ppm_zone_boundary_correct(am, ap, a0)
+    return ppm_du(aL, aR, a0, courant)
 end
 
 function ppm_dudx(am, ap, ap2, a0, a1, Cx, dx::AbstractVector, II, Ip1)
@@ -93,7 +98,30 @@ end
 Implements the piecewise parabolic method for fixed dx.
 Uses Equation 1.9 from Colella and Woodward, 1984.
 """
-function ppm(II::CartesianIndex, s::DiscreteSpace, ppmscheme::PPMScheme, bs, jx, u, dx::Union{Number, AbstractVector})
+function ppm(II::CartesianIndex, s::DiscreteSpace, ppmscheme::PPMScheme, bs, jx, u, dx::Number)
+    j, x = jx
+    I1 = unitindex(ndims(u, s), j)
+
+    Im3 = bwrap(II - 3I1, bs, s, jx)
+    Im2 = bwrap(II - 2I1, bs, s, jx)
+    Im1 = bwrap(II - I1, bs, s, jx)
+    Ip1 = bwrap(II + I1, bs, s, jx)
+    Ip2 = bwrap(II + 2I1, bs, s, jx)
+    n = length(s, x)
+    all(I -> 1 <= I[j] <= n, (Im1, II, Ip1, Ip2)) || return nothing
+
+    Im2 = Im2[j] < 1 ? Im1 : Im2
+    Im3 = Im3[j] < 1 ? Im2 : Im3
+
+    udisc = s.discvars[u]
+    courant = ppmscheme.Cx / dx
+    # For rightward transport, the donor on each face is the cell to its left.
+    right_trace = ppm_right_trace(Im2, Im1, II, Ip1, Ip2, udisc, dx, courant)
+    left_trace = ppm_right_trace(Im3, Im2, Im1, II, Ip1, udisc, dx, courant)
+    return (right_trace - left_trace) / dx
+end
+
+function ppm(II::CartesianIndex, s::DiscreteSpace, ppmscheme::PPMScheme, bs, jx, u, dx::AbstractVector)
     j, x = jx
     I1 = unitindex(ndims(u, s), j)
 
@@ -118,7 +146,7 @@ function ppm(II::CartesianIndex, s::DiscreteSpace, ppmscheme::PPMScheme, bs, jx,
         Im2 = Im1
     end
 
-    am, ap, a0 = ppm_interp(Im2, Im1, II, Ip1, Ip2, s.discvars[u], dx) # dispatches to number or abstractvector
+    am, ap, a0 = ppm_interp(Im2, Im1, II, Ip1, Ip2, s.discvars[u], dx)
     _, ap2, a1 = ppm_interp(Im1, II, Ip1, Ip2, Ip3, s.discvars[u], dx)
     am, ap = ppm_zone_boundary_correct(am, ap, a0)
     _, ap2 = ppm_zone_boundary_correct(ap, ap2, a1)
