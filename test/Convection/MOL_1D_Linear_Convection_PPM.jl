@@ -1,10 +1,20 @@
 using DomainSets: Interval
+using LinearAlgebra: I
 using MethodOfLines
 using ModelingToolkit
-using SciMLBase: ODEProblem
+using OrdinaryDiffEqLowOrderRK: Euler
+using SciMLBase: ODEProblem, solve, successful_retcode
 using SymbolicIndexingInterface: variable_index
 using Test
 include(joinpath(@__DIR__, "..", "shared", "heat_ports.jl"))
+include(joinpath(@__DIR__, "..", "shared", "ode_discretize.jl"))
+
+function ppm_grid_order(pdesys, disc, prob, x, u)
+    grid = get_discrete(pdesys, disc)
+    indices = [variable_index(prob, node) for node in grid[u]]
+    evolved = findall(!isnothing, indices)
+    return grid[x][evolved], Int[indices[i] for i in evolved]
+end
 
 @testset "Uniform-grid PPM" begin
     @testset "Constant cell averages" begin
@@ -45,14 +55,98 @@ include(joinpath(@__DIR__, "..", "shared", "heat_ports.jl"))
             # Both steps have zero inflow and unit outflow.
             @test dx * sum(updated .- prob.u0) ≈ -dt
 
-            grid = get_discrete(pdesys, disc)
-            indices = [variable_index(prob, node) for node in grid[u(t, x)]]
-            evolved = findall(!isnothing, indices)
-            @test length(evolved) == length(updated)
-            xs = grid[x][evolved]
+            xs, indices = ppm_grid_order(pdesys, disc, prob, x, u(t, x))
+            @test length(indices) == length(updated)
             translated = @. clamp(0.5 + velocity * (xs - jump - velocity * dt) / dx, 0.0, 1.0)
-            @test updated[Int[indices[i] for i in evolved]] ≈ translated
+            @test updated[indices] ≈ translated
         end
+    end
+
+    for velocity in (1.0, -1.0), cells_from_inflow in (2, 3)
+        @testset "Pulse $cells_from_inflow cells from inflow at velocity $velocity" begin
+            distance = cells_from_inflow * dx
+            center = velocity > 0 ? distance : 1 - distance
+            exact(t, x) = max(0.0, 1 - abs(x - center - velocity * t) / dx)
+            eq = Dt(u(t, x)) ~ -velocity * Dx(u(t, x))
+            bcs = [u(0, x) ~ exact(0, x), u(t, 0) ~ 0.0, u(t, 1) ~ 0.0]
+            pulse_domains = [t ∈ Interval(0.0, dx), x ∈ Interval(0.0, 1.0)]
+            @named pdesys = PDESystem(eq, bcs, pulse_domains, [t, x], [u(t, x)])
+            disc = MOLFiniteDifference([x => 17], t; advection_scheme = PPMScheme(dx))
+            prob = ode_discretize(pdesys, disc)
+            sol = solve(prob, Euler(); dt = dx, adaptive = false, wrap = Val(false))
+            @test successful_retcode(sol)
+            @test sol.t == [0.0, dx]
+
+            xs, indices = ppm_grid_order(pdesys, disc, prob, x, u(t, x))
+            @test length(indices) == 13
+            updated = sol.u[end][indices]
+            @test maximum(updated) <= 1 + 1.0e-12
+            @test dx * sum(updated) <= dx + 1.0e-12
+            # At unit Courant, both the parabolic and donor-cell flux sweep one cell.
+            @test updated ≈ exact.(dx, xs) atol = 1.0e-12
+        end
+    end
+
+    @testset "Fixed-step Euler transports a smooth bump" begin
+        spacing = 1 / 32
+        timestep = spacing / 2
+        t_end = 8timestep
+        exact(t, x) = max(0.0, 1 - ((x - t - 0.375) / 0.2)^2)^3
+        eq = Dt(u(t, x)) ~ -Dx(u(t, x))
+        bcs = [u(0, x) ~ exact(0, x), u(t, 0) ~ 0.0, u(t, 1) ~ 0.0]
+        bump_domains = [t ∈ Interval(0.0, t_end), x ∈ Interval(0.0, 1.0)]
+        @named pdesys = PDESystem(eq, bcs, bump_domains, [t, x], [u(t, x)])
+        disc = MOLFiniteDifference([x => spacing], t; advection_scheme = PPMScheme(timestep))
+        prob = ode_discretize(pdesys, disc)
+        sol = solve(prob, Euler(); dt = timestep, adaptive = false, wrap = Val(false))
+        @test successful_retcode(sol)
+        @test sol.t == collect(0:timestep:t_end)
+        xs, indices = ppm_grid_order(pdesys, disc, prob, x, u(t, x))
+        # Check the maximum error over the evolved profile against exact translation.
+        @test maximum(abs.(sol.u[end][indices] .- exact.(t_end, xs))) < 0.06
+    end
+
+    @testset "Minimum PPM grid for explicit Euler" begin
+        eq = Dt(u(t, x)) ~ -Dx(u(t, x))
+        bcs = [u(0, x) ~ 1 + x, u(t, 0) ~ 1 - t, u(t, 1) ~ 2 - t]
+        @named pdesys = PDESystem(eq, bcs, domains, [t, x], [u(t, x)])
+        for count in (6, 7)
+            disc = MOLFiniteDifference([x => count], t; advection_scheme = PPMScheme(dt))
+            @test_throws "PPMScheme requires at least 8 grid points" symbolic_discretize(pdesys, disc)
+        end
+        disc = MOLFiniteDifference([x => 8], t; advection_scheme = PPMScheme(dt))
+        prob = ode_discretize(pdesys, disc)
+        @test prob.f.mass_matrix == I
+        _, indices = ppm_grid_order(pdesys, disc, prob, x, u(t, x))
+        @test length(indices) == 4
+        rhs = similar(prob.u0)
+        prob.f(rhs, prob.u0, prob.p, first(prob.tspan))
+        # The first evolved cell receives the prescribed nonzero inflow.
+        @test rhs[first(indices)] ≈ -2
+
+        short = MOLFiniteDifference([x => 9], t; advection_scheme = PPMScheme(dt), approx_order = 8)
+        @test_throws "PPMScheme requires at least 10 grid points" symbolic_discretize(pdesys, short)
+        full = MOLFiniteDifference([x => 10], t; advection_scheme = PPMScheme(dt), approx_order = 8)
+        @test ode_discretize(pdesys, full).f.mass_matrix == I
+    end
+
+    @testset "Unit Courant with rounding" begin
+        count = 22
+        velocity = 0.7
+        spacing = 1 / (count - 1)
+        timestep = spacing / velocity
+        swept = velocity * timestep
+        eq = Dt(u(t, x)) ~ -velocity * Dx(u(t, x))
+        bcs = [u(0, x) ~ x, u(t, 0) ~ -velocity * t, u(t, 1) ~ 1 - velocity * t]
+        unit_domains = [t ∈ Interval(0.0, timestep), x ∈ Interval(0.0, 1.0)]
+        @named pdesys = PDESystem(eq, bcs, unit_domains, [t, x], [u(t, x)])
+        @test swept / spacing > 1
+        for Cx in (spacing, swept)
+            disc = MOLFiniteDifference([x => count], t; advection_scheme = PPMScheme(Cx))
+            @test last(symbolic_discretize(pdesys, disc)) == (0.0, timestep)
+        end
+        excessive = MOLFiniteDifference([x => count], t; advection_scheme = PPMScheme(1.01spacing))
+        @test_throws "PPMScheme requires a Courant number" symbolic_discretize(pdesys, excessive)
     end
 
     @testset "Uniform grid from endpoints" begin
@@ -97,7 +191,7 @@ include(joinpath(@__DIR__, "..", "shared", "heat_ports.jl"))
         disc = MOLFiniteDifference([x => dx], t; advection_scheme = scheme, grid_align = edge_align)
         @test_throws "PPMScheme requires a center-aligned grid" symbolic_discretize(pdesys, disc)
         disc = MOLFiniteDifference([x => 5], t; advection_scheme = scheme)
-        @test_throws "PPMScheme requires at least 6 grid points" symbolic_discretize(pdesys, disc)
+        @test_throws "PPMScheme requires at least 8 grid points" symbolic_discretize(pdesys, disc)
 
         @parameters speed y
         @named unknown_speed = PDESystem(Dt(u(t, x)) ~ -speed * Dx(u(t, x)), bcs, domains, [t, x], [u(t, x)], [speed])

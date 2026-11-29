@@ -24,6 +24,10 @@ constant velocity on a single, uniform, center-aligned grid. The velocity is
 determined from the PDE during discretization. Connected and periodic boundaries
 are unsupported.
 
+Supply at least `max(6, approx_order) + 2` grid points (eight by default).
+Faces whose reconstruction stencil extends outside the evolved cells use
+first-order upwind fluxes, with the physical boundary value at inflow.
+
 `Cx` is a swept distance in spatial units. Use `abs(Cx) = abs(velocity) * dt`
 for the actual fixed step `dt`. The reconstruction uses the Courant number
 `abs(Cx) / dx` in `(0, 1]` for grid spacing `dx`. Use a fixed-step Euler

@@ -189,11 +189,12 @@ function PDEBase.discretize_equation!(
     eqs = if advection !== nothing
         derivative, rightward, dx, courant = advection
         udisc = s.discvars[eqvar]
+        evolved = first(interior)[1]:last(interior)[1]
         vec(
             map(interior) do II
                 discretize_equation_at_point(
                     II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs;
-                    extra_rules = [derivative => ppm(II[1], udisc, rightward, dx, courant)]
+                    extra_rules = [derivative => ppm(II[1], udisc, evolved, rightward, dx, courant)]
                 )
             end
         )

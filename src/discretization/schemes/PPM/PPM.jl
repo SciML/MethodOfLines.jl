@@ -32,10 +32,16 @@ function ppm_du(aL, aR, a0, courant)
     return aR - (courant / 2) * (aR - aL - (1 - 2 * courant / 3) * a6)
 end
 
-function ppm_outflow_trace(Im2, Im1, II, Ip1, Ip2, udisc, dx, courant)
-    am, ap, a0 = ppm_interp(Im2, Im1, II, Ip1, Ip2, udisc, dx)
-    left_average = udisc[Im1]
-    right_average = udisc[Ip1]
+function ppm_face_trace(donor, offset, udisc, evolved, inflow, dx, courant)
+    # The padding cells are extrapolated. Only the physical endpoint sets inflow.
+    donor in evolved || return inflow
+    upstream = donor - 2offset
+    downstream = donor + 2offset
+    upstream in evolved && downstream in evolved || return udisc[donor]
+
+    am, ap, a0 = ppm_interp(upstream, donor - offset, donor, donor + offset, downstream, udisc, dx)
+    left_average = udisc[donor - offset]
+    right_average = udisc[donor + offset]
     # Limit shared interface values to the range of their adjacent cell averages.
     am = clamp(am, min(left_average, a0), max(left_average, a0))
     ap = clamp(ap, min(a0, right_average), max(a0, right_average))
@@ -65,18 +71,20 @@ function ppm_axis(spacing, domain, x, approx_order)
             throw(ArgumentError("PPMScheme requires uniform spacing that divides the domain of $x within rounding tolerance."))
         Int(nearest) + 1
     end
-    minimum_points = max(6, approx_order + 1)
+    # The boundary extrapolation has width max(6, approx_order). At least two
+    # more points are needed for the compiled ODE to eliminate the padding states.
+    minimum_points = max(6, approx_order) + 2
     n >= minimum_points ||
         throw(ArgumentError("PPMScheme requires at least $minimum_points grid points for boundary extrapolation in $x."))
     return range(lo, hi; length = n)
 end
 
-function ppm(i, udisc, rightward, dx, courant)
+function ppm(i, udisc, evolved, rightward, dx, courant)
     offset = rightward ? 1 : -1
-    upstream = clamp(i - 3offset, 1, length(udisc))
+    inflow = rightward ? first(udisc) : last(udisc)
     # Neighboring updates reconstruct their shared face from the same upstream cell.
-    outgoing = ppm_outflow_trace(i - 2offset, i - offset, i, i + offset, i + 2offset, udisc, dx, courant)
-    incoming = ppm_outflow_trace(upstream, i - 2offset, i - offset, i, i + offset, udisc, dx, courant)
+    outgoing = ppm_face_trace(i, offset, udisc, evolved, inflow, dx, courant)
+    incoming = ppm_face_trace(i - offset, offset, udisc, evolved, inflow, dx, courant)
     return (rightward ? outgoing - incoming : incoming - outgoing) / dx
 end
 
@@ -109,7 +117,7 @@ function ppm_advection(pde, s, u, scheme)
     dx = s.dxs[x]
     Cx = unwrap_const(safe_unwrap(scheme.Cx))
     courant = abs(Cx / dx)
-    0 < courant <= 1 ||
+    0 < courant <= 1 + 8 * eps(typeof(courant)) ||
         throw(ArgumentError("PPMScheme requires a Courant number abs(Cx)/dx in (0, 1] for $x, got $courant."))
-    return Differential(x)(u), velocity > 0, dx, courant
+    return Differential(x)(u), velocity > 0, dx, min(courant, one(courant))
 end

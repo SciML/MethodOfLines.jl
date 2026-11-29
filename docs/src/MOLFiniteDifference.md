@@ -54,8 +54,11 @@ Any unrecognized keyword arguments are passed to the generated problem construct
 
 `PPMScheme(Cx)` supports one scalar first-order advection PDE on one uniform,
 center-aligned spatial grid. Supply a grid point count or a scalar spacing
-that divides the interval. Boundary extrapolation requires at least six grid
-points with the default approximation order.
+that divides the interval. Supply at least `max(6, approx_order) + 2` grid
+points (eight by default) so the boundary padding states can be eliminated
+when compiling the ODE. Faces whose reconstruction stencil extends outside
+the evolved cells use first-order upwind fluxes. The prescribed boundary value
+sets the inflow flux.
 The PDE must have a finite, nonzero constant velocity that is known during
 discretization. Connected and periodic boundaries are unsupported.
 
