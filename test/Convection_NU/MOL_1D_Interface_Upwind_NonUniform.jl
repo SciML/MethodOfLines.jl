@@ -1291,6 +1291,19 @@ end
     du, = seam_rhs(build_seam_system(:heat, 0.0, 0.09, 0.18; f = x -> 1 + x), disc)
     @test maximum(abs, du) < 1.0e-9
 
+    # The colon range for 12 points on [0, 0.1] stops a whole cell short, at 0.1 - 0.1 / 11; the
+    # axes are still built uniform from their endpoints, so steady heat is accepted across the seam.
+    pdesys = build_seam_system(:heat, 0.0, 0.1, 0.2; f = x -> 1 + x)
+    grids = get_discrete(pdesys, disc)
+    for (axis, a, b) in ((x1, 0.0, 0.1), (x2, 0.1, 0.2))
+        @test (grids[axis][1], grids[axis][end]) == (a, b)
+        @test length(grids[axis]) == 12 && allunique(grids[axis])
+    end
+    du, = seam_rhs(pdesys, disc)
+    @test length(du) == 21
+    # Three-point second differences of values of order one round to 16 eps / h^2 at most.
+    @test maximum(abs, du) <= 16 * eps(Float64) / (0.1 / 11)^2
+
     # BigFloat endpoints give a LinRange, which uses the uniform stencils as well.
     lo, mid, hi = big"0.1", big"0.2", big"0.3"
     pdesys = build_seam_system(:heat, lo, mid, hi; f = x -> x - lo)

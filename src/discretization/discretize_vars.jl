@@ -270,9 +270,10 @@ Discretize space
         xhigh = xdomain[2]
         count = discretization.dxs[x]
         if count isa Integer && discretization.grid_align isa CenterAlignedGrid &&
-                length(discx) + (discx[end] != xhigh) != count
-            # The rounded dx left the colon range one ulp short of hi, so appending hi would add a
-            # near-zero final cell. Ranges that already give `count` nodes are kept as they are.
+                (length(discx) != count || discx[end] != xhigh)
+            # The rounded dx made the colon range stop short of hi, by one ulp or by a whole cell,
+            # so appending hi would give a near-zero or a rounded final cell. Colon ranges that
+            # already end on hi with `count` nodes are kept as they are.
             discx = range(xdomain[1], xhigh; length = count)
         end
         if discx[end] != xhigh
