@@ -1152,13 +1152,18 @@ end
         eqs[1:2] ∪ [Dt(w(t, x2)) ~ Dx2(Dx2(w(t, x2)))], bcs, domains, [t, x1, x2],
         [u1(t, x1), u2(t, x2), w(t, x2)],
     )
-    same = MOLFiniteDifference([x1 => nodes, x2 => nodes], t)
-    grids = get_discrete(matching, same)
-    @test grids[x1] == nodes && grids[x2] == nodes
-    @test length(grids[w(t, x2)]) == 9
-    err = thrown(() -> symbolic_discretize(matching, same))
-    @test err isa ArgumentError
-    err isa ArgumentError && @test occursin("the grid of x2 is a node vector", err.msg)
+    # A graded vector mirrored about its midpoint has the same gaps, in order away from the seam, on
+    # both sides of it ([0.0625, 0.125] at approx_order 2), though they are not all equal.
+    graded = [0.0, 0.0625, 0.1875, 0.3125, 0.5, 0.6875, 0.8125, 0.9375, 1.0]
+    for nodes in (nodes, graded)
+        same = MOLFiniteDifference([x1 => nodes, x2 => nodes], t)
+        grids = get_discrete(matching, same)
+        @test grids[x1] == nodes && grids[x2] == nodes
+        @test length(grids[w(t, x2)]) == 9
+        err = thrown(() -> symbolic_discretize(matching, same))
+        @test err isa ArgumentError
+        err isa ArgumentError && @test occursin("the grid of x2 is a node vector", err.msg)
+    end
 end
 
 @testset "Different node vectors with equal gaps at the interface name the actual reason" begin

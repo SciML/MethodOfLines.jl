@@ -50,8 +50,9 @@ function _spacings_match(spacings, scale, cells, stepped)
 end
 
 # The spacings next to the interface between axis `x` (at its upper end when `atupper`) and `x2`
-# (at the other end), `n` gaps at most on each side, and whether they agree up to rounding.
-# The upwind stencils use the same comparison to decide when to read the tap coordinates.
+# (at the other end), `n` gaps at most on each side, whether they all agree up to rounding, and
+# whether they agree pairwise in order away from the seam, as on two grids that mirror each other there.
+# The upwind stencils use the first comparison to decide when to read the tap coordinates.
 function seam_spacings(s, x, x2, atupper, n)
     nodes1 = _seam_nodes(s.grid[x], n, atupper)
     nodes2 = _seam_nodes(s.grid[x2], n, !atupper)
@@ -60,7 +61,9 @@ function seam_spacings(s, x, x2, atupper, n)
     stepped = s.dxs[x] isa Number && s.dxs[x2] isa Number
     cells = min(length(s.grid[x]), length(s.grid[x2])) - 1
     scale = maximum(abs, stepped ? vcat(extrema(s.grid[x])..., extrema(s.grid[x2])...) : vcat(nodes1, nodes2))
-    return spacings1, spacings2, _spacings_match(vcat(spacings1, spacings2), scale, cells, stepped)
+    pairwise = length(spacings1) == length(spacings2) &&
+        all(_spacings_match([a, b], scale, cells, stepped) for (a, b) in zip(spacings1, spacings2))
+    return spacings1, spacings2, _spacings_match(vcat(spacings1, spacings2), scale, cells, stepped), pairwise
 end
 
 function _mentions(term, ops)
@@ -138,7 +141,8 @@ end
 # Connected axes may have unequal grid spacings at the seam, or different node vectors, only for
 # first-order `UpwindScheme()` off staggered grids, whose stencils use the actual coordinates
 # (src/discretization/schemes/upwind_difference), and for WENO on node vectors. Every other stencil
-# that straddles the seam would use one spacing and be silently wrong. On matching grids the
+# that straddles the seam would use one spacing and be silently wrong. On matching grids (for
+# `get_discrete`, also equal graded vectors whose gaps agree in order away from the seam) the
 # axis-wide node-vector check concerns stencil construction only, so `get_discrete`
 # (`stencils = false`) returns the grids and symbolic construction raises it.
 function validate_interface_seams(
@@ -146,11 +150,14 @@ function validate_interface_seams(
     )
     for b in filter_interfaces(flatten_vardict(boundarymap))
         isequal(b.x, b.x2) && continue
-        spacings1, spacings2, spacings_match = seam_spacings(
+        spacings1, spacings2, spacings_match, pairwise = seam_spacings(
             s, b.x, b.x2, isupper(b), discretization.approx_order
         )
         # Different step specifications (node vectors) keep the derivative checks but have no spacing test.
-        matching = spacings_match && !mismatched_interface_dxs(b, discretization)
+        # Grid lookup needs only the grids to agree at the seam, which corresponding gaps of a graded
+        # vector do; the stencils need one spacing for all of them.
+        matching = !mismatched_interface_dxs(b, discretization) &&
+            (spacings_match || (!stencils && pairwise))
         what = if matching
             nothing
         else
@@ -169,6 +176,7 @@ function validate_interface_seams(
         gaps = "(nearest first: $spacings1 in $(b.x), $spacings2 in $(b.x2))"
         grids = spacings_match ?
             "whose node vectors differ although the grid gaps next to the interface agree $gaps" :
+            pairwise ? "whose grid gaps next to the interface are not all equal $gaps" :
             "whose grid gaps next to the interface differ $gaps"
         throw(
             ArgumentError(

@@ -1,7 +1,7 @@
 # Whether the first gap of `x2`, which a forward stencil of the uniform axis `x` reaches across an
 # upper interface, differs from the step of `x` (equal point counts on intervals of different length),
 # by the same comparison as the interface grid validation.
-_upper_seam_gap_differs(s, x, x2) = !last(seam_spacings(s, x, x2, true, 1))
+_upper_seam_gap_differs(s, x, x2) = !seam_spacings(s, x, x2, true, 1)[3]
 
 # The axis across the upper interface that the forward stencil at `II` reaches, when its first gap
 # differs from the step of `x`; otherwise `nothing`.
