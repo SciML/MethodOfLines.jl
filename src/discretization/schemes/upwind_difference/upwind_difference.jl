@@ -1,7 +1,20 @@
 # Whether the first gap of `x2`, which a forward stencil of the uniform axis `x` reaches across an
-# upper interface, differs from the step of `x` (equal point counts on intervals of different length),
-# by the same comparison as the interface grid validation.
-_upper_seam_gap_differs(s, x, x2) = !seam_spacings(s, x, x2, true, 1)[3]
+# upper interface, differs from the step of `x` (equal point counts on intervals of different length).
+# Equal nominal spacings differ by at most the rounding of the endpoints (two units in the last place,
+# shared over the cells of a step) or of the nodes (one and a half), capped at sqrt(eps) of the spacing;
+# within that the uniform weights are kept bit for bit.
+function _upper_seam_gap_differs(s, x, x2)
+    g, g2 = s.grid[x], s.grid[x2]
+    stepped = s.dxs[x2] isa Number
+    lo, hi = minmax(promote(s.dxs[x], stepped ? s.dxs[x2] : abs(g2[2] - g2[1]))...)
+    rounding = if stepped
+        scale = maximum(abs, promote(first(g), last(g), first(g2), last(g2)))
+        2 * eps(float(scale)) / (min(length(g), length(g2)) - 1)
+    else
+        3 * eps(float(maximum(abs, promote(g[end - 1], g[end], g2[1], g2[2])))) / 2
+    end
+    return hi - lo > min(rounding, sqrt(eps(float(typeof(hi)))) * hi)
+end
 
 # The axis across the upper interface that the forward stencil at `II` reaches, when its first gap
 # differs from the step of `x`; otherwise `nothing`.

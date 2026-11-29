@@ -34,20 +34,6 @@ function central_difference_weights_and_stencil(
         jx, u
     ) where {T, N, Wind, DX <: AbstractVector}
     j, x = jx
-    # No centered stencil reaches across an interface on a node-vector axis. Same-variable
-    # (periodic) wraps fall through to the assertion below.
-    for b in bs
-        isequal(b.x, b.x2) || throw(
-            ArgumentError(
-                "Interface $(b.eq) connects $(b.x) and $(b.x2), and the grid of $x is a node vector, " *
-                    "but discretizing the system requests a centered stencil of derivative order " *
-                    "$(D.derivative_order) in $(operation(u)) along $x. Centered stencils (for derivative " *
-                    "orders above one in any field on the axis, and for mixed derivatives) do not support " *
-                    "interfaces on a node-vector axis. Use a uniform grid on both sides (equal step sizes " *
-                    "that divide the intervals)."
-            )
-        )
-    end
     @assert length(bs) == 0 "Interface boundary conditions are not yet supported for nonuniform dx dimensions, such as $x, please post an issue to https://github.com/SciML/MethodOfLines.jl if you need this functionality."
     ndims(u, s) == 0 && return 0
     # unit index in direction of the derivative
