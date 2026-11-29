@@ -16,6 +16,18 @@ extent(scheme::UpwindScheme, dorder) = 0 # dorder + scheme.order - 1
 
 extent(scheme::AbstractScheme, dorder, dx) = extent(scheme, dorder)
 
+"""
+    PPMScheme(Cx)
+
+Piecewise parabolic advection for constant velocities on uniform grids. Each
+velocity's sign is determined from the PDE during discretization.
+
+`Cx` is a swept distance in spatial units. Use `abs(Cx) = abs(velocity) * dt`
+for the actual fixed step `dt`. The reconstruction uses the Courant number
+`abs(Cx) / dx` in `(0, 1]` for grid spacing `dx`. Use a fixed-step Euler
+integrator with the matching `dt` for this time-integrated flux, because the
+discretized equations use the supplied `Cx` throughout the solve.
+"""
 struct PPMScheme <: AbstractScheme
     Cx
 end

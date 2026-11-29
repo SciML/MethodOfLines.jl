@@ -11,6 +11,28 @@ function PDEBase.interface_errors(
     if !(discretization.advection_scheme isa Union{UpwindScheme, FunctionalScheme, PPMScheme})
         throw(ArgumentError("Only `UpwindScheme()`, `FunctionalScheme()`, and `PPMScheme` are supported advection schemes. Got $(typeof(discretization.advection_scheme))."))
     end
+    if discretization.advection_scheme isa PPMScheme
+        discretization.grid_align isa StaggeredGrid &&
+            throw(ArgumentError("PPMScheme does not support staggered grids."))
+        Cx = unwrap_const(safe_unwrap(discretization.advection_scheme.Cx))
+        Cx isa Real && isfinite(Cx) && !iszero(Cx) ||
+            throw(ArgumentError("PPMScheme requires a finite nonzero real swept distance Cx."))
+        for x in indvars
+            spacing = discretization.dxs[x]
+            spacing isa AbstractVector &&
+                throw(ArgumentError("PPMScheme does not support explicit grid vectors for $x. Supply a uniform spacing or a point count."))
+            domain = v.intervals[x]
+            dx = prepare_dx(spacing, domain, discretization.grid_align)
+            dx isa Real && isfinite(dx) && dx > 0 ||
+                throw(ArgumentError("PPMScheme requires positive uniform spacing for $x."))
+            lo, hi = domain
+            axis = lo:dx:hi
+            axis isa StepRangeLen ||
+                throw(ArgumentError("PPMScheme requires a scalar spacing for $x that produces a floating-point grid."))
+            last(axis) == hi ||
+                throw(ArgumentError("PPMScheme requires uniform spacing that divides the domain of $x exactly."))
+        end
+    end
     return
 end
 

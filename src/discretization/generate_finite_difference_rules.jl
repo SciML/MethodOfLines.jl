@@ -79,12 +79,8 @@ function generate_finite_difference_rules(
                 )
             )
         elseif derivweights.advection_scheme isa PPMScheme
-            advection_rules = vcat(
-                generate_PPM_rules(II, s, stencilvars, derivweights, bmap, indexmap),
-                generate_winding_rules(
-                    II, s, stencilvars, derivweights, bmap,
-                    indexmap, terms; skip = [1]
-                )
+            advection_rules = generate_winding_rules(
+                II, s, stencilvars, derivweights, bmap, indexmap, terms; skip = [1]
             )
         else
             error("Unsupported advection scheme $(derivweights.advection_scheme) encountered.")
