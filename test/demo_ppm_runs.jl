@@ -16,7 +16,7 @@ tmax = 4dt
 exact(t, x) = sinpi(2 * (x - velocity * t))
 
 eq = Dt(u(t, x)) ~ -velocity * Dx(u(t, x))
-bcs = [u(0, x) ~ exact(0, x), u(t, 0) ~ exact(t, 0), u(t, 1) ~ exact(t, 1)]
+bcs = [u(0, x) ~ exact(0, x), u(t, 0) ~ exact(t, 0)]
 domains = [t ∈ Interval(0.0, tmax), x ∈ Interval(0.0, 1.0)]
 @named pdesys = PDESystem(eq, bcs, domains, [t, x], [u(t, x)])
 

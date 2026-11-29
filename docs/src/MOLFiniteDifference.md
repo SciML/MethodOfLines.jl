@@ -55,12 +55,19 @@ Any unrecognized keyword arguments are passed to the generated problem construct
 `PPMScheme(Cx)` supports one scalar first-order advection PDE on one uniform,
 center-aligned spatial grid. Supply a grid point count or a scalar spacing
 that divides the interval. Supply at least `max(6, approx_order) + 2` grid
-points (eight by default) so the boundary padding states can be eliminated
-when compiling the ODE. Faces whose reconstruction stencil extends outside
-the evolved cells use first-order upwind fluxes. The prescribed boundary value
-sets the inflow flux.
-The PDE must have a finite, nonzero constant velocity that is known during
-discretization. Connected and periodic boundaries are unsupported.
+points (eight by default). Each grid node represents a control volume.
+The endpoint nodes represent half-width cells clipped at the physical endpoints.
+Initial data are sampled at the volume midpoints to approximate the cell
+averages. For mass calculations, use width `dx` at the interior nodes and
+`dx / 2` at the endpoints.
+
+Prescribe a Dirichlet condition at the inflow endpoint. The inflow flux uses
+that data at the midpoint of the swept time interval. The outflow flux comes
+from the interior cells, independent of any supplied condition at outflow.
+Faces near either boundary use a limited linear reconstruction when a full
+parabolic stencil is unavailable. The PDE must have a finite, nonzero constant
+velocity known during discretization. Connected and periodic boundaries
+are unsupported.
 
 Set the swept distance to `Cx = abs(velocity) * dt` for a fixed Euler step
 `dt`, with `0 < Cx / dx <= 1`. Choose a time interval that is a multiple of

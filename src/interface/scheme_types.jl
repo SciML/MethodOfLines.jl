@@ -25,8 +25,9 @@ determined from the PDE during discretization. Connected and periodic boundaries
 are unsupported.
 
 Supply at least `max(6, approx_order) + 2` grid points (eight by default).
-Faces whose reconstruction stencil extends outside the evolved cells use
-first-order upwind fluxes, with the physical boundary value at inflow.
+The states are cell averages, including half-width cells at the endpoints.
+Prescribe a Dirichlet condition at inflow. The outflow flux uses the interior
+reconstruction and any supplied outflow data are unused.
 
 `Cx` is a swept distance in spatial units. Use `abs(Cx) = abs(velocity) * dt`
 for the actual fixed step `dt`. The reconstruction uses the Courant number
@@ -40,7 +41,7 @@ end
 
 function extent(::PPMScheme, dorder)
     @assert dorder == 1 "PPM requires first-order derivatives."
-    return 2
+    return 0
 end
 
 # Functional Schemes
