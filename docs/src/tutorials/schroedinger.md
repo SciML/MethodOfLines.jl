@@ -55,9 +55,19 @@ This represents the second from ground state of a particle in an infinite quantu
 
 
 ### 2. Dirac Equation
-```@example dirac
 
-# Dirac Equation in 1+1 Dimensions
+For free evolution on the unit interval, connect the endpoints with periodic
+boundary conditions. In natural units the two spinor components obey
+``\partial_t u_1 = -\partial_x u_2 + m u_2`` and
+``\partial_t u_2 = -\partial_x u_1 - m u_1``. The corresponding Dirac
+Hamiltonian is Hermitian on periodic spinors, so the integral of
+``|u_1|^2 + |u_2|^2`` is conserved.
+
+Starting from ``u_1(0,x) = \cos(2\pi x)`` and ``u_2(0,x) = 0`` gives an
+oscillatory mode of frequency ``\sqrt{(2\pi)^2 + m^2}``. Both initial
+components agree at the endpoints.
+
+```@example dirac
 using MethodOfLines, OrdinaryDiffEq, DomainSets, ModelingToolkit, Plots
 
 @parameters t, x
@@ -70,31 +80,32 @@ m = 1.0  # Mass term
 
 # Dirac equation in 1+1 dimensions (natural units: c = ħ = 1)
 eqs = [
-    Dt(u1(t, x)) ~ -Dx(u2(t, x)) - m * u1(t, x),
-    Dt(u2(t, x)) ~ Dx(u1(t, x)) - m * u2(t, x)
+    Dt(u1(t, x)) ~ -Dx(u2(t, x)) + m * u2(t, x),
+    Dt(u2(t, x)) ~ -Dx(u1(t, x)) - m * u1(t, x),
 ]
 
 # Initial conditions
-u1_0(x) = exp(-10 * (x - 0.5)^2)
+u1_0(x) = cospi(2 * x)
 u2_0(x) = 0.0
 
 xmin, xmax = 0, 1
 bcs = [
     u1(0, x) ~ u1_0(x),
     u2(0, x) ~ u2_0(x),
-    u1(t, xmin) ~ 0,
-    u1(t, xmax) ~ 0,
-    u2(t, xmin) ~ 0,
-    u2(t, xmax) ~ 0
+    u1(t, xmin) ~ u1(t, xmax),
+    u2(t, xmin) ~ u2(t, xmax),
 ]
 
 domains = [t ∈ Interval(0, 1), x ∈ Interval(xmin, xmax)]
 
 @named sys = PDESystem(eqs, bcs, domains, [t, x], [u1(t, x), u2(t, x)])
 
-disc = MOLFiniteDifference([x => 100], t)
+# The centered stencil wraps around the periodic grid.
+centered(values, _, _, _, dx) = (values[3] - values[1]) / (2 * dx)
+scheme = FunctionalScheme{3, 0}(centered, [], []; name = "Centered difference")
+disc = MOLFiniteDifference([x => 100], t; advection_scheme = scheme, should_transform = false)
 prob = discretize(sys, disc)
-sol = solve(prob, TRBDF2(), saveat=0.01)
+sol = solve(prob; saveat = 0.01, abstol = 1.0e-9, reltol = 1.0e-9)
 
 discx = sol[x]
 disct = sol[t]
@@ -102,11 +113,10 @@ disc_u1 = sol[u1(t, x)]
 disc_u2 = sol[u2(t, x)]
 
 anim = @animate for i in 1:length(disct)
-    plot(discx, [disc_u1[i, :], disc_u2[i, :]], ylim=(-1, 1), title="t = $(disct[i])",
-        xlabel="x", ylabel="Ψ(t,x)", label=["u1 = Re(Ψ)" "u2 = Im(Ψ)"], legend=:topleft)
+    plot(
+        discx, [disc_u1[i, :], disc_u2[i, :]]; ylim = (-1, 1), title = "t = $(disct[i])",
+        xlabel = "x", ylabel = "Spinor components", label = ["u₁" "u₂"], legend = :topleft
+    )
 end
-gif(anim, "dirac_equation.gif", fps=10)
+gif(anim, "dirac_equation.gif"; fps = 10)
 ```
-This shows the time evolution of the two components (`u_1` and `u_2`) of a Dirac spinor in 1+1 dimensions. By solving the Dirac equation with specific initial conditions and boundary conditions, we observe how the particle's wavefunction evolves over time. Experimenting with different initial conditions or mass values can reveal interesting behaviors of relativistic particles.
-
-Note that the Dirac equation can be viewed as a relativistic extension of Schrödinger equation.
