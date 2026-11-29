@@ -791,10 +791,14 @@ end
     @test all(≈(1.0; atol = 1.0e-5), du)
 
     # A ring whose second interval sits at 2^53: the wrapped tap is one unit past the seam, which an
-    # absolute coordinate there cannot represent.
+    # absolute coordinate there cannot represent. The profile on [0, 4] vanishes at both joins and is 1
+    # at the wrapped tap x = 1.
     let Dt = Differential(t), Dx1 = Differential(x1), Dx2 = Differential(x2), hi = 2.0^53 + 4
+        f1(x) = x * (4 - x) / 3
+        f2(x) = zero(x)
+        @test f1(4.0) == f2(4.0) && f1(0.0) == f2(hi)
         eqs = [Dt(u1(t, x1)) ~ Dx1(u1(t, x1)), Dt(u2(t, x2)) ~ Dx2(u2(t, x2))]
-        bcs = [u1(0.0, x1) ~ x1, u2(0.0, x2) ~ 0.0, u1(t, 4.0) ~ u2(t, 4.0), u1(t, 0.0) ~ u2(t, hi)]
+        bcs = [u1(0.0, x1) ~ f1(x1), u2(0.0, x2) ~ f2(x2), u1(t, 4.0) ~ u2(t, 4.0), u1(t, 0.0) ~ u2(t, hi)]
         domains = [t ∈ Interval(0.0, 0.2), x1 ∈ Interval(0.0, 4.0), x2 ∈ Interval(4.0, hi)]
         @named farring = PDESystem(eqs, bcs, domains, [t, x1, x2], [u1(t, x1), u2(t, x2)])
         ringdisc = MOLFiniteDifference([x1 => 5, x2 => 5], t)
@@ -817,6 +821,30 @@ end
         )
         @test length(du) == 7
         @test all(≈(1.0; atol = 1.0e-12), du)
+    end
+
+    # Gaps h on [-4h, 0] and H on [0, 4H] so far apart that h + H rounds to h, or that the scaled
+    # recurrence still overflows: the weights come from exact offsets.
+    for (h, H, order) in ((2.0^27, 2.0^-27, 2), (2.0^-300, 2.0^300, 3), (2.0^-540, 2.0^540, 2))
+        du, = seam_rhs(
+            wind_seam_system(1.0, x -> x; lo = -4h, mid = 0.0, hi = 4H),
+            MOLFiniteDifference([x1 => 5, x2 => 5], t; advection_scheme = UpwindScheme(order))
+        )
+        @test length(du) == 7
+        @test all(≈(1.0; atol = 1.0e-12), du)
+    end
+
+    # Float32 gaps 1 and 1 + 2^-13 at 1026, where an ulp of the coordinates is 2^-13.
+    let Dt = Differential(t), Dx1 = Differential(x1), Dx2 = Differential(x2), hi = 1028.0f0 + 2.0f0^-12
+        eqs = [Dt(u1(t, x1)) ~ Dx1(u1(t, x1)), Dt(u2(t, x2)) ~ Dx2(u2(t, x2))]
+        bcs = [
+            u1(0.0, x1) ~ x1 - 1024, u2(0.0, x2) ~ x2 - 1024, u1(t, 1026.0f0) ~ u2(t, 1026.0f0),
+            u1(t, 1024.0f0) ~ 0.0f0, u2(t, hi) ~ hi - 1024,
+        ]
+        domains = [t ∈ Interval(0.0, 0.2), x1 ∈ Interval(1024.0f0, 1026.0f0), x2 ∈ Interval(1026.0f0, hi)]
+        @named line1024 = PDESystem(eqs, bcs, domains, [t, x1, x2], [u1(t, x1), u2(t, x2)])
+        du, = seam_rhs(line1024, MOLFiniteDifference([x1 => 3, x2 => 3], t))
+        @test all(≈(1.0; atol = 4 * eps(Float32)), du)
     end
 
     # In two dimensions the interface rows are a slice of the array form, which uses the same weights.

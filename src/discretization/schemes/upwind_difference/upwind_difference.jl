@@ -2,7 +2,8 @@
 # upper interface, differs from the step of `x` (equal point counts on intervals of different length).
 # Equal nominal spacings differ by at most the rounding of the endpoints (two units in the last place,
 # shared over the cells of a step) or of the nodes (one and a half), capped at sqrt(eps) of the spacing;
-# within that the uniform weights are kept bit for bit.
+# below that the uniform weights are kept bit for bit. Rounding to nearest reaches the bound only when
+# every endpoint is a tie, so a difference of exactly the bound counts as distinct gaps.
 function _upper_seam_gap_differs(s, x, x2)
     g, g2 = s.grid[x], s.grid[x2]
     stepped = s.dxs[x2] isa Number
@@ -13,7 +14,7 @@ function _upper_seam_gap_differs(s, x, x2)
     else
         3 * eps(float(maximum(abs, promote(g[end - 1], g[end], g2[1], g2[2])))) / 2
     end
-    return hi - lo > min(rounding, sqrt(eps(float(typeof(hi)))) * hi)
+    return hi - lo >= min(rounding, sqrt(eps(float(typeof(hi)))) * hi)
 end
 
 # The axis across the upper interface that the forward stencil at `II` reaches, when its first gap
@@ -31,13 +32,22 @@ end
 # The offsets are sums of gaps within each grid, so a large coordinate offset of `x2` cannot round a
 # tap onto the seam. The Fornberg recurrence multiplies them, so it runs on offsets scaled to order
 # one by a power of two, which is exact and keeps tiny or huge gaps from under- or overflowing.
-function _upper_seam_weights(order, s, x, x2, i0, taps)
+# Where gaps of very different size still round taps together or the weights overflow, the offsets
+# are rebuilt exactly from the grid samples; weights that remain unrepresentable fall back to
+# `uniform`, the weights of the step of `x`.
+function _upper_seam_weights(order, s, x, x2, i0, taps, uniform)
     g, g2 = s.grid[x], s.grid[x2]
     n = length(g)
-    offsets = [i0 + k <= n ? g[i0 + k] - g[i0] : (g[n] - g[i0]) + (g2[i0 + k - n + 1] - g2[1]) for k in taps]
+    offset(T, k) = i0 + k <= n ? T(g[i0 + k]) - T(g[i0]) :
+        (T(g[n]) - T(g[i0])) + (T(g2[i0 + k - n + 1]) - T(g2[1]))
+    offsets = [offset(identity, k) for k in taps]
     e = exponent(float(maximum(offsets)))
     scaled = ldexp.(float.(offsets), -e)
-    return ldexp.(calculate_weights(order, zero(eltype(scaled)), scaled), -order * e)
+    weights = ldexp.(calculate_weights(order, zero(eltype(scaled)), scaled), -order * e)
+    all(isfinite, weights) && return weights
+    exact = calculate_weights(order, zero(Rational{BigInt}), [offset(Rational{BigInt}, k) for k in taps])
+    weights = convert.(eltype(weights), exact)
+    return all(isfinite, weights) ? weights : uniform
 end
 
 @inline function _upwind_difference(
@@ -55,7 +65,7 @@ end
         elseif hasupper && (x2 = _upper_seam_partner(D, II, s, bs, jx)) !== nothing
             taps = 0:(D.stencil_length - 1)
             Itap = [bwrap(II + i * I1, bs, s, jx) for i in taps]
-            weights = _upper_seam_weights(D.derivative_order, s, x, x2, II[j], taps)
+            weights = _upper_seam_weights(D.derivative_order, s, x, x2, II[j], taps, D.stencil_coefs)
         else
             weights = D.stencil_coefs
             Itap = [bwrap(II + i * I1, bs, s, jx) for i in 0:(D.stencil_length - 1)]

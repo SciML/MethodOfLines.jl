@@ -2312,7 +2312,7 @@ function array_upwind_difference(
             ArrayFormFallback("upwind stencil across an interface onto an axis with another spacing")
         )
         weights = _upper_seam_weights(
-            Dop.derivative_order, s, x, periodic[x].upper.x, only(rng), taps
+            Dop.derivative_order, s, x, periodic[x].upper.x, only(rng), taps, Dop.stencil_coefs
         )
         return array_stencil(weights, slices)
     end
