@@ -118,8 +118,7 @@ end
 
 validate_interface_seams(pdes, boundarymap, s, discretization; stencils = true) = nothing
 
-# The centered and wider upwind stencils of a node-vector axis do not support interface boundaries,
-# and they are built for every variable on the axis, so an order above one in any field is rejected.
+# Connected axes given different node vectors reject an order above one in any field on them.
 function validate_node_vector_orders(b, pdes, s)
     for x in (b.x, b.x2)
         s.dxs[x] isa AbstractVector || continue
@@ -129,9 +128,9 @@ function validate_node_vector_orders(b, pdes, s)
             ArgumentError(
                 "Interface $(b.eq) connects $(b.x) and $(b.x2), and the grid of $x is a node vector, but the " *
                     "system contains derivative order $(join(higher, ", ")) along $x (in any field). Derivatives " *
-                    "of order above one are not supported along a node-vector axis with an interface, whatever " *
-                    "the gaps at the interface. Use a uniform grid on both sides (equal step sizes that divide " *
-                    "the intervals)."
+                    "of order above one are not supported when the connected axes are given different node " *
+                    "vectors, whatever the gaps at the interface. Use a uniform grid on both sides (equal step " *
+                    "sizes that divide the intervals)."
             )
         )
     end
@@ -141,9 +140,9 @@ end
 # Connected axes may have unequal grid spacings at the seam, or different node vectors, only for
 # first-order `UpwindScheme()` off staggered grids, whose stencils use the actual coordinates
 # (src/discretization/schemes/upwind_difference), and for WENO on node vectors. Every other stencil
-# that straddles the seam would use one spacing and be silently wrong. When both axes are given the
-# same specification, the axis-wide node-vector check concerns stencil construction only, so
-# `get_discrete` (`stencils = false`) leaves it to symbolic construction.
+# that straddles the seam would use one spacing and be silently wrong. With equal specifications,
+# derivatives of unconnected fields are left to stencil construction, which raises only for the
+# systems that request a centered stencil across a node-vector interface.
 function validate_interface_seams(
         pdes, boundarymap, s, discretization::MOLFiniteDifference; stencils = true
     )
@@ -169,7 +168,7 @@ function validate_interface_seams(
             )
         end
         if what === nothing
-            (stencils || different) && validate_node_vector_orders(b, pdes, s)
+            different && validate_node_vector_orders(b, pdes, s)
             continue
         end
         gaps = "(nearest first: $spacings1 in $(b.x), $spacings2 in $(b.x2))"

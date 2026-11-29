@@ -1168,6 +1168,52 @@ end
     end
 end
 
+@testset "Equal node vectors reject only requested centered stencils across the interface" begin
+    @variables w(..)
+    Dt, Dx1, Dx2 = Differential(t), Differential(x1), Differential(x2)
+    graded = [0.0, 0.0625, 0.1875, 0.3125, 0.5, 0.6875, 0.8125, 0.9375, 1.0]
+    asymmetric = [0.0, 0.0625, 0.25, 0.3125, 0.5, 0.6875, 0.8125, 0.9375, 1.0]
+    uniform = collect(range(0.0, 1.0; length = 9))
+    domains = [t ∈ Interval(0.0, 0.2), x1 ∈ Interval(0.0, 1.0), x2 ∈ Interval(0.0, 1.0)]
+    # Connected fields without spatial terms need no stencil across the interface, so diffusion in
+    # an unconnected field on either axis is discretized: w_t = w_xx is 2 for w = x^2.
+    for (X, D) in ((x1, Dx1), (x2, Dx2))
+        eqs = [Dt(u1(t, x1)) ~ -u1(t, x1), Dt(u2(t, x2)) ~ -u2(t, x2), Dt(w(t, X)) ~ D(D(w(t, X)))]
+        bcs = [
+            u1(0.0, x1) ~ 1 + x1, u2(0.0, x2) ~ 2 + x2, w(0.0, X) ~ X^2,
+            u1(t, 1.0) ~ u2(t, 0.0), u1(t, 0.0) ~ 1.0, u2(t, 1.0) ~ 3.0,
+            w(t, 0.0) ~ 0.0, w(t, 1.0) ~ 1.0,
+        ]
+        @named reaction = PDESystem(eqs, bcs, domains, [t, x1, x2], [u1(t, x1), u2(t, x2), w(t, X)])
+        for spec in (graded, asymmetric, uniform, 0.15)
+            disc = MOLFiniteDifference([x1 => spec, x2 => spec], t)
+            grids = get_discrete(reaction, disc)
+            sys, tspan = symbolic_discretize(reaction, disc)
+            simp = mtkcompile(sys)
+            prob = ODEProblem(simp, nothing, tspan)
+            du = similar(prob.u0)
+            prob.f(du, prob.u0, prob.p, 0.0)
+            wstates = [any(isequal(v), grids[w(t, X)]) for v in unknowns(simp)]
+            @test count(wstates) == length(grids[X]) - 2
+            @test all(≈(2.0; atol = 1.0e-12), du[wstates])
+            # u_t = -u at every other state
+            @test du[.!wstates] ≈ -prob.u0[.!wstates]
+        end
+    end
+
+    # Connected diffusion needs that stencil, and raises although every gap matches.
+    disc = MOLFiniteDifference([x1 => uniform, x2 => uniform], t)
+    eqs = [Dt(u1(t, x1)) ~ (Dx1^2)(u1(t, x1)), Dt(u2(t, x2)) ~ (Dx2^2)(u2(t, x2))]
+    bcs = [
+        u1(0.0, x1) ~ x1, u2(0.0, x2) ~ 1 + x2,
+        u1(t, 1.0) ~ u2(t, 0.0), u1(t, 0.0) ~ 0.0, u2(t, 1.0) ~ 2.0,
+    ]
+    @named jumped = PDESystem(eqs, bcs, domains, [t, x1, x2], [u1(t, x1), u2(t, x2)])
+    err = thrown(() -> symbolic_discretize(jumped, disc))
+    @test err isa ArgumentError
+    err isa ArgumentError && @test occursin("is a node vector", err.msg)
+end
+
 @testset "Different node vectors with equal gaps at the interface name the actual reason" begin
     pdesys = build_seam_system(:heat, 0.0, 0.5, 1.0)
     left = vcat([0.0, 0.05], collect(0.125:0.0625:0.5))
