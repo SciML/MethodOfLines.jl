@@ -11,10 +11,21 @@ function PDEBase.interface_errors(
     if !any(s -> discretization.advection_scheme isa s, [UpwindScheme, FunctionalScheme])
         throw(ArgumentError("Only `UpwindScheme()` and `FunctionalScheme()` are supported advection schemes. Got $(typeof(discretization.advection_scheme))."))
     end
-    if discretization.grid_align isa StaggeredGrid
-        has_upper_integral(eq) = !isempty(upper_integral_terms(eq, v.intervals))
-        if any(has_upper_integral, get_eqs(pdesys)) || any(has_upper_integral, get_bcs(pdesys))
+    has_upper_integral(eq) = has_integral(eq, is_upper_running_integral)
+    if any(has_upper_integral, get_bcs(pdesys))
+        throw(ArgumentError("Upper-bound running integrals are not supported in boundary conditions."))
+    end
+    eqs = get_eqs(pdesys)
+    if any(has_upper_integral, eqs)
+        unsupported(op) = is_upper_running_integral(op) && !is_supported_upper_integral(op, v)
+        if any(eq -> has_integral(eq, unsupported), eqs)
+            throw(ArgumentError("Upper-bound running integrals require ClosedInterval(x, xmax) with x the spatial integration variable and xmax its physical upper boundary."))
+        end
+        if discretization.grid_align isa StaggeredGrid
             throw(ArgumentError("Upper-bound running integrals are not supported on StaggeredGrid."))
+        end
+        if v.time === nothing || length(indvars) != 1
+            throw(ArgumentError("Upper-bound running integrals require a one-dimensional time-dependent PDE."))
         end
     end
     return
