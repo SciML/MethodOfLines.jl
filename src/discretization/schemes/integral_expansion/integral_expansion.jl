@@ -321,23 +321,26 @@ end
 function _euler_integral_II_to_upper(II, s, jx, u, ufunc, dx)
     j, x = jx
     i = II[j]
-    if i == length(s, x)
+    grid = s.grid[x]
+    upper = s.vars.intervals[x][2]
+    last_node = i == length(grid)
+    if last_node && grid[i] <= upper
         return Num(0)
     end
     I1 = unitindex(ndims(u, s), j)
-    Itap = [II, II + I1]
-    width = dx isa Number ? dx : dx[i]
 
-    upper = s.vars.intervals[x][2]
-    grid = s.grid[x]
-    if grid[i + 1] > upper
-        # The edge-aligned grid ends at a ghost point. Interpolate to the boundary.
+    if last_node || grid[i + 1] > upper
+        # Interpolate to the boundary. At the ghost node the panel is traversed backward.
+        step = last_node ? -1 : 1
+        width = grid[i + step] - grid[i]
         clipped_width = upper - grid[i]
-        right_weight = clipped_width * (clipped_width / width) / 2
-        return sym_dot([clipped_width - right_weight, right_weight], ufunc(u, Itap, x))
+        neighbor_weight = clipped_width * (clipped_width / width) / 2
+        taps = [II, II + step * I1]
+        return sym_dot([clipped_width - neighbor_weight, neighbor_weight], ufunc(u, taps, x))
     end
 
-    return sym_dot([width / 2, width / 2], ufunc(u, Itap, x)) +
+    width = dx isa Number ? dx : dx[i]
+    return sym_dot([width / 2, width / 2], ufunc(u, [II, II + I1], x)) +
         _euler_integral_II_to_upper(II + I1, s, jx, u, ufunc, dx)
 end
 
