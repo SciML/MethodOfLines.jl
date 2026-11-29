@@ -3,10 +3,12 @@ using OrdinaryDiffEq, SciMLBase, Test
 function dirac_tutorial_models()
     tutorial = joinpath(@__DIR__, "..", "docs", "src", "tutorials", "schroedinger.md")
     # Run the tutorial's PDE and discretization setup without loading Plots.
-    setup = match(
+    setup_match = match(
         r"(?ms)^```@example dirac\n.*?(^@parameters t, x\n.*?^prob = discretize\(sys, disc\))$",
-        read(tutorial, String)
-    ).captures[1]
+        replace(read(tutorial, String), "\r\n" => "\n")
+    )
+    isnothing(setup_match) && error("Could not find the Dirac @example setup in $tutorial")
+    setup = setup_match.captures[1]
 
     return map((26, 51)) do points
         model = Module(:DiracTutorial)
@@ -43,6 +45,7 @@ models = dirac_tutorial_models()
         u2 = sol[model.u2(model.t, model.x)]
         @test times[end] ≈ 0.1
         @test length(xs) == points
+        @test xs ≈ range(0, 1; length = points)
         @test u1[:, 1] ≈ u1[:, end] atol = 1.0e-9
         @test u2[:, 1] ≈ u2[:, end] atol = 1.0e-9
 
