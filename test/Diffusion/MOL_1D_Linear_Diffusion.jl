@@ -685,18 +685,17 @@ end
         saveat = 0.0:0.2:1.0
         ensemble_prob = EnsembleProblem(reordered_prob; prob_func)
         ensemble_sol = solve(
-            ensemble_prob, Tsit5(), EnsembleThreads();
+            ensemble_prob, nothing, EnsembleThreads();
             trajectories = length(parameter_sets), saveat
         )
-        @test length(ensemble_sol) == length(parameter_sets)
-        for (i, (Dnval, Dpval)) in enumerate(parameter_sets)
+        @test length(ensemble_sol.u) == length(parameter_sets)
+        for (trajectory, (Dnval, Dpval)) in zip(ensemble_sol.u, parameter_sets)
             @named reference_system = PDESystem(
                 eqs, bcs, domains, [t, x], [u(t, x), v(t, x)],
                 [Dn, Dp]; initial_conditions = Dict(Dn => Dnval, Dp => Dpval)
             )
             reference_prob = discretize(reference_system, discretization)
-            reference_sol = solve(reference_prob, Tsit5(); saveat)
-            trajectory = ensemble_sol[i]
+            reference_sol = solve(reference_prob; saveat)
             @test successful_retcode(reference_sol)
             @test successful_retcode(trajectory)
             @test trajectory[t] == reference_sol[t] == collect(saveat)

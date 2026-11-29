@@ -109,7 +109,8 @@ For larger parameter scans, use an [ensemble problem](https://docs.sciml.ai/Diff
 The callback selects the current trajectory's parameter set with `ctx.sim_id`.
 Pass symbolic pairs to `remake` so the values follow `Dn` and `Dp` even if
 discretization changes their storage order. `EnsembleThreads()` uses the Julia
-threads available to run the solves.
+threads available to run the solves. Passing `nothing` selects the default
+solver for the discretized problem.
 
 ```@example ivs2
 using SciMLBase: EnsembleThreads
@@ -123,7 +124,7 @@ end
 
 ensemble_prob = EnsembleProblem(prob; prob_func)
 ensemble_sol = solve(
-    ensemble_prob, Tsit5(), EnsembleThreads(); trajectories = length(parameter_sets)
+    ensemble_prob, nothing, EnsembleThreads(); trajectories = length(parameter_sets)
 )
-length(ensemble_sol)
+length(ensemble_sol.u)
 ```
