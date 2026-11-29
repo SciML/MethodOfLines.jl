@@ -28,6 +28,7 @@ include("interface/grid_types.jl")
 include("interface/scheme_types.jl")
 include("interface/disc_strategy_types.jl")
 include("interface/MOLFiniteDifference.jl")
+include("interface/to_kw.jl")
 
 include("discretization/discretize_vars.jl")
 include("MOL_utils.jl")

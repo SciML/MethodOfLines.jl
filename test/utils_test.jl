@@ -144,8 +144,15 @@ end
     @variables u(..)
     @to_kw u(t, x1, x2)
     @test isequal(u_kw(t=0), u(0, x1, x2))
+    @test isequal(u_kw(x2=2, t=0, x1=1), u(0, 1, 2))
 
     @variables foo(..)
     @to_kw foo(t, x1, x2)
     @test isequal(foo_kw(t=0), foo(0, x1, x2))
+    @test isequal(foo_kw(x2=2, t=0), foo(0, x1, 2))
+
+    helper_file, _ = Base.functionloc(MethodOfLines._to_kw, Tuple{Expr})
+    macro_file, _ = Base.functionloc(var"@to_kw", Tuple{LineNumberNode, Module, Expr})
+    @test basename(helper_file) == "to_kw.jl"
+    @test basename(macro_file) == "to_kw.jl"
 end
