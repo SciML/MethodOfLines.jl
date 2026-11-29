@@ -434,3 +434,62 @@ end
     # end
     # gif(anim, "pide_solution_mirrored_4pi.gif", fps=10) # Save the animation
 end
+
+@testset "Upper-bound integrals on $alignment grids" for (alignment, grid, grid_align) in (
+    ("nonuniform", [0.0, 0.06, 0.17, 0.23, 0.39, 0.54, 0.75, 0.91, 1.0], center_align),
+    ("edge-aligned", 0.25, edge_align)
+)
+    @testset "Integrate $integrand" for (integrand, intercept, slope) in (
+        ("1", 1.0, 0.0), ("x", 0.0, 1.0), ("1 + 2x", 1.0, 2.0)
+    )
+        @parameters t x
+        @variables u(..)
+        Dt = Differential(t)
+        Dxx = Differential(x)^2
+        integrate = Integral(x in DomainSets.ClosedInterval(x, 1.0))
+        profile(x) = intercept + slope * x
+        exact_integral = intercept * (1 - x) + slope * (1 - x^2) / 2
+
+        eqs = [Dt(u(t, x)) ~ Dxx(u(t, x)) + integrate(u(t, x)) - exact_integral]
+        bcs = [u(0, x) ~ profile(x), u(t, 0) ~ profile(0), u(t, 1) ~ profile(1)]
+        domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+        @named system = PDESystem(eqs, bcs, domains, [t, x], [u(t, x)])
+        disc = MOLFiniteDifference([x => grid], t; grid_align)
+        sol = solve(discretize(system, disc); abstol = 1.0e-10, reltol = 1.0e-10)
+
+        @test sol[t][end] == 0.1
+        @test maximum(abs, sol[u(t, x)][end, :] .- profile.(sol[x])) < 1.0e-8
+    end
+end
+
+@testset "Nonuniform PDE without an integral" begin
+    @parameters t x
+    @variables u(..)
+    Dt = Differential(t)
+    eqs = [Dt(u(t, x)) ~ 0]
+    bcs = [u(0, x) ~ 1.0]
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+    @named system = PDESystem(eqs, bcs, domains, [t, x], [u(t, x)])
+    disc = MOLFiniteDifference([x => [0.0, 0.1, 0.25, 0.3, 0.55, 0.8, 0.94, 1.0]], t)
+    sol = solve(discretize(system, disc))
+
+    @test sol[t][end] == 0.1
+    @test all(==(1.0), sol[u(t, x)])
+end
+
+@testset "PDE coupled to a time-only variable" begin
+    @parameters t x
+    @variables u(..) v(..)
+    Dt = Differential(t)
+    Dxx = Differential(x)^2
+    eqs = [Dt(u(t, x)) ~ Dxx(u(t, x)) + v(t), Dt(v(t)) ~ -v(t)]
+    bcs = [u(0, x) ~ 0.0, v(0) ~ 1.0, u(t, 0) ~ 1 - exp(-t), u(t, 1) ~ 1 - exp(-t)]
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+    @named system = PDESystem(eqs, bcs, domains, [t, x], [u(t, x), v(t)])
+    disc = MOLFiniteDifference([x => 0.25], t)
+    sol = solve(discretize(system, disc); abstol = 1.0e-10, reltol = 1.0e-10)
+
+    @test sol[t][end] == 0.1
+    @test maximum(abs, sol[u(t, x)][end, :] .- (1 - exp(-0.1))) < 1.0e-8
+    @test sol[v(t)][end] ≈ exp(-0.1) atol = 1.0e-8
+end
