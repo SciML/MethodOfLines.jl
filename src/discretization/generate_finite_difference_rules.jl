@@ -32,7 +32,7 @@ Generate a vector of finite difference rules to dictate what to replace variable
 
 Care is taken to make sure that the rules only use points that are actually in the discretized grid by progressively up/downwinding the stencils when the gridpoint `II` is close to the boundary.
 
-There is a genral catch all ruleset that uses the cartesian centered difference scheme for derivatives, and simply the discretized variable at the given gridpoint for particular variables.
+There is a general catch all ruleset that uses the cartesian centered difference scheme for derivatives, and simply the discretized variable at the given gridpoint for particular variables.
 
 There are of course more specific schemes that are used to improve stability/speed/accuracy when particular forms are encountered in the PDE. These rules are applied first to override the general ruleset.
 
@@ -46,39 +46,55 @@ Please submit an issue if you know of any special cases which impact stability o
 """
 function generate_finite_difference_rules(
         II::CartesianIndex, s::DiscreteSpace, depvars, pde::Equation,
-        derivweights::DifferentialDiscretizer, bmap, indexmap)
+        derivweights::DifferentialDiscretizer, bmap, indexmap
+    )
     terms = split_terms(pde, s.x̄)
     if length(II) != 0
+        # Whole-domain integrals may drop rank; stencil generators and running
+        # (dummy-upper-bound) integrals cannot — those need every IV in `indexmap`.
+        stencilvars = idx_depvars(depvars, s, indexmap)
         # Standard cartesian centered difference scheme
         central_deriv_rules_cartesian = generate_cartesian_rules(
-            II, s, depvars, derivweights, bmap, indexmap, terms)
+            II, s, stencilvars, derivweights, bmap, indexmap, terms
+        )
         # Mixed derivative rules
         mixed_deriv_rules_cartesian = generate_mixed_rules(
-            II, s, depvars, derivweights, bmap, indexmap, terms)
+            II, s, stencilvars, derivweights, bmap, indexmap, terms
+        )
         # Advection rules
         if derivweights.advection_scheme isa UpwindScheme
             advection_rules = generate_winding_rules(
-                II, s, depvars, derivweights, bmap, indexmap, terms)
+                II, s, stencilvars, derivweights, bmap, indexmap, terms
+            )
         elseif derivweights.advection_scheme isa FunctionalScheme
             advection_rules = generate_advection_rules(
                 derivweights.advection_scheme, II, s,
-                depvars, derivweights, bmap, indexmap, terms)
-            advection_rules = vcat(advection_rules,
-                generate_winding_rules(II, s, depvars, derivweights, bmap,
-                    indexmap, terms; skip = [1]))
+                stencilvars, derivweights, bmap, indexmap, terms
+            )
+            advection_rules = vcat(
+                advection_rules,
+                generate_winding_rules(
+                    II, s, stencilvars, derivweights, bmap,
+                    indexmap, terms; skip = [1]
+                )
+            )
         else
             error("Unsupported advection scheme $(derivweights.advection_scheme) encountered.")
         end
 
         # Nonlinear laplacian scheme
         nonlinlap_rules = generate_nonlinlap_rules(
-            II, s, depvars, derivweights, bmap, indexmap, terms)
+            II, s, stencilvars, derivweights, bmap, indexmap, terms
+        )
 
         # Spherical diffusion scheme
         spherical_diffusion_rules = generate_spherical_diffusion_rules(
-            II, s, depvars, derivweights, bmap, indexmap, split_additive_terms(pde))
-        integration_rules = vec(generate_euler_integration_rules(
-            II, s, depvars, indexmap, terms))
+            II, s, stencilvars, derivweights, bmap, indexmap, split_additive_terms(pde)
+        )
+        # The running-integral rules cost O(index) symbolic terms each, so building them at
+        # every point is quadratic in the grid size.
+        integration_rules = has_integral(pde) ?
+            vec(generate_euler_integration_rules(II, s, stencilvars, indexmap, terms)) : []
     else
         central_deriv_rules_cartesian = []
         advection_rules = []
@@ -90,22 +106,29 @@ function generate_finite_difference_rules(
 
     cb_rules = generate_cb_rules(II, s, depvars, derivweights, bmap, indexmap, terms)
 
-    integration_rules = vcat(integration_rules,
-        vec(generate_whole_domain_integration_rules(II, s, depvars, indexmap, terms)))
-    return vcat(cb_rules, vec(spherical_diffusion_rules), vec(nonlinlap_rules),
+    integration_rules = vcat(
+        integration_rules,
+        vec(generate_whole_domain_integration_rules(II, s, depvars, indexmap, terms))
+    )
+    return vcat(
+        cb_rules, vec(spherical_diffusion_rules), vec(nonlinlap_rules),
         vec(mixed_deriv_rules_cartesian), vec(central_deriv_rules_cartesian),
-        vec(advection_rules), integration_rules)
+        vec(advection_rules), integration_rules
+    )
 end
 
 function generate_finite_difference_rules(
         II::CartesianIndex, s::DiscreteSpace{W, M, G}, depvars,
         pde::Equation, derivweights::DifferentialDiscretizer,
-        bmap, indexmap) where {W, M, G <: StaggeredGrid}
+        bmap, indexmap
+    ) where {W, M, G <: StaggeredGrid}
     terms = split_terms(pde, s.x̄)
     if length(II) != 0
+        stencilvars = idx_depvars(depvars, s, indexmap)
         # Standard cartesian centered difference scheme
         central_deriv_rules_cartesian = generate_cartesian_rules(
-            II, s, depvars, derivweights, bmap, indexmap, terms)
+            II, s, stencilvars, derivweights, bmap, indexmap, terms
+        )
     else
         central_deriv_rules_cartesian = []
     end
@@ -114,8 +137,12 @@ function generate_finite_difference_rules(
     spherical_diffusion_rules = []
     integration_rules = []
 
-    integration_rules = vcat(integration_rules,
-        vec(generate_whole_domain_integration_rules(II, s, depvars, indexmap, terms)))
-    return vcat(vec(spherical_diffusion_rules), vec(nonlinlap_rules),
-        vec(central_deriv_rules_cartesian), vec(advection_rules), integration_rules)
+    integration_rules = vcat(
+        integration_rules,
+        vec(generate_whole_domain_integration_rules(II, s, depvars, indexmap, terms))
+    )
+    return vcat(
+        vec(spherical_diffusion_rules), vec(nonlinlap_rules),
+        vec(central_deriv_rules_cartesian), vec(advection_rules), integration_rules
+    )
 end

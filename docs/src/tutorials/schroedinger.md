@@ -1,15 +1,14 @@
 # Linear Complex PDEs
 
-MethodOfLines can solve many linear complex PDEs like Telegraph equation, Schrödinger equation, Dirac equation, et cetera.
+## Schrödinger Equation
 
-## Examples
+MethodOfLines can solve linear complex PDEs like the Schrödinger equation:
 
-### 1. Schrödinger Equation
 ```@example schro
 using MethodOfLines, OrdinaryDiffEq, Plots, DomainSets, ModelingToolkit
 
 @parameters t, x
-@variables ψ(..)
+@variables ψ(..)::Complex
 
 Dt = Differential(t)
 Dxx = Differential(x)^2
@@ -35,7 +34,7 @@ disc = MOLFiniteDifference([x => 100], t)
 
 prob = discretize(sys, disc)
 
-sol = solve(prob, TRBDF2(), saveat = 0.01)
+sol = solve(prob; saveat = 0.01)
 
 discx = sol[x]
 disct = sol[t]
@@ -49,12 +48,14 @@ end
 gif(anim, "schroedinger.gif", fps = 10)
 ```
 
-Note that complex initial conditions are supported, but must be marked with a `=>` operator.
+This linear Schrödinger equation works without a `::Complex` annotation. For
+nonlinear PDE terms using `conj`, `abs2`, `real`, or `imag`, declare the field
+with `::Complex` so Symbolics preserves those operations when constructing the
+PDE. Complex initial conditions must be marked with a `=>` operator.
 
-This represents the second from ground state of a particle in an infinite quantum well. Try changing the potential `V(x)`, initial conditions and boundary conditions to see how extremely interesting the wave function evolves even for nonphysical combinations. Be sure to post interesting results on the discourse!
+This represents the second from ground state of a particle in an infinite quantum well, try changing the potential `V(x)`, initial conditions and BCs, it is extremely interesting to see how the wave function evolves even for nonphysical combinations. Be sure to post interesting results on the discourse!
 
-
-### 2. Dirac Equation
+## Dirac Equation
 
 For free evolution on the unit interval, connect the endpoints with periodic
 boundary conditions. In natural units the two spinor components obey
