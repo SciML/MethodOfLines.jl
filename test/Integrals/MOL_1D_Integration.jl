@@ -616,3 +616,75 @@ end
     )
     @test_throws ArgumentError("Upper-bound running integrals require a one-dimensional time-dependent PDE.") symbolic_discretize(stationary_system, MOLFiniteDifference([x => 0.25]))
 end
+
+@testset "Upper-bound integrals reject unsupported endpoints and integrands" begin
+    @parameters t x
+    @variables u(..) v(..) f(..)
+    Dt = Differential(t)
+    upper = Integral(x in DomainSets.ClosedInterval(x, 1.0))
+    bad_lower_limit = Integral(x in DomainSets.ClosedInterval(f(x), 1.0))
+    bad_upper_limit = Integral(x in DomainSets.ClosedInterval(x, f(x)))
+    form_error = ArgumentError("Upper-bound running integrals require ClosedInterval(x, xmax) with x the spatial integration variable and xmax its physical upper boundary.")
+    field_error = ArgumentError("Upper-bound running integrals require a single dependent field called with all independent variables in their declared order, such as u(t, x).")
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+    bcs = [u(0, x) ~ 1.0, v(0) ~ 1.0]
+    @testset "$label (should_transform = $should_transform)" for (label, term, expected) in (
+                ("time-only field", upper(v(t)), field_error),
+                ("function in lower endpoint", bad_lower_limit(u(t, x)), form_error),
+                ("time-literal field", upper(u(0, x)), field_error),
+                ("compound integrand", upper(2 * u(t, x)), field_error),
+                ("function in upper endpoint", bad_upper_limit(u(t, x)), form_error),
+            ), should_transform in (true, false)
+        eqs = [Dt(u(t, x)) + term ~ 1 - x, Dt(v(t)) ~ -v(t)]
+        @named system = PDESystem(eqs, bcs, domains, [t, x], [u(t, x), v(t)])
+        disc = MOLFiniteDifference([x => 0.25], t; should_transform)
+        @test_throws expected discretize(system, disc)
+    end
+end
+
+@testset "Upper-bound integral follows the declared independent-variable order" begin
+    @parameters t x
+    @variables u(..)
+    tmax = 0.1
+    upper = Integral(x in DomainSets.ClosedInterval(x, 1.0))
+    eqs = [Differential(t)(u(x, t)) + upper(u(x, t)) ~ 1 - x]
+    bcs = [u(x, 0) ~ 1.0]
+    domains = [x ∈ Interval(0.0, 1.0), t ∈ Interval(0.0, tmax)]
+    @named system = PDESystem(eqs, bcs, domains, [x, t], [u(x, t)])
+    disc = MOLFiniteDifference([x => 0.25], t; should_transform = false)
+    sol = solve(discretize(system, disc))
+    @test SciMLBase.successful_retcode(sol)
+    @test sol[t][end] == tmax
+    @test maximum(abs, sol[u(x, t)] .- 1) < 1.0e-10
+end
+
+@testset "Upper-bound integrals require a spatial equation" begin
+    @parameters t x
+    @variables u(..) v(..)
+    Dt = Differential(t)
+    upper = Integral(x in DomainSets.ClosedInterval(x, 1.0))
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+    @named system = PDESystem(
+        [Dt(u(t, x)) ~ 0.0, Dt(v(t)) ~ upper(u(t, x))],
+        [u(0, x) ~ 1.0, v(0) ~ 1.0], domains, [t, x], [u(t, x), v(t)]
+    )
+    for should_transform in (true, false)
+        disc = MOLFiniteDifference([x => 0.25], t; should_transform)
+        @test_throws ArgumentError("Upper-bound running integrals require an equation with a spatial axis.") discretize(system, disc)
+    end
+end
+
+@testset "Upper-bound integrals in initial-condition metadata" begin
+    @parameters t x
+    @variables u(..)
+    upper = Integral(x in DomainSets.ClosedInterval(x, 1.0))
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+    @named system = PDESystem(
+        [Differential(t)(u(t, x)) ~ 0.0], [u(0, x) ~ 1.0],
+        domains, [t, x], [u(t, x)]; initial_conditions = Dict(u(t, x) => upper(u(t, x)))
+    )
+    for should_transform in (true, false)
+        disc = MOLFiniteDifference([x => 0.25], t; should_transform)
+        @test_throws ArgumentError("Upper-bound running integrals are not supported in initial conditions.") discretize(system, disc)
+    end
+end
