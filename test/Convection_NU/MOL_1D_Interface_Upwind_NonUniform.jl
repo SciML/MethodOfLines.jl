@@ -823,9 +823,10 @@ end
         @test all(≈(1.0; atol = 1.0e-12), du)
     end
 
-    # Gaps h on [-4h, 0] and H on [0, 4H] so far apart that h + H rounds to h, or that the scaled
-    # recurrence still overflows: the weights come from exact offsets.
-    for (h, H, order) in ((2.0^27, 2.0^-27, 2), (2.0^-300, 2.0^300, 3), (2.0^-540, 2.0^540, 2))
+    # Gaps h on [-4h, 0] and H on [0, 4H] so far apart that h + H rounds to h or to h + 4H/3, or that
+    # products of the offsets overflow: the weights come from exact offsets.
+    cases = ((2.0^27, 2.0^-27, 2), (2.0^26, 3 * 2.0^-28, 2), (2.0^-300, 2.0^300, 3), (2.0^-540, 2.0^540, 2))
+    for (h, H, order) in cases
         du, = seam_rhs(
             wind_seam_system(1.0, x -> x; lo = -4h, mid = 0.0, hi = 4H),
             MOLFiniteDifference([x1 => 5, x2 => 5], t; advection_scheme = UpwindScheme(order))

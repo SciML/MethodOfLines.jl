@@ -29,24 +29,21 @@ end
 end
 
 # Weights at node `i0` of `x` for the taps `i0 + k`, those past the last node continuing onto `x2`.
-# The offsets are sums of gaps within each grid, so a large coordinate offset of `x2` cannot round a
-# tap onto the seam. The Fornberg recurrence multiplies them, so it runs on offsets scaled to order
-# one by a power of two, which is exact and keeps tiny or huge gaps from under- or overflowing.
-# Where gaps of very different size still round taps together or the weights overflow, the offsets
-# are rebuilt exactly from the grid samples; weights that remain unrepresentable fall back to
-# `uniform`, the weights of the step of `x`.
+# Offsets and weights are exact from the grid samples, so gaps of any sizes neither round taps together
+# nor under- or overflow in the recurrence, and are rounded once. As in `calculate_weights`, the middle
+# weight takes up the rounding of the sum. Weights that are not representable fall back to `uniform`,
+# the weights of the step of `x`.
 function _upper_seam_weights(order, s, x, x2, i0, taps, uniform)
     g, g2 = s.grid[x], s.grid[x2]
     n = length(g)
-    offset(T, k) = i0 + k <= n ? T(g[i0 + k]) - T(g[i0]) :
-        (T(g[n]) - T(g[i0])) + (T(g2[i0 + k - n + 1]) - T(g2[1]))
-    offsets = [offset(identity, k) for k in taps]
-    e = exponent(float(maximum(offsets)))
-    scaled = ldexp.(float.(offsets), -e)
-    weights = ldexp.(calculate_weights(order, zero(eltype(scaled)), scaled), -order * e)
-    all(isfinite, weights) && return weights
-    exact = calculate_weights(order, zero(Rational{BigInt}), [offset(Rational{BigInt}, k) for k in taps])
-    weights = convert.(eltype(weights), exact)
+    q = Rational{BigInt}
+    offsets = [
+        i0 + k <= n ? q(g[i0 + k]) - q(g[i0]) : q(g[n]) - q(g[i0]) + q(g2[i0 + k - n + 1]) - q(g2[1])
+            for k in taps
+    ]
+    T = float(promote_type(eltype(g), eltype(g2)))
+    weights = T.(calculate_weights(order, zero(q), offsets))
+    weights[div(end, 2) + 1] -= sum(weights)
     return all(isfinite, weights) ? weights : uniform
 end
 
