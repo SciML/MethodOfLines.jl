@@ -1,4 +1,5 @@
 using MethodOfLines, ModelingToolkit, LinearAlgebra, Test, OrdinaryDiffEq, DomainSets
+import SciMLBase
 
 @testset "Test 00: Test simple integration case (0 .. x), no transformation" begin
     # test integrals
@@ -260,6 +261,7 @@ end
     @variables u(..)
     Dt = Differential(t)
     Dy = Differential(y)
+    tmax = 1.0
     ymin = -2.0
     ymax = 0.0
 
@@ -272,7 +274,7 @@ end
         u(t, 0) ~ 0.0,
     ]   # Boundary condition (at y = 0, which corresponds to x = 0)
     domains = [
-        t ∈ Interval(0.0, 1.0),
+        t ∈ Interval(0.0, tmax),
         y ∈ Interval(ymin, ymax),
     ]
     @named pde_system = PDESystem(eqs, bcs, domains, [t, y], [u(t, y)])
@@ -281,6 +283,8 @@ end
     disc = MOLFiniteDifference([y => 50], t)
     prob = discretize(pde_system, disc)
     sol = solve(prob; saveat = 0.1)
+    @test SciMLBase.successful_retcode(sol)
+    @test sol[t][end] == tmax
 
     # Extract numerical solution at grid points
     ydisc = sol[y]
@@ -402,6 +406,7 @@ end
     @variables u(..)
     Dt = Differential(t)
     Dy = Differential(y)
+    tmax = 1.0
     ymin = -4π
     ymax = 0.0
 
@@ -419,7 +424,7 @@ end
         u(t, ymin) ~ -sin(ymin) * cos(t), # Boundary condition at y = -4π (sin(-4π) = 0)
     ]
     domains = [
-        t ∈ Interval(0.0, 1.0),
+        t ∈ Interval(0.0, tmax),
         y ∈ Interval(ymin, ymax),
     ]
     @named pde_system = PDESystem(eqs, bcs, domains, [t, y], [u(t, y)])
@@ -428,6 +433,8 @@ end
     disc = MOLFiniteDifference([y => 200], t)
     prob = discretize(pde_system, disc)
     sol = solve(prob; saveat = 0.1)
+    @test SciMLBase.successful_retcode(sol)
+    @test sol[t][end] == tmax
 
     # Extract numerical solution at grid points
     ydisc = sol[y]
@@ -520,4 +527,33 @@ end
     @test sol[t][end] == 0.1
     @test maximum(abs, sol[u(t, x)][end, :] .- (1 - exp(-0.1))) < 1.0e-8
     @test sol[v(t)][end] ≈ exp(-0.1) atol = 1.0e-8
+end
+
+@testset "Upper-bound integral without spatial boundary conditions" begin
+    @parameters t x
+    @variables u(..)
+    tmax = 0.1
+    integrate = Integral(x in DomainSets.ClosedInterval(x, 1.0))
+    eqs = [Differential(t)(u(t, x)) + integrate(u(t, x)) ~ 1 - x]
+    bcs = [u(0, x) ~ 1.0]
+    domains = [t ∈ Interval(0.0, tmax), x ∈ Interval(0.0, 1.0)]
+    @named system = PDESystem(eqs, bcs, domains, [t, x], [u(t, x)])
+
+    @testset "Edge-aligned grid" begin
+        disc = MOLFiniteDifference([x => 0.25], t; grid_align = edge_align)
+        sol = solve(discretize(system, disc); abstol = 1.0e-10, reltol = 1.0e-10)
+
+        @test SciMLBase.successful_retcode(sol)
+        @test sol[t][end] == tmax
+        @test sol[x][end] == 1.125
+        @test maximum(abs, sol[u(t, x)][end, :] .- 1) < 1.0e-10
+    end
+
+    @testset "Staggered grid" begin
+        disc = MOLFiniteDifference(
+            [x => 0.25], t; grid_align = MethodOfLines.StaggeredGrid(),
+            edge_aligned_var = [],
+        )
+        @test_throws ArgumentError("Upper-bound running integrals are not supported on StaggeredGrid.") discretize(system, disc)
+    end
 end
