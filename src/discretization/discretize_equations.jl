@@ -2311,8 +2311,9 @@ function array_upwind_difference(
         length(rng) == 1 || throw(
             ArrayFormFallback("upwind stencil across an interface onto an axis with another spacing")
         )
-        offsets = _upper_seam_tap_offsets(s, x, periodic[x].upper.x, only(rng), taps)
-        weights = calculate_weights(Dop.derivative_order, zero(eltype(offsets)), offsets)
+        weights = _upper_seam_weights(
+            Dop.derivative_order, s, x, periodic[x].upper.x, only(rng), taps
+        )
         return array_stencil(weights, slices)
     end
     weights = if Dop.dx isa Number

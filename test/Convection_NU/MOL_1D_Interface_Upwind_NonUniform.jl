@@ -809,6 +809,16 @@ end
         @test du[seam] ≈ 1.0
     end
 
+    # Gaps h and 2h far from order one: products of the unscaled offsets under- or overflow.
+    for h in (2.0^-540, 2.0^540), order in (2, 3)
+        du, = seam_rhs(
+            wind_seam_system(1.0, x -> x; mid = 4h, hi = 12h),
+            MOLFiniteDifference([x1 => 5, x2 => 5], t; advection_scheme = UpwindScheme(order))
+        )
+        @test length(du) == 7
+        @test all(≈(1.0; atol = 1.0e-12), du)
+    end
+
     # In two dimensions the interface rows are a slice of the array form, which uses the same weights.
     @parameters y
     @variables v1(..) v2(..)

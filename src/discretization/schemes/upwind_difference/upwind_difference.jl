@@ -27,13 +27,17 @@ end
     return nothing
 end
 
-# Offsets from node `i0` of `x` to the taps `i0 + k`, those past the last node continuing onto `x2`.
-# They are sums of gaps within each grid, so a large coordinate offset of `x2` cannot round a tap
-# onto the seam.
-function _upper_seam_tap_offsets(s, x, x2, i0, taps)
+# Weights at node `i0` of `x` for the taps `i0 + k`, those past the last node continuing onto `x2`.
+# The offsets are sums of gaps within each grid, so a large coordinate offset of `x2` cannot round a
+# tap onto the seam. The Fornberg recurrence multiplies them, so it runs on offsets scaled to order
+# one by a power of two, which is exact and keeps tiny or huge gaps from under- or overflowing.
+function _upper_seam_weights(order, s, x, x2, i0, taps)
     g, g2 = s.grid[x], s.grid[x2]
     n = length(g)
-    return [i0 + k <= n ? g[i0 + k] - g[i0] : (g[n] - g[i0]) + (g2[i0 + k - n + 1] - g2[1]) for k in taps]
+    offsets = [i0 + k <= n ? g[i0 + k] - g[i0] : (g[n] - g[i0]) + (g2[i0 + k - n + 1] - g2[1]) for k in taps]
+    e = exponent(float(maximum(offsets)))
+    scaled = ldexp.(float.(offsets), -e)
+    return ldexp.(calculate_weights(order, zero(eltype(scaled)), scaled), -order * e)
 end
 
 @inline function _upwind_difference(
@@ -51,8 +55,7 @@ end
         elseif hasupper && (x2 = _upper_seam_partner(D, II, s, bs, jx)) !== nothing
             taps = 0:(D.stencil_length - 1)
             Itap = [bwrap(II + i * I1, bs, s, jx) for i in taps]
-            offsets = _upper_seam_tap_offsets(s, x, x2, II[j], taps)
-            weights = calculate_weights(D.derivative_order, zero(eltype(offsets)), offsets)
+            weights = _upper_seam_weights(D.derivative_order, s, x, x2, II[j], taps)
         else
             weights = D.stencil_coefs
             Itap = [bwrap(II + i * I1, bs, s, jx) for i in 0:(D.stencil_length - 1)]
