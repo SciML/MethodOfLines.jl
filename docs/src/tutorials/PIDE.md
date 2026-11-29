@@ -59,6 +59,24 @@ solu = sol[u(t, x)]
 plot(sol[x], transpose(solu))
 ```
 
+## Integrating from a point to the upper boundary
+
+For a spatial domain `[0, 1]`, the following equation uses an upper running integral.
+With the initial condition `u(0, x) ~ 1`, its exact solution is `u(t, x) = 1`.
+
+```julia
+Ix_to_upper = Integral(x in DomainSets.ClosedInterval(x, 1.0))
+eq = Differential(t)(u(t, x)) + Ix_to_upper(u(t, x)) ~ 1 - x
+```
+
+Use `ClosedInterval(x, xmax)` with the bare spatial variable `x` and the constant
+physical upper boundary `xmax`. The integrand must be a single dependent field
+called with every independent variable in the order declared in the PDE, as in
+`u(t, x)`. This form is supported in one-dimensional transient PDE equations
+on center- and edge-aligned grids. Open or half-open intervals, compound
+integrands, fixed arguments, time-only fields, staggered grids, and upper running
+integrals in boundary or initial conditions are rejected.
+
 A whole-domain integral binds to a variable that does not carry the integration axis.
 `I(t, x) ~ Ix(u(t, x))` is not substituted.
 
