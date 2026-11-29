@@ -172,7 +172,7 @@ function descend_to_incompatible(term, v)
                 lo, hi = v.intervals[x]
                 left, right = op.domain.domain.left, op.domain.domain.right
                 from_lower = isequal(left, lo) && isequal(right, Num(x))
-                to_upper = is_supported_upper_integral(op, v)
+                to_upper = upper_integral_error(term, v) === nothing
                 whole = isequal(left, lo) && isequal(right, hi)
                 if from_lower || to_upper || whole
                     u = arguments(term)[1]

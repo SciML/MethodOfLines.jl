@@ -15,17 +15,24 @@ function PDEBase.interface_errors(
     if any(has_upper_integral, get_bcs(pdesys))
         throw(ArgumentError("Upper-bound running integrals are not supported in boundary conditions."))
     end
+    if any(expr -> has_upper_integral(safe_unwrap(expr)), values(pdesys.initial_conditions))
+        throw(ArgumentError("Upper-bound running integrals are not supported in initial conditions."))
+    end
     eqs = get_eqs(pdesys)
     if any(has_upper_integral, eqs)
-        unsupported(op) = is_upper_running_integral(op) && !is_supported_upper_integral(op, v)
-        if any(eq -> has_integral(eq, unsupported), eqs)
-            throw(ArgumentError("Upper-bound running integrals require ClosedInterval(x, xmax) with x the spatial integration variable and xmax its physical upper boundary."))
-        end
         if discretization.grid_align isa StaggeredGrid
             throw(ArgumentError("Upper-bound running integrals are not supported on StaggeredGrid."))
         end
+        if !(discretization.grid_align isa Union{CenterAlignedGrid, EdgeAlignedGrid})
+            throw(ArgumentError("Upper-bound running integrals require a center- or edge-aligned grid."))
+        end
         if v.time === nothing || length(indvars) != 1
             throw(ArgumentError("Upper-bound running integrals require a one-dimensional time-dependent PDE."))
+        end
+        ordered_ivs = safe_unwrap.(get_ivs(pdesys))
+        for eq in eqs, term in upper_integral_terms(eq, term -> is_upper_running_integral(operation(term)))
+            issue = upper_integral_error(term, v, ordered_ivs)
+            issue === nothing || throw(ArgumentError(issue))
         end
     end
     return

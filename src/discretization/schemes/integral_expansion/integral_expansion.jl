@@ -371,19 +371,43 @@ function has_integral(eq::Equation, matches = _ -> true)
     return has_integral(safe_unwrap(eq.lhs), matches) || has_integral(safe_unwrap(eq.rhs), matches)
 end
 
+function endpoint_contains(expr, x)
+    ex = safe_unwrap(expr)
+    return isequal(ex, x) || (iscall(ex) && any(arg -> endpoint_contains(arg, x), arguments(ex)))
+end
+
 function is_upper_running_integral(op::Integral)
     domain = op.domain.domain
     domain isa DomainSets.AbstractInterval || return false
-    left = first(DomainSets.endpoints(domain))
+    left = safe_unwrap(first(DomainSets.endpoints(domain)))
     x = safe_unwrap(op.domain.variables)
-    return any(v -> isequal(safe_unwrap(v), x), Symbolics.get_variables(left))
+    # Route all symbolic lower endpoints through the upper running-integral check.
+    return endpoint_contains(left, x) || !(unwrap_const(left) isa Real)
 end
 
-function is_supported_upper_integral(op::Integral, vars)
+function upper_integral_error(term, vars, ordered_ivs = nothing)
+    op = operation(term)
     x = op.domain.variables
     domain = op.domain.domain
-    return domain isa DomainSets.ClosedInterval && any(isequal(x), vars.x̄) &&
-        isequal(domain.left, Num(x)) && isequal(domain.right, vars.intervals[x][2])
+    if !(
+            domain isa DomainSets.ClosedInterval && any(isequal(x), vars.x̄) &&
+                isequal(domain.left, Num(x)) && unwrap_const(safe_unwrap(domain.right)) isa Real &&
+                isequal(domain.right, vars.intervals[x][2])
+        )
+        return "Upper-bound running integrals require ClosedInterval(x, xmax) with x the spatial integration variable and xmax its physical upper boundary."
+    end
+
+    u = only(arguments(term))
+    # Match the original field call exactly before using its arguments as grid axes.
+    if any(isequal(u), vars.ū)
+        args = arguments(u)
+        if length(args) == length(vars.x̄) + 1 && any(isequal(vars.time), args) &&
+                all(iv -> any(isequal(iv), args), vars.x̄) &&
+                (ordered_ivs === nothing || isequal(args, ordered_ivs))
+            return nothing
+        end
+    end
+    return "Upper-bound running integrals require a single dependent field called with all independent variables in their declared order, such as u(t, x)."
 end
 
 function is_lower_running_integral(op::Integral, intervals)
@@ -394,12 +418,12 @@ function is_lower_running_integral(op::Integral, intervals)
     return isequal(left, intervals[x][1]) && isequal(right, Num(x))
 end
 
-function upper_integral_terms(eq::Equation, vars)
+function upper_integral_terms(eq::Equation, matches)
     terms = Set()
     function collect_upper(ex)
         iscall(ex) || return
         op = operation(ex)
-        if op isa Integral && is_supported_upper_integral(op, vars)
+        if op isa Integral && matches(ex)
             push!(terms, ex)
         end
         foreach(collect_upper, arguments(ex))
@@ -424,11 +448,10 @@ end
             push!(eulerrules, integral_term(s, u, x, false) => euler_integral(I, s, jx, u, ufunc))
         end
     end
-    for term in upper_integral_terms(pde, s.vars)
+    for term in upper_integral_terms(pde, term -> upper_integral_error(term, s.vars) === nothing)
         u = only(arguments(term))
         any(isequal(u), depvars) || continue
         x = operation(term).domain.variables
-        any(isequal(x), ivs(u, s)) || continue
         I = Idx(II, s, u, indexmap)
         jx = (x2i(s, u, x), x)
         push!(eulerrules, term => _euler_integral_II_to_upper(I, s, jx, u, ufunc, s.dxs[x]))
