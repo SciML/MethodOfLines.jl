@@ -835,6 +835,16 @@ end
         @test all(≈(1.0; atol = 1.0e-12), du)
     end
 
+    # Steps 2 and 1 at 2^53, where the first two nodes past the seam are both stored at 2^53: the
+    # coincident taps keep the uniform weights, as on master, instead of dividing by a zero offset.
+    let a = 2.0^53
+        du, = seam_rhs(
+            wind_seam_system(1.0, x -> x - a; lo = a - 8, mid = a, hi = a + 4),
+            MOLFiniteDifference([x1 => 5, x2 => 5], t)
+        )
+        @test all(isfinite, du)
+    end
+
     # Float32 gaps 1 and 1 + 2^-13 at 1026, where an ulp of the coordinates is 2^-13.
     let Dt = Differential(t), Dx1 = Differential(x1), Dx2 = Differential(x2), hi = 1028.0f0 + 2.0f0^-12
         eqs = [Dt(u1(t, x1)) ~ Dx1(u1(t, x1)), Dt(u2(t, x2)) ~ Dx2(u2(t, x2))]

@@ -31,8 +31,8 @@ end
 # Weights at node `i0` of `x` for the taps `i0 + k`, those past the last node continuing onto `x2`.
 # Offsets and weights are exact from the grid samples, so gaps of any sizes neither round taps together
 # nor under- or overflow in the recurrence, and are rounded once. As in `calculate_weights`, the middle
-# weight takes up the rounding of the sum. Weights that are not representable fall back to `uniform`,
-# the weights of the step of `x`.
+# weight takes up the rounding of the sum. Nodes stored at one coordinate, and weights that are not
+# representable, fall back to `uniform`, the weights of the step of `x`.
 function _upper_seam_weights(order, s, x, x2, i0, taps, uniform)
     g, g2 = s.grid[x], s.grid[x2]
     n = length(g)
@@ -41,6 +41,7 @@ function _upper_seam_weights(order, s, x, x2, i0, taps, uniform)
         i0 + k <= n ? q(g[i0 + k]) - q(g[i0]) : q(g[n]) - q(g[i0]) + q(g2[i0 + k - n + 1]) - q(g2[1])
             for k in taps
     ]
+    allunique(offsets) || return uniform
     T = float(promote_type(eltype(g), eltype(g2)))
     weights = T.(calculate_weights(order, zero(q), offsets))
     weights[div(end, 2) + 1] -= sum(weights)
