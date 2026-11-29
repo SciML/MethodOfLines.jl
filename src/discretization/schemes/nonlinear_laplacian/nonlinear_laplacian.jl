@@ -53,8 +53,8 @@ function cartesian_nonlinear_laplacian(
     # Get the correct weights and stencils for this II
     interp_weights_and_stencil = [
         get_half_offset_weights_and_stencil(
-                inner_interpolater, I, s, bs, u, jx
-            )
+            inner_interpolater, I, s, bs, u, jx
+        )
             for I in outerstencil
     ]
     function deriv_weights_and_stencil(u, i, order)
@@ -78,7 +78,7 @@ function cartesian_nonlinear_laplacian(
                     weights, getindex.((s.grid[x],), getindex.(interface_wrap(stencil), (j,)))
                 ),
             ],
-            [s.x̄[k] => s.grid[s.x̄[k]][II[k]] for k in setdiff(1:N, [j])]
+            transverse_iv_substitutions(s, u, II, x)
         )
     end
 
@@ -100,6 +100,15 @@ function cartesian_nonlinear_laplacian(
 
     # multiply the inner finite difference by the interpolated expression, and finally take the outer finite difference
     return sym_dot(outerweights, interpolated_expr)
+end
+
+"""
+Substitution rules for independent variables that are not the derivative
+direction `x`. Values are taken from the argument-ordered index `II` via
+`x2i`, never from the hash-order-dependent `s.x̄` permutation.
+"""
+function transverse_iv_substitutions(s::DiscreteSpace, u, II, x)
+    return [x_ => s.grid[x_][II[x2i(s, u, x_)]] for x_ in ivs(u, s) if !isequal(x_, x)]
 end
 
 function generate_deriv_rules(
@@ -141,9 +150,19 @@ function generate_deriv_rules(
     end
 end
 
+"""
+Evaluate `ex` at the grid point `II` by substituting dependent variables with their
+discrete counterparts and independent variables with their grid values. Rules that
+replace a whole matched term must pass every captured factor through this, as the
+general variable/grid substitution rules never reach a rule's output.
+"""
 function replacevals(ex, s, u, depvars, II, indexmap)
     rules = valmaps(s, u, depvars, II, indexmap)
     return substitute(ex, Dict(rules))
+end
+
+function replacevals(exs::AbstractVector, s, u, depvars, II, indexmap)
+    return map(ex -> replacevals(ex, s, u, depvars, II, indexmap), exs)
 end
 
 @inline function generate_nonlinlap_rules(
@@ -154,21 +173,21 @@ end
         safe_vcat,
         [
             vec(
-                    [
-                        @rule *(
-                            ~~c,
-                            $(Differential(x))(*(~~a, $(Differential(x))(u), ~~b)),
-                            ~~d
-                        ) => *(
-                            ~c...,
-                            cartesian_nonlinear_laplacian(
-                                *(~a..., ~b...), Idx(II, s, u, indexmap),
-                                derivweights, s, indexmap, bcmap, depvars, x, u
-                            ),
-                            ~d...
-                        ) for x in ivs(u, s)
-                    ]
-                ) for u in depvars
+                [
+                    @rule *(
+                        ~~c,
+                        $(Differential(x))(*(~~a, $(Differential(x))(u), ~~b)),
+                        ~~d
+                    ) => *(
+                        replacevals(~c, s, u, depvars, II, indexmap)...,
+                        cartesian_nonlinear_laplacian(
+                            *(~a..., ~b...), Idx(II, s, u, indexmap),
+                            derivweights, s, indexmap, bcmap, depvars, x, u
+                        ),
+                        replacevals(~d, s, u, depvars, II, indexmap)...
+                    ) for x in ivs(u, s)
+                ]
+            ) for u in depvars
         ],
         init = []
     )
@@ -179,19 +198,19 @@ end
             safe_vcat,
             [
                 vec(
-                        [
-                            @rule $(Differential(x))(
-                                *(
-                                    ~~a,
-                                    $(Differential(x))(u),
-                                    ~~b
-                                )
-                            ) => cartesian_nonlinear_laplacian(
-                                *(~a..., ~b...), Idx(II, s, u, indexmap),
-                                derivweights, s, indexmap, bcmap, depvars, x, u
-                            ) for x in ivs(u, s)
-                        ]
-                    )
+                    [
+                        @rule $(Differential(x))(
+                            *(
+                                ~~a,
+                                $(Differential(x))(u),
+                                ~~b
+                            )
+                        ) => cartesian_nonlinear_laplacian(
+                            *(~a..., ~b...), Idx(II, s, u, indexmap),
+                            derivweights, s, indexmap, bcmap, depvars, x, u
+                        ) for x in ivs(u, s)
+                    ]
+                )
                     for u in depvars
             ],
             init = []
@@ -204,18 +223,45 @@ end
             safe_vcat,
             [
                 vec(
-                        [
-                            @rule (
-                                $(Differential(x))(
-                                    $(Differential(x))(u) /
+                    [
+                        @rule (
+                            $(Differential(x))(
+                                $(Differential(x))(u) /
                                     ~a
-                                )
-                            ) => cartesian_nonlinear_laplacian(
+                            )
+                        ) => cartesian_nonlinear_laplacian(
+                            1 / ~a, Idx(II, s, u, indexmap), derivweights,
+                            s, indexmap, bcmap, depvars, x, u
+                        ) for x in ivs(u, s)
+                    ]
+                )
+                    for u in depvars
+            ],
+            init = []
+        )
+    )
+
+    rules = safe_vcat(
+        rules,
+        reduce(
+            safe_vcat,
+            [
+                vec(
+                    [
+                        @rule *(
+                            ~~b,
+                            ($(Differential(x))($(Differential(x))(u) / ~a)),
+                            ~~c
+                        ) => *(
+                            replacevals(~b, s, u, depvars, II, indexmap)...,
+                            replacevals(~c, s, u, depvars, II, indexmap)...,
+                            cartesian_nonlinear_laplacian(
                                 1 / ~a, Idx(II, s, u, indexmap), derivweights,
                                 s, indexmap, bcmap, depvars, x, u
-                            ) for x in ivs(u, s)
-                        ]
-                    )
+                            )
+                        ) for x in ivs(u, s)
+                    ]
+                )
                     for u in depvars
             ],
             init = []
@@ -228,50 +274,23 @@ end
             safe_vcat,
             [
                 vec(
-                        [
-                            @rule *(
-                                ~~b,
-                                ($(Differential(x))($(Differential(x))(u) / ~a)),
-                                ~~c
-                            ) => *(
-                                ~b...,
-                                ~c...,
+                    [
+                        @rule /(
+                            *(~~b, ($(Differential(x))(*(~~a, $(Differential(x))(u), ~~d))), ~~c),
+                            ~e
+                        ) => /(
+                            *(
+                                replacevals(~b, s, u, depvars, II, indexmap)...,
+                                replacevals(~c, s, u, depvars, II, indexmap)...,
                                 cartesian_nonlinear_laplacian(
-                                    1 / ~a, Idx(II, s, u, indexmap), derivweights,
-                                    s, indexmap, bcmap, depvars, x, u
+                                    *(~a..., ~d...), Idx(II, s, u, indexmap),
+                                    derivweights, s, indexmap, bcmap, depvars, x, u
                                 )
-                            ) for x in ivs(u, s)
-                        ]
-                    )
-                    for u in depvars
-            ],
-            init = []
-        )
-    )
-
-    rules = safe_vcat(
-        rules,
-        reduce(
-            safe_vcat,
-            [
-                vec(
-                        [
-                            @rule /(
-                                *(~~b, ($(Differential(x))(*(~~a, $(Differential(x))(u), ~~d))), ~~c),
-                                ~e
-                            ) => /(
-                                *(
-                                    ~b...,
-                                    ~c...,
-                                    cartesian_nonlinear_laplacian(
-                                        *(~a..., ~d...), Idx(II, s, u, indexmap),
-                                        derivweights, s, indexmap, bcmap, depvars, x, u
-                                    )
-                                ),
-                                replacevals(~e, s, u, depvars, II, indexmap)
-                            ) for x in ivs(u, s)
-                        ]
-                    )
+                            ),
+                            replacevals(~e, s, u, depvars, II, indexmap)
+                        ) for x in ivs(u, s)
+                    ]
+                )
                     for u in depvars
             ],
             init = []

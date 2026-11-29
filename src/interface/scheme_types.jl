@@ -1,5 +1,10 @@
 abstract type AbstractScheme end
 
+"""
+    UpwindScheme([approx_order])
+
+Upwind finite difference scheme for advection terms.
+"""
 struct UpwindScheme <: AbstractScheme
     order::Any
     function UpwindScheme(approx_order = 1)
@@ -8,6 +13,8 @@ struct UpwindScheme <: AbstractScheme
 end
 
 extent(scheme::UpwindScheme, dorder) = 0 # dorder + scheme.order - 1
+
+extent(scheme::AbstractScheme, dorder, dx) = extent(scheme, dorder)
 
 # Functional Schemes
 
@@ -26,7 +33,7 @@ The functions making up the scheme take the following inputs:
 
 Functions must be of the form `f(u, p, t, deriv_iv, d_iv)`.
 
-Where the function would branch on a value of u, p, t, or d_iv, use IfElse.ifelse instead of standard conditionals.
+Where the function would branch on a value of u, p, t, or d_iv, use `ifelse` instead of standard conditionals.
 
 For the interior, `u` takes a vector of dependent variable values in the direction of the derivative
 of length `interior_points`. `interior_points` must be odd, as this function defines the derivative at the center of the input points.

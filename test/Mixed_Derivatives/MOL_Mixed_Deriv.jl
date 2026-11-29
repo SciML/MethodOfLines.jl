@@ -1,0 +1,217 @@
+using ModelingToolkit, MethodOfLines, LinearAlgebra, Test, OrdinaryDiffEq, DomainSets,
+    NonlinearSolve
+using SciMLBase
+using ModelingToolkit: Differential
+
+# Broken in MTK - second-order time derivatives cause order lowering in mtkcompile,
+# creating uˍt variables without initial conditions in the u0 map.
+# This is a PDEBase issue that needs to be fixed upstream.
+@testset "Test 00: Dtt(u) + Dtx(u(t,x)) - Dxx(u(t,x)) ~ Dxx(x)" begin
+    @parameters t x
+    @variables u(..)
+    Dt = Differential(t)
+    Dtt = Differential(t)^2
+    Dxx = Differential(x)^2
+    Dtx = Differential(t) * Differential(x)
+
+    assf(t, x) = sinpi(2 * (t + (1 + sqrt(5)) * x / 2)) +
+        cospi(2 * (t + (1 - sqrt(5)) * x / 2))
+    aDtf(t, x) = 2pi * cospi(2 * (t + (1 + sqrt(5)) * x / 2)) -
+        2pi * sinpi(2 * (t + (1 - sqrt(5)) * x / 2))
+    # Where asf(t, x) ~ 0, NonlinearSolved
+    xmin = -0.1118033987645
+    xmax = 0.33541019624
+
+    eq = [Dtt(u(t, x)) + Dtx(u(t, x)) - Dxx(u(t, x)) ~ Dxx(x)]
+
+    bcs = [
+        u(1.0e-9, x) ~ assf(1.0e-9, x),
+        Dt(u(1.0e-9, x)) ~ aDtf(1.0e-9, x),
+        u(t, xmin) ~ 0,
+        u(t, xmax) ~ 0,
+    ]
+
+    domain = [
+        t ∈ Interval(1.0e-9, 1.0),
+        x ∈ Interval(xmin, xmax),
+    ]
+
+    @named pdesys = PDESystem(eq, bcs, domain, [t, x], [u(t, x)])
+
+    dx = (xmax - xmin) / 20
+    discretization = MOLFiniteDifference([x => dx], t, advection_scheme = WENOScheme())
+
+    @test_broken begin
+        prob = discretize(pdesys, discretization)
+        sol = solve(prob, FBDF())
+
+        xdisc = sol[x]
+        tdisc = sol[t]
+        usol = sol[u(t, x)]
+
+        asol = [assf(t, x) for t in tdisc, x in xdisc]
+        usol ≈ asol
+    end
+end
+
+@testset "Test 01: Dt(u) ~ Dxy(u)" begin
+    @parameters t x y
+    @variables u(..)
+    Dt = Differential(t)
+    Dxxy = Differential(x)^2 * Differential(y)
+
+    eq = [Dt(u(t, x, y)) ~ Dxxy(u(t, x, y))]
+
+    bcs = [
+        u(0, x, y) ~ sinpi(x + y),
+        u(t, 0, y) ~ sinpi(y),
+        u(t, 1, y) ~ sinpi(1 + y),
+        u(t, x, 0) ~ sinpi(x),
+        u(t, x, 1) ~ sinpi(x + 1),
+    ]
+
+    domain = [
+        t ∈ Interval(0.0, 1.0),
+        x ∈ Interval(0.0, 1.0),
+        y ∈ Interval(0.0, 1.0),
+    ]
+
+    @named pdesys = PDESystem(eq, bcs, domain, [t, x, y], [u(t, x, y)])
+
+    dx = 0.1
+    dy = 0.1
+    discretization = MOLFiniteDifference([x => dx, y => dy], t)
+
+    prob = discretize(pdesys, discretization, advection_scheme = WENOScheme())
+    sol = solve(prob; saveat = 0.1)
+    @test SciMLBase.successful_retcode(sol)
+end
+
+# g = x^2 y + 2t solves Dt(u) = Dxxy(u) exactly (Dxxy g = 2), so every discrete right-hand side at
+# the initial condition is 2 up to roundoff. Nine points per axis give seven interior points, enough for
+# the five interior taps that corner extrapolation needs; the precompile workload uses this same fixture.
+@testset "Dt(u) ~ Dxxy(u) manufactured solution, corner extrapolation" begin
+    @parameters t x y
+    @variables u(..)
+    Dt = Differential(t)
+    Dxxy = Differential(x)^2 * Differential(y)
+
+    g(t, x, y) = x^2 * y + 2t
+    eq = [Dt(u(t, x, y)) ~ Dxxy(u(t, x, y))]
+    bcs = [
+        u(0, x, y) ~ g(0, x, y),
+        u(t, 0, y) ~ g(t, 0, y),
+        u(t, 1, y) ~ g(t, 1, y),
+        u(t, x, 0) ~ g(t, x, 0),
+        u(t, x, 1) ~ g(t, x, 1),
+    ]
+    domain = [
+        t ∈ Interval(0.0, 0.1),
+        x ∈ Interval(0.0, 1.0),
+        y ∈ Interval(0.0, 1.0),
+    ]
+    @named pdesys = PDESystem(eq, bcs, domain, [t, x, y], [u(t, x, y)])
+
+    n = 9
+    sys, tspan = symbolic_discretize(pdesys, MOLFiniteDifference([x => n, y => n], t))
+    prob = ODEProblem(mtkcompile(sys), nothing, tspan)
+    @test length(prob.u0) == (n - 2)^2
+
+    du = similar(prob.u0)
+    prob.f(du, prob.u0, prob.p, first(tspan))
+    # the mixed stencil's coefficients scale like h^-3, so does its roundoff
+    h = 1 / (n - 1)
+    @test maximum(abs, du .- 2) < 1.0e3 * eps() * h^-3
+end
+
+@testset "Mixed steady state problem" begin
+    @parameters x y
+    @variables u(..)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    Dxx = Differential(x)^2
+    Dyy = Differential(y)^2
+    Dxy = Differential(x) * Differential(y)
+
+    eq = [Dxx(u(x, y)) + Dyy(u(x, y)) + Dxy(u(x, y)) ~ 1]
+
+    bcs = [
+        u(0, y) ~ 0,
+        #Dx(u(0, y)) ~ y,
+        u(1, y) ~ y,
+        #Dx(u(1, y)) ~ y,
+        u(x, 0) ~ 0,
+        #Dy(u(x, 0)) ~ x,
+        u(x, 1) ~ x,        #Dy(u(x, 1)) ~ x
+    ]
+
+    domain = [
+        x ∈ Interval(0.0, 1.0),
+        y ∈ Interval(0.0, 1.0),
+    ]
+
+    analytic_u(x, y) = x * y
+
+    @named pdesys = PDESystem(eq, bcs, domain, [x, y], [u(x, y)])
+
+    dx = 0.1
+    dy = 0.08
+
+    disc = MOLFiniteDifference([x => 20, y => 20], approx_order = 2)
+
+    prob = discretize(pdesys, disc)
+
+    sol = solve(prob, NewtonRaphson())
+
+    @test SciMLBase.successful_retcode(sol)
+
+    grid = range(0.0, 1.0, length = 20)
+    @test sol[x] ≈ grid
+    @test sol[y] ≈ grid
+
+    solu = sol[u(x, y)]
+    exact = [analytic_u(xi, yi) for xi in grid, yi in grid]
+    @test maximum(abs, (solu .- exact)[2:(end - 1), 2:(end - 1)]) < sqrt(eps(Float64))
+end
+
+@testset "Wave Equation u_tt ~ u_xx" begin
+    @parameters t x
+    @variables u(..)
+    Dt = Differential(t)
+    Dtt = Differential(t)^2
+    Dxx = Differential(x)^2
+
+    eq = [Dtt(u(t, x)) ~ Dxx(u(t, x))]
+
+    bcs = [
+        u(0, x) ~ sinpi(x),
+        Dt(u(0, x)) ~ 0,
+        u(t, 0) ~ 0,
+        u(t, 1) ~ 0,
+    ]
+
+    domain = [
+        t ∈ Interval(0.0, 1.0),
+        x ∈ Interval(0.0, 1.0),
+    ]
+
+    analytic_u(t, x) = sinpi(x) * cospi(t)
+
+    @named pdesys = PDESystem(eq, bcs, domain, [t, x], [u(t, x)])
+
+    dx = 0.01
+
+    disc = MOLFiniteDifference([x => dx], t)
+
+    prob = discretize(pdesys, disc)
+
+    sol = solve(prob, FBDF(), saveat = 0.1)
+
+    xdisc = sol[x]
+    tdisc = sol[t]
+    usol = sol[u(t, x)]
+
+    asol = [analytic_u(t, x) for t in tdisc, x in xdisc]
+
+    @test usol ≈ asol atol = 1.0e-2
+end
