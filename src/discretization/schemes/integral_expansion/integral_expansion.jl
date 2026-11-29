@@ -364,8 +364,29 @@ end
 has_integral(ex) = iscall(ex) && (operation(ex) isa Integral || any(has_integral, arguments(ex)))
 has_integral(pde::Equation) = has_integral(safe_unwrap(pde.lhs)) || has_integral(safe_unwrap(pde.rhs))
 
+function upper_integral_terms(eq::Equation, intervals)
+    terms = Set()
+    function collect_upper(ex)
+        iscall(ex) || return
+        op = operation(ex)
+        if op isa Integral
+            x = op.domain.variables
+            domain = op.domain.domain
+            if domain isa DomainSets.ClosedInterval && haskey(intervals, x) &&
+                    isequal(domain.left, Num(x)) && isequal(domain.right, intervals[x][2])
+                push!(terms, ex)
+            end
+        end
+        foreach(collect_upper, arguments(ex))
+        return
+    end
+    collect_upper(safe_unwrap(eq.lhs))
+    collect_upper(safe_unwrap(eq.rhs))
+    return terms
+end
+
 @inline function generate_euler_integration_rules(
-        II::CartesianIndex, s::DiscreteSpace, depvars, indexmap, terms
+        II::CartesianIndex, s::DiscreteSpace, depvars, indexmap, pde::Equation
     )
     ufunc(u, I, x) = s.discvars[u][I]
 
@@ -373,12 +394,16 @@ has_integral(pde::Equation) = has_integral(safe_unwrap(pde.lhs)) || has_integral
     for u in depvars, x in ivs(u, s)
         I = Idx(II, s, u, indexmap)
         jx = (x2i(s, u, x), x)
-        push!(
-            eulerrules,
-            integral_term(s, u, x, false) => euler_integral(I, s, jx, u, ufunc),
-            Integral(x in DomainSets.ClosedInterval(Num(x), s.vars.intervals[x][2]))(u) =>
-                _euler_integral_II_to_upper(I, s, jx, u, ufunc, s.dxs[x])
-        )
+        push!(eulerrules, integral_term(s, u, x, false) => euler_integral(I, s, jx, u, ufunc))
+    end
+    for term in upper_integral_terms(pde, s.vars.intervals)
+        u = only(arguments(term))
+        any(isequal(u), depvars) || continue
+        x = operation(term).domain.variables
+        any(isequal(x), ivs(u, s)) || continue
+        I = Idx(II, s, u, indexmap)
+        jx = (x2i(s, u, x), x)
+        push!(eulerrules, term => _euler_integral_II_to_upper(I, s, jx, u, ufunc, s.dxs[x]))
     end
     return eulerrules
 end

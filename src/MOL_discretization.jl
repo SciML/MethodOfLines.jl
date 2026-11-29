@@ -6,10 +6,16 @@ function PDEBase.interface_errors(
     depvars = v.ū
     indvars = v.x̄
     for x in indvars
-        @assert haskey(discretization.dxs, Num(x))||haskey(discretization.dxs, x) "Variable $x has no step size"
+        @assert haskey(discretization.dxs, Num(x)) || haskey(discretization.dxs, x) "Variable $x has no step size"
     end
     if !any(s -> discretization.advection_scheme isa s, [UpwindScheme, FunctionalScheme])
         throw(ArgumentError("Only `UpwindScheme()` and `FunctionalScheme()` are supported advection schemes. Got $(typeof(discretization.advection_scheme))."))
+    end
+    if discretization.grid_align isa StaggeredGrid
+        has_upper_integral(eq) = !isempty(upper_integral_terms(eq, v.intervals))
+        if any(has_upper_integral, get_eqs(pdesys)) || any(has_upper_integral, get_bcs(pdesys))
+            throw(ArgumentError("Upper-bound running integrals are not supported on StaggeredGrid."))
+        end
     end
     return
 end
