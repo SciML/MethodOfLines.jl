@@ -62,16 +62,26 @@ end
     # Evaluate the `@eval` blocks of the docs page itself, each in its own module
     docs = read(joinpath(@__DIR__, "..", "..", "docs", "src", "boundary_conditions.md"), String)
     blocks = [m.captures[1] for m in eachmatch(r"```@eval\n(.*?)```"s, docs)]
-    function interface_row(block)
-        md = Core.eval(Module(), Meta.parseall(block))
+    # Value cell of the row whose first cell is exactly `Interface`
+    function interface_status(block)
+        md = Base.include_string(Module(), block)
         html = sprint(show, MIME"text/html"(), md)
-        return only(m.match for m in eachmatch(r"<tr>(?:(?!</tr>).)*Interface(?:(?!</tr>).)*</tr>"s, html))
+        row = r"<tr><td[^>]*>Interface</td><td[^>]*>((?:(?!</td>).)*)</td></tr>"s
+        return only(eachmatch(row, html))[1]
     end
     fd_blocks = filter(b -> occursin("MOLFiniteDifference(", b), blocks)
     ps_blocks = filter(b -> occursin("PseudospectralDiscretization(", b), blocks)
     @test length(blocks) == 2
     @test length(fd_blocks) == 1
     @test length(ps_blocks) == 1
-    @test occursin("yes", interface_row(only(fd_blocks)))
-    @test occursin("no", interface_row(only(ps_blocks)))
+    @test interface_status(only(fd_blocks)) == "yes"
+    @test interface_status(only(ps_blocks)) == "no"
+
+    # Malformed statuses that merely contain the expected word must not pass
+    fixture(status) = """
+    import Markdown
+    Markdown.parse("| Condition | Supported |\\n| --- | --- |\\n| Interface | $status |")
+    """
+    @test interface_status(fixture("yesterday")) != "yes"
+    @test interface_status(fixture("unknown")) != "no"
 end
