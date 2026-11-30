@@ -688,3 +688,48 @@ end
         @test_throws ArgumentError("Upper-bound running integrals are not supported in initial conditions.") discretize(system, disc)
     end
 end
+
+@testset "Upper integral with physical endpoint $xmax" for xmax in (π, 1 // 3)
+    @parameters t x
+    @variables u(..)
+    tmax = 0.1
+    upper = Integral(x in DomainSets.ClosedInterval(x, xmax))
+    eqs = [Differential(t)(u(t, x)) + upper(u(t, x)) ~ Float64(xmax) - x]
+    bcs = [u(0, x) ~ 1.0]
+    domains = [t ∈ Interval(0.0, tmax), x ∈ Interval(0.0, xmax)]
+    @named system = PDESystem(eqs, bcs, domains, [t, x], [u(t, x)])
+    disc = MOLFiniteDifference([x => 9], t)
+
+    @test begin
+        sol = solve(discretize(system, disc))
+        SciMLBase.successful_retcode(sol) && sol[t][end] == tmax &&
+            maximum(abs, sol[u(t, x)] .- 1) < 1.0e-10
+    end
+end
+
+@testset "Upper integral with a different numeric endpoint $limit" for limit in (0.5, 1 // 2, nextfloat(1.0))
+    @parameters t x
+    @variables u(..)
+    upper = Integral(x in DomainSets.ClosedInterval(x, limit))
+    eqs = [Differential(t)(u(t, x)) + upper(u(t, x)) ~ 1 - x]
+    bcs = [u(0, x) ~ 1.0]
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+    @named system = PDESystem(eqs, bcs, domains, [t, x], [u(t, x)])
+    disc = MOLFiniteDifference([x => 9], t)
+    @test_throws ArgumentError("Upper-bound running integrals require ClosedInterval(x, xmax) with x the spatial integration variable and xmax its physical upper boundary.") discretize(system, disc)
+end
+
+@testset "Upper integral on either side of a Pair condition" begin
+    @parameters t x
+    @variables u(..)
+    upper = Integral(x in DomainSets.ClosedInterval(x, 1.0))
+    integral = upper(u(0, x))
+    eqs = [Differential(t)(u(t, x)) ~ 0.0]
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+    disc = MOLFiniteDifference([x => 9], t)
+
+    for bc in (u(0, x) => integral, integral => u(0, x))
+        @named system = PDESystem(eqs, [bc], domains, [t, x], [u(t, x)])
+        @test_throws ArgumentError("Upper-bound running integrals are not supported in boundary conditions.") discretize(system, disc)
+    end
+end
