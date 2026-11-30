@@ -154,6 +154,6 @@ function supported_conditions(::PseudospectralDiscretization)
     return PDEBase.SupportedConditions(;
         geometries = (:interval, :box), dirichlet = true, neumann = true, robin = true,
         periodic = true, interface = false, time_dependent = true,
-        notes = "Periodic conditions require `FourierCollocation` in that direction, and Fourier directions accept no other conditions. Multi-domain interface conditions are rejected; only same-variable periodic conditions are supported."
+        notes = "Periodic conditions require `FourierCollocation` in that direction. A Fourier direction needs `u(t, a) ~ u(t, b)` for every dependent variable; pure derivative matching such as `Differential(x)(u(t, a)) ~ Differential(x)(u(t, b))` is also accepted and adds no equations, while mismatched derivative conditions (such as a jump) and Dirichlet, Neumann or Robin conditions are rejected. Multi-domain interface conditions are rejected; only same-variable periodic conditions are supported."
     )
 end
