@@ -387,8 +387,14 @@ end
 
 function matches_upper_endpoint(endpoint, boundary)
     value = unwrap_const(safe_unwrap(endpoint))
+    if !(value isa Real)
+        # Symbolics can store a literal irrational as an identity term, such as identity(π).
+        iscall(value) && operation(value) === identity && length(arguments(value)) == 1 || return false
+        value = unwrap_const(only(arguments(value)))
+        value isa AbstractIrrational || return false
+    end
     physical = unwrap_const(safe_unwrap(boundary))
-    value isa Real && physical isa Real || return false
+    physical isa Real || return false
     typeof(value) === typeof(physical) && return isequal(value, physical)
 
     # The physical interval may promote its endpoints to a common numeric type.
