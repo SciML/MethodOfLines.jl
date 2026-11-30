@@ -733,3 +733,62 @@ end
         @test_throws ArgumentError("Upper-bound running integrals are not supported in boundary conditions.") discretize(system, disc)
     end
 end
+
+@testset "Edge-aligned upper integral with $cells cells" for (cells, xmax) in ((28, 0.1), (9, 0.12))
+    @testset "Profile $label" for (label, intercept, slope) in (("1", 1.0, 0.0), ("x", 0.0, 1.0))
+        @parameters t x
+        @variables u(..)
+        tmax = 0.01
+        upper = Integral(x in DomainSets.ClosedInterval(x, xmax))
+        profile(x) = intercept + slope * x
+        integral = intercept * (xmax - x) + slope * (xmax^2 - x^2) / 2
+        eqs = [Differential(t)(u(t, x)) + upper(u(t, x)) ~ integral]
+        bcs = [u(0, x) ~ profile(x)]
+        domains = [t ∈ Interval(0.0, tmax), x ∈ Interval(0.0, xmax)]
+        @named system = PDESystem(eqs, bcs, domains, [t, x], [u(t, x)])
+        disc = MOLFiniteDifference([x => cells], t; grid_align = edge_align)
+
+        @test begin
+            sol = solve(discretize(system, disc); abstol = 1.0e-12, reltol = 1.0e-12)
+            SciMLBase.successful_retcode(sol) && sol[t][end] == tmax &&
+                maximum(abs, sol[u(t, x)][end, :] .- profile.(sol[x])) < 1.0e-9
+        end
+    end
+end
+
+@testset "Upper integral rejects a mixed-precision near miss" begin
+    @parameters t x
+    @variables u(..)
+    upper = Integral(x in DomainSets.ClosedInterval(x, big"1.000000000000000000000001"))
+    eqs = [Differential(t)(u(t, x)) + upper(u(t, x)) ~ 1 - x]
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+    @named system = PDESystem(eqs, [u(0, x) ~ 1.0], domains, [t, x], [u(t, x)])
+    disc = MOLFiniteDifference([x => 9], t)
+    @test_throws ArgumentError("Upper-bound running integrals require ClosedInterval(x, xmax) with x the spatial integration variable and xmax its physical upper boundary.") discretize(system, disc)
+end
+
+@testset "Upper integral with initial-time and boundary references" begin
+    @parameters t x
+    @variables u(..)
+    tmax = 0.1
+    upper = Integral(x in DomainSets.ClosedInterval(x, 1.0))
+    profile(x) = 1 + x
+    integral = 1 - x + (1 - x^2) / 2
+    domains = [t ∈ Interval(0.0, tmax), x ∈ Interval(0.0, 1.0)]
+    bcs = [u(0, x) ~ profile(x)]
+
+    @testset "$label" for (label, reference, exact_reference, grid_align) in (
+            ("initial-time field", u(0.0, x), profile(x), center_align),
+            ("boundary field", u(t, 1.0), profile(1.0), edge_align),
+        )
+        eqs = [Differential(t)(u(t, x)) + upper(u(t, x)) + reference ~ integral + exact_reference]
+        @named system = PDESystem(eqs, bcs, domains, [t, x], [u(t, x)])
+        disc = MOLFiniteDifference([x => 8], t; grid_align)
+
+        @test begin
+            sol = solve(discretize(system, disc); abstol = 1.0e-10, reltol = 1.0e-10)
+            SciMLBase.successful_retcode(sol) && sol[t][end] == tmax &&
+                maximum(abs, sol[u(t, x)][end, :] .- profile.(sol[x])) < 1.0e-8
+        end
+    end
+end
