@@ -83,7 +83,7 @@ function discretize_equation_at_point(
         II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs;
         extra_rules = []
     )
-    boundaryrules = mapreduce(f -> f(II), vcat, boundaryvalfuncs, init = [])
+    boundaryrules = mapreduce(f -> f(II), vcat, boundaryvalfuncs; init = [])
     # extra_rules last: Dict last-key-wins, and before expand_derivatives.
     rules = vcat(
         generate_finite_difference_rules(
@@ -103,6 +103,19 @@ function discretize_equation_at_point(
         display(rules)
         rethrow(e)
     end
+end
+
+function discretize_point_with_boundary_values(
+        II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs, periodic
+    )
+    ranges = Dict(j => II[j]:II[j] for j in 1:length(II))
+    eq = discretize_equation_at_point(
+        II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs;
+        extra_rules = array_point_boundary_derivative_rules(
+            pde, s, ranges, indexmap, derivweights, periodic, bcmap
+        )
+    )
+    return array_substitute_boundary_values(eq, pde, s, ranges, indexmap, derivweights)
 end
 
 function find_spatial_differential(ex, x̄)
@@ -206,8 +219,27 @@ function PDEBase.discretize_equation!(
             reason = e isa ArrayFormFallback ? e.msg :
                 sprint(showerror, e)
             @debug "Array form falling back to pointwise discretization for $pde: $reason"
+            substitute_references = has_integral(pde, is_upper_running_integral) &&
+                !isempty(array_numeric_arg_depvars(pde, s))
+            periodic = Dict()
+            if substitute_references
+                try
+                    array_validate_boundary_values(pde, s, derivweights)
+                    if !isempty(array_boundary_value_derivative_terms(pde, s))
+                        periodic = array_wrap_dims(s, depvars, ivs(eqvar, s), bcmap)
+                    end
+                catch reference_error
+                    reference_error isa ArrayFormFallback || rethrow()
+                    throw(ArgumentError("Unsupported field reference with an upper-bound running integral: $(reference_error.msg)."))
+                end
+            end
             vec(
                 map(interior) do II
+                    if substitute_references
+                        return discretize_point_with_boundary_values(
+                            II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs, periodic
+                        )
+                    end
                     discretize_equation_at_point(
                         II, s, depvars, pde, derivweights, bcmap,
                         eqvar, indexmap, boundaryvalfuncs
@@ -325,18 +357,9 @@ function discretize_equation_array_form(
     # Single-point boxes and the frame points take the pointwise equation, respelled as
     # slice equations; still apply array bval rules (periodic faces have empty
     # boundaryvalfuncs).
-    function point_equation(II)
-        ranges = Dict(j => II[j]:II[j] for j in 1:N)
-        eq = discretize_equation_at_point(
-            II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs;
-            extra_rules = array_point_boundary_derivative_rules(
-                pde, s, ranges, indexmap, derivweights, periodic, bcmap
-            )
-        )
-        return array_substitute_boundary_values(
-            eq, pde, s, ranges, indexmap, derivweights, periodic, bcmap
-        )
-    end
+    point_equation(II) = discretize_point_with_boundary_values(
+        II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs, periodic
+    )
     boxes = vec(
         map(Iterators.product(map(eachindex, bands)...)) do combo
             ntuple(j -> bands[j][combo[j]], N)
@@ -1983,8 +2006,8 @@ end
 """
 Substitute boundary values and time-literals into an already pointwise-discretized
 equation at the single point described by `ranges` (all singleton). Used for
-size-1 wrap boxes and frame points, where `discretize_equation_at_point` leaves
-interface-face and free-standing-corner boundary values symbolic. `valmaps` has
+size-1 wrap boxes, frame points and the pointwise upper running-integral fallback.
+`discretize_equation_at_point` leaves some boundary and initial-time values symbolic. `valmaps` has
 already replaced free spatial arguments with their grid values inside those
 leftover terms (`u(t, 0, y)` appears as e.g. `u(t, 0, 0.2)`, `u(0, x)` as
 `u(0, x_i)`), so each rule keys on that grid-valued form and maps to a scalar
@@ -1995,7 +2018,7 @@ Boundary-value derivatives are already replaced via `extra_rules` before
 A time-literal's time slot is not substituted; the value is the IC formula.
 """
 function array_substitute_boundary_values(
-        eq, pde, s, ranges, indexmap, derivweights, _periodic, _bcmap
+        eq, pde, s, ranges, indexmap, derivweights
     )
     bvals = array_boundary_value_terms(pde, s)
     tlits = array_time_literal_terms(pde, s)

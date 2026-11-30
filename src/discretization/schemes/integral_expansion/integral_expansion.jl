@@ -323,17 +323,17 @@ function _euler_integral_II_to_upper(II, s, jx, u, ufunc, dx)
     i = II[j]
     grid = s.grid[x]
     upper = s.vars.intervals[x][2]
+    clipped_width = upper - grid[i]
     last_node = i == length(grid)
-    if last_node && grid[i] <= upper
+    if last_node && iszero(clipped_width)
         return Num(0)
     end
     I1 = unitindex(ndims(u, s), j)
 
     if last_node || grid[i + 1] > upper
-        # Interpolate to the boundary. At the ghost node the panel is traversed backward.
+        # Use the left neighbor at the last node, including when the upper ghost is absent.
         step = last_node ? -1 : 1
         width = grid[i + step] - grid[i]
-        clipped_width = upper - grid[i]
         neighbor_weight = clipped_width * (clipped_width / width) / 2
         taps = [II, II + step * I1]
         return sym_dot([clipped_width - neighbor_weight, neighbor_weight], ufunc(u, taps, x))
@@ -395,6 +395,8 @@ function matches_upper_endpoint(endpoint, boundary)
     end
     physical = unwrap_const(safe_unwrap(boundary))
     physical isa Real || return false
+    # Compare floating-point endpoints at their original precision.
+    value isa Union{AbstractIrrational, Rational, Integer} || return value == physical
     typeof(value) === typeof(physical) && return isequal(value, physical)
 
     # The physical interval may promote its endpoints to a common numeric type.
