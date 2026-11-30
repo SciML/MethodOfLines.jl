@@ -385,14 +385,29 @@ function is_upper_running_integral(op::Integral)
     return endpoint_contains(left, x) || !(unwrap_const(left) isa Real)
 end
 
+function matches_upper_endpoint(endpoint, boundary)
+    value = unwrap_const(safe_unwrap(endpoint))
+    physical = unwrap_const(safe_unwrap(boundary))
+    value isa Real && physical isa Real || return false
+    typeof(value) === typeof(physical) && return isequal(value, physical)
+
+    # The physical interval may promote its endpoints to a common numeric type.
+    converted = try
+        convert(typeof(physical), value)
+    catch err
+        err isa Union{InexactError, MethodError, OverflowError} || rethrow()
+        return false
+    end
+    return isequal(converted, physical)
+end
+
 function upper_integral_error(term, vars, ordered_ivs = nothing)
     op = operation(term)
     x = op.domain.variables
     domain = op.domain.domain
     if !(
             domain isa DomainSets.ClosedInterval && any(isequal(x), vars.x̄) &&
-                isequal(domain.left, Num(x)) && unwrap_const(safe_unwrap(domain.right)) isa Real &&
-                isequal(domain.right, vars.intervals[x][2])
+                isequal(domain.left, Num(x)) && matches_upper_endpoint(domain.right, vars.intervals[x][2])
         )
         return "Upper-bound running integrals require ClosedInterval(x, xmax) with x the spatial integration variable and xmax its physical upper boundary."
     end

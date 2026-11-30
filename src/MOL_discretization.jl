@@ -12,7 +12,9 @@ function PDEBase.interface_errors(
         throw(ArgumentError("Only `UpwindScheme()` and `FunctionalScheme()` are supported advection schemes. Got $(typeof(discretization.advection_scheme))."))
     end
     has_upper_integral(eq) = has_integral(eq, is_upper_running_integral)
-    if any(has_upper_integral, get_bcs(pdesys))
+    has_upper_integral_condition(bc) = bc isa Pair ?
+        any(has_upper_integral ∘ safe_unwrap, bc) : has_upper_integral(bc)
+    if any(has_upper_integral_condition, get_bcs(pdesys))
         throw(ArgumentError("Upper-bound running integrals are not supported in boundary conditions."))
     end
     if any(expr -> has_upper_integral(safe_unwrap(expr)), values(pdesys.initial_conditions))
