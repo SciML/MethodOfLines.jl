@@ -76,6 +76,10 @@ called with every independent variable in the order declared in the PDE, as in
 on center- and edge-aligned grids. Open or half-open intervals, compound
 integrands, fixed arguments, time-only fields, staggered grids, and upper running
 integrals in boundary or initial conditions are rejected.
+Use the domain's own upper endpoint as written. For a rational upper endpoint, use
+exact endpoints in the domain, for example `Interval(0, 1//3)`.
+An equation with an upper running integral cannot also refer to a field at a fixed
+time or spatial coordinate, such as `u(0, x)` or `u(t, xmax)`.
 
 A whole-domain integral binds to a variable that does not carry the integration axis.
 `I(t, x) ~ Ix(u(t, x))` is not substituted.

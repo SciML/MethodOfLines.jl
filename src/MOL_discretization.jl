@@ -32,9 +32,17 @@ function PDEBase.interface_errors(
             throw(ArgumentError("Upper-bound running integrals require a one-dimensional time-dependent PDE."))
         end
         ordered_ivs = safe_unwrap.(get_ivs(pdesys))
-        for eq in eqs, term in upper_integral_terms(eq, term -> is_upper_running_integral(operation(term)))
-            issue = upper_integral_error(term, v, ordered_ivs)
-            issue === nothing || throw(ArgumentError(issue))
+        for eq in eqs
+            terms = upper_integral_terms(eq, term -> is_upper_running_integral(operation(term)))
+            isempty(terms) && continue
+            for term in terms
+                issue = upper_integral_error(term, v, ordered_ivs)
+                issue === nothing || throw(ArgumentError(issue))
+            end
+            for ref in get_depvars(eq.lhs, v.depvar_ops) ∪ get_depvars(eq.rhs, v.depvar_ops)
+                all(arg -> any(isequal(safe_unwrap(arg)), ordered_ivs), arguments(ref)) && continue
+                throw(ArgumentError("Upper-bound running integrals do not support initial-time or fixed-coordinate dependent variable references in the same equation."))
+            end
         end
     end
     return

@@ -386,27 +386,23 @@ function is_upper_running_integral(op::Integral)
 end
 
 function matches_upper_endpoint(endpoint, boundary)
-    value = unwrap_const(safe_unwrap(endpoint))
+    endpoint = safe_unwrap(endpoint)
+    boundary = safe_unwrap(boundary)
+    isequal(endpoint, boundary) && return true
+
+    value = unwrap_const(endpoint)
     if !(value isa Real)
         # Symbolics can store a literal irrational as an identity term, such as identity(π).
         iscall(value) && operation(value) === identity && length(arguments(value)) == 1 || return false
         value = unwrap_const(only(arguments(value)))
         value isa AbstractIrrational || return false
     end
-    physical = unwrap_const(safe_unwrap(boundary))
+    physical = unwrap_const(boundary)
     physical isa Real || return false
-    # Compare floating-point endpoints at their original precision.
-    value isa Union{AbstractIrrational, Rational, Integer} || return value == physical
-    typeof(value) === typeof(physical) && return isequal(value, physical)
-
-    # The physical interval may promote its endpoints to a common numeric type.
-    converted = try
-        convert(typeof(physical), value)
-    catch err
-        err isa Union{InexactError, MethodError, OverflowError} || rethrow()
-        return false
-    end
-    return isequal(converted, physical)
+    value == physical && return true
+    # DomainSets may represent an irrational boundary in the domain's floating-point type.
+    return value isa AbstractIrrational && physical isa AbstractFloat &&
+        typeof(physical)(value) == physical
 end
 
 function upper_integral_error(term, vars, ordered_ivs = nothing)
