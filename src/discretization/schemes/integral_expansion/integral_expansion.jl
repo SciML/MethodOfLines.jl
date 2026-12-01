@@ -381,8 +381,9 @@ function is_upper_running_integral(op::Integral)
     domain isa DomainSets.Interval || return false
     left = safe_unwrap(domain.left)
     x = safe_unwrap(op.domain.variables)
-    # Route all symbolic lower endpoints through the upper running-integral check.
-    return endpoint_contains(left, x) || !(unwrap_const(left) isa Real)
+    endpoint_contains(left, x) && return true
+    # A lower running integral can have a symbolically wrapped constant lower endpoint.
+    return !isequal(safe_unwrap(domain.right), x) && !(unwrap_const(left) isa Real)
 end
 
 function matches_upper_endpoint(endpoint, boundary)
@@ -433,7 +434,8 @@ function is_lower_running_integral(op::Integral, intervals)
     x = op.domain.variables
     domain = op.domain.domain
     domain isa DomainSets.Interval && haskey(intervals, x) || return false
-    return isequal(domain.left, intervals[x][1]) && isequal(domain.right, Num(x))
+    # The substitution key enforces the physical lower endpoint.
+    return isequal(domain.right, Num(x))
 end
 
 function upper_integral_terms(eq::Equation, matches)

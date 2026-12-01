@@ -1,5 +1,14 @@
 # Method of lines discretization scheme
 
+function has_differentiated_upper_integral(ex, indvars)
+    ex = safe_unwrap(ex)
+    iscall(ex) || return false
+    if is_spatial_differential(operation(ex), indvars)
+        return has_integral(safe_unwrap(only(arguments(ex))), is_upper_running_integral)
+    end
+    return any(arg -> has_differentiated_upper_integral(arg, indvars), arguments(ex))
+end
+
 function PDEBase.interface_errors(
         pdesys::PDESystem, v::PDEBase.VariableMap, discretization::MOLFiniteDifference
     )
@@ -38,6 +47,9 @@ function PDEBase.interface_errors(
             for term in terms
                 issue = upper_integral_error(term, v, ordered_ivs)
                 issue === nothing || throw(ArgumentError(issue))
+            end
+            if any(ex -> has_differentiated_upper_integral(ex, indvars), (eq.lhs, eq.rhs))
+                throw(ArgumentError("Spatial derivatives of expressions containing an upper-bound running integral are not supported. Define the integral in a separate equation for an auxiliary field and differentiate that field."))
             end
             for ref in get_depvars(eq.lhs, v.depvar_ops) ∪ get_depvars(eq.rhs, v.depvar_ops)
                 all(arg -> any(isequal(safe_unwrap(arg)), ordered_ivs), arguments(ref)) && continue

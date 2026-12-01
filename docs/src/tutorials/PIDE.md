@@ -81,6 +81,11 @@ exact endpoints in the domain, for example `Interval(0, 1//3)`.
 An equation with an upper running integral cannot also refer to a field at a fixed
 time or spatial coordinate, such as `u(0, x)` or `u(t, xmax)`.
 
+To take a spatial derivative of an upper running integral, define it in a separate
+equation such as `I(t, x) ~ Ix_to_upper(u(t, x))` and differentiate `I(t, x)`.
+Upper-integral assembly grows quadratically with grid size, so for large grids use
+a lower running integral in the reflected coordinate `y = xmax - x`.
+
 A whole-domain integral binds to a variable that does not carry the integration axis.
 `I(t, x) ~ Ix(u(t, x))` is not substituted.
 
