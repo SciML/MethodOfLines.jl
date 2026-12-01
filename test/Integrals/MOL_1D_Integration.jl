@@ -91,6 +91,22 @@ end
     # @test cumuSumsol ≈ exact atol = 0.36
 end
 
+@testset "Lower running integral with an irrational lower endpoint" begin
+    @parameters t x
+    @variables u(..)
+    lower = Integral(x in DomainSets.ClosedInterval(π, x))
+    eqs = [Differential(t)(u(t, x)) + lower(u(t, x)) ~ x - π]
+    bcs = [u(0, x) ~ 1.0]
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ DomainSets.ClosedInterval{Real}(π, 4.0)]
+    @named system = PDESystem(eqs, bcs, domains, [t, x], [u(t, x)])
+    disc = MOLFiniteDifference([x => 9], t; should_transform = false)
+
+    @test begin
+        discrete, _ = symbolic_discretize(system, disc)
+        count(eq -> occursin("axis_cumsum", string(eq)), ModelingToolkit.get_eqs(discrete)) == 1
+    end
+end
+
 @testset "Test 01: Test integration over whole domain, (xmin .. xmax)" begin
     # test integrals
     @parameters t, x
@@ -639,6 +655,24 @@ end
         @named system = PDESystem(eqs, bcs, domains, [t, x], [u(t, x), v(t)])
         disc = MOLFiniteDifference([x => 0.25], t; should_transform)
         @test_throws expected discretize(system, disc)
+    end
+end
+
+@testset "Spatial derivatives containing an upper running integral" begin
+    @parameters t x
+    @variables u(..)
+    upper = Integral(x in DomainSets.ClosedInterval(x, 1.0))(u(t, x))
+    bcs = [u(0, x) ~ 1.0]
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+
+    @testset "$label with should_transform=$should_transform" for (label, operand) in (
+                ("Direct derivative", upper),
+                ("Derivative of a product", u(t, x) * upper),
+            ), should_transform in (true, false)
+        eqs = [Differential(t)(u(t, x)) ~ Differential(x)(operand)]
+        @named system = PDESystem(eqs, bcs, domains, [t, x], [u(t, x)])
+        disc = MOLFiniteDifference([x => 9], t; should_transform)
+        @test_throws ArgumentError("Spatial derivatives of expressions containing an upper-bound running integral are not supported. Define the integral in a separate equation for an auxiliary field and differentiate that field.") discretize(system, disc)
     end
 end
 
