@@ -995,6 +995,50 @@ end
     @test maximum(abs, sol[u(t, x, y)][end, :, :] .- 1) < 1.0e-10
 end
 
+@testset "HermiteScheme() Dirichlet corners with scalar and indexed parameters" begin
+    @parameters t x y
+    @variables u(..)
+    Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    disc = MOLFiniteDifference([x => 1 / 8, y => 1 / 8], t; advection_scheme = HermiteScheme())
+    for val in (1.25, 0.8)
+        @parameters a = val
+        @parameters p[1:2] = [val, 0.0]
+        ierr = map(((a, [a]), (p[1], [p]))) do (c, ps)
+            uc(x, y) = c * exp(x + y)
+            @named sys = PDESystem(
+                Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y))) + 0.5 * Dx(Dy(u(t, x, y))) -
+                    2.5 * c * exp(x + y),
+                [u(0, x, y) ~ uc(x, y), u(t, 0, y) ~ uc(0, y), u(t, 1, y) ~ uc(1, y), u(t, x, 0) ~ uc(x, 0), u(t, x, 1) ~ uc(x, 1)],
+                domains, [t, x, y], [u(t, x, y)], ps
+            )
+            sol = solve(discretize(sys, disc); saveat = [0.1], abstol = 1.0e-10, reltol = 1.0e-10)
+            @test successful_retcode(sol)
+            err = sol[u(t, x, y)][end, :, :] .- [val * exp(xi + yi) for xi in sol[x], yi in sol[y]]
+            @test maximum(abs, err[[1, end], [1, end]]) < 1.0e-10
+            maximum(abs, err[2:(end - 1), 2:(end - 1)])
+        end
+        @test isapprox(ierr[1], ierr[2]; rtol = 0.05)
+    end
+end
+
+@testset "HermiteScheme fused system through mtkcompile" begin
+    @parameters t x
+    @variables u(..)
+    Dt, Dx = Differential(t), Differential(x)
+    uexact(t, x) = exp(-4π^2 * t) * sin(2π * x)
+    @named sys = PDESystem(
+        Dt(u(t, x)) ~ Dx(Dx(u(t, x))), [u(0, x) ~ uexact(0, x), u(t, 0) ~ u(t, 1)],
+        [t ∈ Interval(0.0, 0.02), x ∈ Interval(0.0, 1.0)], [t, x], [u(t, x)]
+    )
+    disc = MOLFiniteDifference([x => 1 / 16], t; advection_scheme = HermiteScheme())
+    dsys, tspan = symbolic_discretize(sys, disc)
+    @test any(eq -> occursin("FusedStencil", string(eq.rhs)), ModelingToolkit.equations(dsys))
+    sol = solve(ODEProblem(mtkcompile(dsys), nothing, tspan); saveat = [0.02], abstol = 1.0e-10, reltol = 1.0e-10)
+    @test successful_retcode(sol)
+    @test maximum(abs, sol[u(t, x)][end, :] .- uexact.(0.02, sol[x])) < 5.0e-5
+end
+
 @testset "HermiteScheme wall conditions with derivatives of another variable" begin
     @parameters t x
     @variables u(..) p(..)

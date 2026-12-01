@@ -109,6 +109,8 @@ end
 end
 
 function hermite_partner_derivative_rule(derivweights, s, v_, II, x_)
+    derivweights isa DifferentialDiscretizer && derivweights.advection_scheme isa HermiteScheme ||
+        return nothing
     v = depvar(v_, s)
     p = _hermite_partner_second_derivative(derivweights, s, v, x_)
     p === nothing && return nothing
@@ -461,7 +463,11 @@ function _is_corner_data(ex, s, args)
     iscall(ex) || return !any(a -> isequal(ex, Symbolics.unwrap(a)), args)
     op = operation(ex)
     op isa Differential && return false
-    op === getindex && return false
+    if op === getindex
+        base, idxs = Iterators.peel(arguments(ex))
+        return all(i -> unwrap_const(i) isa Integer, idxs) &&
+            any(p -> isequal(unwrap(p isa Pair ? first(p) : p), base), params(s))
+    end
     any(isequal(op, operation(unwrap(d))) for d in s.ū) && return false
     return all(a -> _is_corner_data(a, s, args), arguments(ex))
 end
@@ -606,9 +612,6 @@ end
 function _contains_derivative(ex)
     ex = Symbolics.unwrap(ex)
     ex isa SymbolicUtils.BasicSymbolic || return false
-    if SymbolicUtils.isarrayop(ex)
-        return ex.term !== nothing && _contains_derivative(ex.term)
-    end
     iscall(ex) || return false
     operation(ex) isa Differential && return true
     return any(_contains_derivative, arguments(ex))
@@ -617,11 +620,6 @@ end
 function _slice_parts(sl, N)
     sl = Symbolics.unwrap(sl)
     sl isa SymbolicUtils.BasicSymbolic || return nothing
-    if SymbolicUtils.isarrayop(sl)
-        tm = sl.term
-        tm === nothing && return nothing
-        return _slice_parts(tm, N)
-    end
     (iscall(sl) && operation(sl) === getindex) || return nothing
     args = arguments(sl)
     length(args) == N + 1 || return nothing

@@ -5515,7 +5515,8 @@ bc_closure_allocations(f::F, II) where {F} = @allocated f(II)
         k = findfirst(b -> !(b isa MethodOfLines.InterfaceBoundary), bs)
         wall = bs[k]
         direct(II) = MethodOfLines.boundary_value_maps(II, s, wall, derivweights, indexmap)
-        return funcs[k], direct
+        rule(II) = MethodOfLines.hermite_partner_derivative_rule(derivweights, s, wall.u, II, wall.x)
+        return funcs[k], direct, rule
     end
     @parameters t x y
     @variables u(..)
@@ -5524,11 +5525,13 @@ bc_closure_allocations(f::F, II) where {F} = @allocated f(II)
         Dt(u(t, x)) ~ Dx(Dx(u(t, x))), [u(0, x) ~ sin(π * x), u(t, 0) ~ 0.0, u(t, 1) ~ 0.0],
         [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)], [t, x], [u(t, x)]
     )
-    f, direct = closures(heat, MOLFiniteDifference([x => 1 / 16], t), [x])
+    f, direct, rule = closures(heat, MOLFiniteDifference([x => 1 / 16], t), [x])
     II = CartesianIndex(2)
     @test isequal(f(II), direct(II))
     alloc(g) = minimum(bc_closure_allocations(g, II) for _ in 1:5)
     @test alloc(f) <= alloc(direct)
+    @test rule(II) === nothing
+    @test alloc(rule) == 0
     @named heat2 = PDESystem(
         Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y))),
         [
@@ -5539,6 +5542,6 @@ bc_closure_allocations(f::F, II) where {F} = @allocated f(II)
         [t, x, y], [u(t, x, y)]
     )
     hdisc = MOLFiniteDifference([x => 1 / 8, y => 1 / 8], t; advection_scheme = HermiteScheme())
-    f2, direct2 = closures(heat2, hdisc, [x, y])
+    f2, direct2, _ = closures(heat2, hdisc, [x, y])
     @test length(f2(CartesianIndex(3, 3))) > length(direct2(CartesianIndex(3, 3)))
 end
