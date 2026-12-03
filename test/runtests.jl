@@ -109,7 +109,15 @@ run_tests(;
         "Nonlinlap_ADV" => joinpath(@__DIR__, "Nonlinlap_ADV", "nonlinear_laplacian_advanced.jl"),
         "Sol_Interface" => joinpath(@__DIR__, "Sol_Interface", "solution_interface.jl"),
         "MOL_Interface2" => joinpath(@__DIR__, "MOL_Interface2", "MOLtest2.jl"),
-        "Diffusion" => joinpath(@__DIR__, "Diffusion", "MOL_1D_Linear_Diffusion.jl"),
+        "Diffusion" => function ()
+            @safetestset "Diffusion" begin
+                include(joinpath(@__DIR__, "Diffusion", "MOL_1D_Linear_Diffusion.jl"))
+            end
+            return @safetestset "Units" begin
+                include(joinpath(@__DIR__, "Diffusion", "units.jl"))
+            end
+        end,
+        "Units" => joinpath(@__DIR__, "Diffusion", "units.jl"),
         "Integrals" => joinpath(@__DIR__, "Integrals", "MOL_1D_Integration.jl"),
         "Convection_WENO" => function ()
             @safetestset "1D Linear Convection WENO" begin
