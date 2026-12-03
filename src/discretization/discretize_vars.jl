@@ -265,7 +265,11 @@ Discretize space
 @inline function discretize_space(x̄, vars, discretization)
     axies = map(x̄) do x
         xdomain = vars.intervals[x]
-        dx = prepare_dx(discretization.dxs[x], xdomain, discretization.grid_align)
+        spacing = discretization.dxs[x]
+        if discretization.advection_scheme isa PPMScheme
+            return x => ppm_axis(spacing, xdomain, x, discretization.approx_order)
+        end
+        dx = prepare_dx(spacing, xdomain, discretization.grid_align)
         discx = dx isa Number ? (xdomain[1]:dx:xdomain[2]) : dx
         xhigh = xdomain[2]
         if discx[end] != xhigh
@@ -284,7 +288,9 @@ generate dxs
 @inline function generate_dxs(x̄, grid, vars, discretization)
     dxs = map(x̄) do x
         discx = Dict(grid)[x]
-        if discx isa StepRangeLen
+        if discretization.advection_scheme isa PPMScheme
+            x => step(discx)
+        elseif discx isa StepRangeLen
             xdomain = vars.intervals[x]
             x => prepare_dx(discretization.dxs[x], xdomain, discretization.grid_align)
         elseif discx isa AbstractVector # is an abstract vector but not StepRangeLen

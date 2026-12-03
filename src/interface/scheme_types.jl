@@ -16,6 +16,34 @@ extent(scheme::UpwindScheme, dorder) = 0 # dorder + scheme.order - 1
 
 extent(scheme::AbstractScheme, dorder, dx) = extent(scheme, dorder)
 
+"""
+    PPMScheme(Cx)
+
+Piecewise parabolic advection for one scalar first-order PDE with a nonzero
+constant velocity on a single, uniform, center-aligned grid. The velocity is
+determined from the PDE during discretization. Connected and periodic boundaries
+are unsupported.
+
+Supply at least `max(6, approx_order) + 2` grid points (eight by default).
+The states are cell averages, including half-width cells at the endpoints.
+Prescribe a Dirichlet condition at inflow. The outflow flux uses the interior
+reconstruction and any supplied outflow data are unused.
+
+`Cx` is a swept distance in spatial units. Use `abs(Cx) = abs(velocity) * dt`
+for the actual fixed step `dt`. The reconstruction uses the Courant number
+`abs(Cx) / dx` in `(0, 1]` for grid spacing `dx`. Use a fixed-step Euler
+integrator with the matching `dt` for this time-integrated flux, because the
+discretized equations use the supplied `Cx` throughout the solve.
+"""
+struct PPMScheme <: AbstractScheme
+    Cx
+end
+
+function extent(::PPMScheme, dorder)
+    @assert dorder == 1 "PPM requires first-order derivatives."
+    return 0
+end
+
 # Functional Schemes
 
 """

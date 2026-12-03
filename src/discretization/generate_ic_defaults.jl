@@ -6,7 +6,7 @@ The discrete initial conditions: one pair per initial condition, from the system
 derivative) to its values on the grid of `u`, staggered points included.
 """
 function PDEBase.generate_ic_defaults(
-        tconds, s::DiscreteSpace, ::MOLDiscretization
+        tconds, s::DiscreteSpace, disc::MOLDiscretization
     )
     t = s.time
     t === nothing && return []
@@ -18,6 +18,16 @@ function PDEBase.generate_ic_defaults(
         D = ic.order == 0 ? identity : (Differential(t)^ic.order)
         rhs = safe_unwrap(symbolic_linear_solve(ic.eq, D(ic.u)))
         vals = ic_values(rhs, s, u, ic.depvars)
+        if disc isa MOLFiniteDifference && disc.advection_scheme isa PPMScheme
+            # Use midpoint quadrature for the two clipped physical cells.
+            x = only(s.x̄)
+            grid, dx = s.grid[x], s.dxs[x]
+            for i in (firstindex(grid), lastindex(grid))
+                rules = valmaps(s, u, ic.depvars, CartesianIndex(i), Dict(x => 1))
+                push!(rules, x => ppm_cell_center(grid, dx, i))
+                vals[i] = symbolic_to_float(pde_substitute(rhs, Dict(rules)))
+            end
+        end
         D(system_unknown(s, u)) => (ndims(vals) == 0 ? vals[] : vals)
     end
 end

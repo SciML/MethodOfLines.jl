@@ -138,6 +138,9 @@ function PDEBase.discretize_equation!(
         eqvar, bcmap, depvars, s::DiscreteSpace, derivweights, indexmap,
         discretization::MOLFiniteDifference
     )
+    if derivweights.advection_scheme isa PPMScheme
+        return ppm_discretize!(disc_state, pde, eqvar, bcmap, depvars, s, derivweights, indexmap)
+    end
     nbceqs0 = length(disc_state.bceqs)
     # Boundary handling is shared with the pointwise fallback.
     boundaryvalfuncs = generate_boundary_val_funcs(
