@@ -1,15 +1,61 @@
 # Method of lines discretization scheme
 
+function has_differentiated_upper_integral(ex, indvars)
+    ex = safe_unwrap(ex)
+    iscall(ex) || return false
+    if is_spatial_differential(operation(ex), indvars)
+        return has_integral(safe_unwrap(only(arguments(ex))), is_upper_running_integral)
+    end
+    return any(arg -> has_differentiated_upper_integral(arg, indvars), arguments(ex))
+end
+
 function PDEBase.interface_errors(
         pdesys::PDESystem, v::PDEBase.VariableMap, discretization::MOLFiniteDifference
     )
     depvars = v.ū
     indvars = v.x̄
     for x in indvars
-        @assert haskey(discretization.dxs, Num(x))||haskey(discretization.dxs, x) "Variable $x has no step size"
+        @assert haskey(discretization.dxs, Num(x)) || haskey(discretization.dxs, x) "Variable $x has no step size"
     end
     if !any(s -> discretization.advection_scheme isa s, [UpwindScheme, FunctionalScheme])
         throw(ArgumentError("Only `UpwindScheme()` and `FunctionalScheme()` are supported advection schemes. Got $(typeof(discretization.advection_scheme))."))
+    end
+    has_upper_integral(eq) = has_integral(eq, is_upper_running_integral)
+    has_upper_integral_condition(bc) = bc isa Pair ?
+        any(has_upper_integral ∘ safe_unwrap, bc) : has_upper_integral(bc)
+    if any(has_upper_integral_condition, get_bcs(pdesys))
+        throw(ArgumentError("Upper-bound running integrals are not supported in boundary conditions."))
+    end
+    if any(expr -> has_upper_integral(safe_unwrap(expr)), values(pdesys.initial_conditions))
+        throw(ArgumentError("Upper-bound running integrals are not supported in initial conditions."))
+    end
+    eqs = get_eqs(pdesys)
+    if any(has_upper_integral, eqs)
+        if discretization.grid_align isa StaggeredGrid
+            throw(ArgumentError("Upper-bound running integrals are not supported on StaggeredGrid."))
+        end
+        if !(discretization.grid_align isa Union{CenterAlignedGrid, EdgeAlignedGrid})
+            throw(ArgumentError("Upper-bound running integrals require a center- or edge-aligned grid."))
+        end
+        if v.time === nothing || length(indvars) != 1
+            throw(ArgumentError("Upper-bound running integrals require a one-dimensional time-dependent PDE."))
+        end
+        ordered_ivs = safe_unwrap.(get_ivs(pdesys))
+        for eq in eqs
+            terms = upper_integral_terms(eq, term -> is_upper_running_integral(operation(term)))
+            isempty(terms) && continue
+            for term in terms
+                issue = upper_integral_error(term, v, ordered_ivs)
+                issue === nothing || throw(ArgumentError(issue))
+            end
+            if any(ex -> has_differentiated_upper_integral(ex, indvars), (eq.lhs, eq.rhs))
+                throw(ArgumentError("Spatial derivatives of expressions containing an upper-bound running integral are not supported. Define the integral in a separate equation for an auxiliary field and differentiate that field."))
+            end
+            for ref in get_depvars(eq.lhs, v.depvar_ops) ∪ get_depvars(eq.rhs, v.depvar_ops)
+                all(arg -> any(isequal(safe_unwrap(arg)), ordered_ivs), arguments(ref)) && continue
+                throw(ArgumentError("Upper-bound running integrals do not support initial-time or fixed-coordinate dependent variable references in the same equation."))
+            end
+        end
     end
     return
 end
