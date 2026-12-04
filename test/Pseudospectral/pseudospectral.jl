@@ -505,6 +505,23 @@ end
         psys4, PseudospectralDiscretization([x => FourierCollocation(8)], t)
     )
 
+    # A jump or scaling (e.g. antiperiodicity) in a value condition cannot be represented
+    for bad_bc in (u(t, 0) ~ u(t, 1) + 1.0, u(t, 0) ~ -u(t, 1), u(t, 0) ~ 2 * u(t, 1))
+        @named psys_bad = PDESystem([eq], [u(0, x) ~ 0.0, bad_bc], domains, [t, x], [u(t, x)])
+        @test_throws ArgumentError symbolic_discretize(
+            psys_bad, PseudospectralDiscretization([x => FourierCollocation(8)], t)
+        )
+    end
+
+    # Equivalent plain periodic forms are accepted
+    for good_bc in (u(t, 1) ~ u(t, 0), u(t, 0) - u(t, 1) ~ 0.0)
+        @named psys_good = PDESystem([eq], [u(0, x) ~ 0.0, good_bc], domains, [t, x], [u(t, x)])
+        sys_good, _ = symbolic_discretize(
+            psys_good, PseudospectralDiscretization([x => FourierCollocation(8)], t)
+        )
+        @test !isempty(get_eqs(sys_good))
+    end
+
     # Missing collocation specification
     @parameters y
     domains2 = [
