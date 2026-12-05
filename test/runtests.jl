@@ -92,7 +92,14 @@ run_tests(;
                 include(joinpath(@__DIR__, "Components", "callbacks.jl"))
             end
         end,
-        "Complex" => joinpath(@__DIR__, "Complex", "schroedinger.jl"),
+        "Complex" => function ()
+            @safetestset "Schroedinger" begin
+                include(joinpath(@__DIR__, "Complex", "schroedinger.jl"))
+            end
+            return @safetestset "Free Dirac tutorial" begin
+                include(joinpath(@__DIR__, "dirac_tutorial.jl"))
+            end
+        end,
         "Complex_Indexing" => function ()
             @safetestset "Complex-typed cubic NLS plane wave" begin
                 include(joinpath(@__DIR__, "Complex", "typed_nls.jl"))
