@@ -318,6 +318,32 @@ function euler_integral(II, s, jx, u, ufunc)
     return _euler_integral(II, s, jx, u, ufunc, dx)
 end
 
+function _euler_integral_II_to_upper(II, s, jx, u, ufunc, dx)
+    j, x = jx
+    i = II[j]
+    grid = s.grid[x]
+    upper = s.vars.intervals[x][2]
+    clipped_width = upper - grid[i]
+    last_node = i == length(grid)
+    if last_node && iszero(clipped_width)
+        return Num(0)
+    end
+    I1 = unitindex(ndims(u, s), j)
+
+    if last_node || grid[i + 1] > upper
+        # Use the left neighbor at the last node, including when the upper ghost is absent.
+        step = last_node ? -1 : 1
+        width = grid[i + step] - grid[i]
+        neighbor_weight = clipped_width * (clipped_width / width) / 2
+        taps = [II, II + step * I1]
+        return sym_dot([clipped_width - neighbor_weight, neighbor_weight], ufunc(u, taps, x))
+    end
+
+    width = dx isa Number ? dx : dx[i]
+    return sym_dot([width / 2, width / 2], ufunc(u, [II, II + I1], x)) +
+        _euler_integral_II_to_upper(II + I1, s, jx, u, ufunc, dx)
+end
+
 # An integral across the whole domain (xmin .. xmax)
 function whole_domain_integral(II, s, jx, u, ufunc)
     j, x = jx
@@ -335,32 +361,121 @@ function whole_domain_integral(II, s, jx, u, ufunc)
     return _euler_integral(Imax, s, jx, u, ufunc, dx)
 end
 
-has_integral(ex) = iscall(ex) && (operation(ex) isa Integral || any(has_integral, arguments(ex)))
-has_integral(pde::Equation) = has_integral(safe_unwrap(pde.lhs)) || has_integral(safe_unwrap(pde.rhs))
+function has_integral(ex, matches = _ -> true)
+    iscall(ex) || return false
+    op = operation(ex)
+    return (op isa Integral && matches(op)) || any(arg -> has_integral(arg, matches), arguments(ex))
+end
+
+function has_integral(eq::Equation, matches = _ -> true)
+    return has_integral(safe_unwrap(eq.lhs), matches) || has_integral(safe_unwrap(eq.rhs), matches)
+end
+
+function endpoint_contains(expr, x)
+    ex = safe_unwrap(expr)
+    return isequal(ex, x) || (iscall(ex) && any(arg -> endpoint_contains(arg, x), arguments(ex)))
+end
+
+function is_upper_running_integral(op::Integral)
+    domain = op.domain.domain
+    domain isa DomainSets.Interval || return false
+    left = safe_unwrap(domain.left)
+    x = safe_unwrap(op.domain.variables)
+    endpoint_contains(left, x) && return true
+    # A lower running integral can have a symbolically wrapped constant lower endpoint.
+    return !isequal(safe_unwrap(domain.right), x) && !(unwrap_const(left) isa Real)
+end
+
+function matches_upper_endpoint(endpoint, boundary)
+    endpoint = safe_unwrap(endpoint)
+    boundary = safe_unwrap(boundary)
+    isequal(endpoint, boundary) && return true
+
+    value = unwrap_const(endpoint)
+    if !(value isa Real)
+        # Symbolics can store a literal irrational as an identity term, such as identity(π).
+        iscall(value) && operation(value) === identity && length(arguments(value)) == 1 || return false
+        value = unwrap_const(only(arguments(value)))
+        value isa AbstractIrrational || return false
+    end
+    physical = unwrap_const(boundary)
+    physical isa Real || return false
+    value == physical && return true
+    # DomainSets may represent an irrational boundary in the domain's floating-point type.
+    return value isa AbstractIrrational && physical isa AbstractFloat &&
+        typeof(physical)(value) == physical
+end
+
+function upper_integral_error(term, vars, ordered_ivs = nothing)
+    op = operation(term)
+    x = op.domain.variables
+    domain = op.domain.domain
+    if !(
+            domain isa DomainSets.ClosedInterval && any(isequal(x), vars.x̄) &&
+                isequal(domain.left, Num(x)) && matches_upper_endpoint(domain.right, vars.intervals[x][2])
+        )
+        return "Upper-bound running integrals require ClosedInterval(x, xmax) with x the spatial integration variable and xmax its physical upper boundary."
+    end
+
+    u = only(arguments(term))
+    # Match the original field call exactly before using its arguments as grid axes.
+    if any(isequal(u), vars.ū)
+        args = arguments(u)
+        if length(args) == length(vars.x̄) + 1 && any(isequal(vars.time), args) &&
+                all(iv -> any(isequal(iv), args), vars.x̄) &&
+                (ordered_ivs === nothing || isequal(args, ordered_ivs))
+            return nothing
+        end
+    end
+    return "Upper-bound running integrals require a single dependent field called with all independent variables in their declared order, such as u(t, x)."
+end
+
+function is_lower_running_integral(op::Integral, intervals)
+    x = op.domain.variables
+    domain = op.domain.domain
+    domain isa DomainSets.Interval && haskey(intervals, x) || return false
+    # The substitution key enforces the physical lower endpoint.
+    return isequal(domain.right, Num(x))
+end
+
+function upper_integral_terms(eq::Equation, matches)
+    terms = Set()
+    function collect_upper(ex)
+        iscall(ex) || return
+        op = operation(ex)
+        if op isa Integral && matches(ex)
+            push!(terms, ex)
+        end
+        foreach(collect_upper, arguments(ex))
+        return
+    end
+    collect_upper(safe_unwrap(eq.lhs))
+    collect_upper(safe_unwrap(eq.rhs))
+    return terms
+end
 
 @inline function generate_euler_integration_rules(
-        II::CartesianIndex, s::DiscreteSpace, depvars, indexmap, terms
+        II::CartesianIndex, s::DiscreteSpace, depvars, indexmap, pde::Equation
     )
     ufunc(u, I, x) = s.discvars[u][I]
 
-    eulerrules = reduce(
-        safe_vcat,
-        [
-            [
-                Integral(
-                    x in DomainSets.ClosedInterval(
-                        s.vars.intervals[x][1],
-                        Num(x)
-                    )
-                )(u) => euler_integral(
-                    Idx(II, s, u, indexmap), s, (x2i(s, u, x), x), u, ufunc
-                )
-                    for x in ivs(u, s)
-            ]
-                for u in depvars
-        ],
-        init = []
-    )
+    eulerrules = Pair[]
+    intervals = s.vars.intervals
+    if has_integral(pde, op -> is_lower_running_integral(op, intervals))
+        for u in depvars, x in ivs(u, s)
+            I = Idx(II, s, u, indexmap)
+            jx = (x2i(s, u, x), x)
+            push!(eulerrules, integral_term(s, u, x, false) => euler_integral(I, s, jx, u, ufunc))
+        end
+    end
+    for term in upper_integral_terms(pde, term -> upper_integral_error(term, s.vars) === nothing)
+        u = only(arguments(term))
+        any(isequal(u), depvars) || continue
+        x = operation(term).domain.variables
+        I = Idx(II, s, u, indexmap)
+        jx = (x2i(s, u, x), x)
+        push!(eulerrules, term => _euler_integral_II_to_upper(I, s, jx, u, ufunc, s.dxs[x]))
+    end
     return eulerrules
 end
 
@@ -400,7 +515,7 @@ end
                     for x in filter(x -> (!haskey(indexmap, x) | isequal(x, bvar)), ivs(u, s))
             ]
                 for u in depvars
-        ],
+        ];
         init = []
     )
     return wholedomainrules
