@@ -24,7 +24,7 @@ domain = [your domain, a vector of Intervals i.e. x ∈ Interval(x_min, x_max)]
 
 discretization = MOLFiniteDifference(dxs,
                                       <your choice of continuous variable, usually time>;
-                                      advection_scheme = <UpwindScheme() or WENOScheme()>,
+                                      advection_scheme = <UpwindScheme() or WENOScheme() or PPMScheme(Cx)>,
                                       approx_order = <Order of derivative approximation, starting from 2>,
                                       grid_align = <your grid type choice>,
                                       should_transform = <Whether to automatically transform the PDESystem (see below)>)
@@ -36,7 +36,7 @@ For a non-uniform rectilinear grid, replace any or all of the step sizes with th
 
 Note that the second argument to `MOLFiniteDifference` is optional, all parameters can be discretized if all required boundary conditions are specified.
 
-Currently, implemented options for `advection_scheme` are `UpwindScheme()` and `WENOScheme()`, defaults to upwind. See [advection schemes](@ref adschemes) for more information, and the [WENO tutorial](@ref weno_tutorial) for a worked comparison of the two.
+The default advection scheme is `UpwindScheme()`. `WENOScheme()` and `PPMScheme(Cx)` are opt-in. See [advection schemes](@ref adschemes) and the [WENO tutorial](@ref weno_tutorial) for a comparison of upwind and WENO.
 
 Currently supported options are `grid_align`: `center_align` and `edge_align`. Edge align will give better accuracy with Neumann boundary conditions. Defaults to `center_align`.
 
@@ -49,6 +49,41 @@ Currently supported options are `grid_align`: `center_align` and `edge_align`. E
 MethodOfLines generates the interior of each PDE as a single symbolic array equation over slices of the discretized variables, e.g. `D(u[2:n-1]) - (u[1:n-2] .- 2u[2:n-1] .+ u[3:n]) ./ dx^2 ~ 0`. This keeps the number of symbolic equations independent of the grid resolution and therefore scales better during symbolic processing of the `System`. Patterns without a slice representation automatically fall back to pointwise scalar equations for the affected equation.
 
 Any unrecognized keyword arguments are passed to the generated problem constructor; see the [ModelingToolkit problem documentation](https://docs.sciml.ai/ModelingToolkit/stable/API/problems/#Dynamical-systems) for available options.
+
+## Piecewise parabolic advection
+
+`PPMScheme(Cx)` supports one scalar first-order advection PDE on one uniform,
+center-aligned spatial grid. Supply a grid point count or a scalar spacing
+that divides the interval. Supply at least `max(6, approx_order) + 2` grid
+points (eight by default). Each grid node represents a control volume.
+The endpoint nodes represent half-width cells clipped at the physical endpoints.
+Initial data are sampled at the volume midpoints to approximate the cell
+averages. For mass calculations, use width `dx` at the interior nodes and
+`dx / 2` at the endpoints.
+
+Prescribe a Dirichlet condition at the inflow endpoint. The inflow flux uses
+that data at the midpoint of the swept time interval. The outflow flux comes
+from the interior cells, independent of any supplied condition at outflow.
+Faces near either boundary use a limited linear reconstruction when a full
+parabolic stencil is unavailable. The PDE must have a finite, nonzero constant
+velocity known during discretization. Connected and periodic boundaries
+are unsupported.
+
+Set the swept distance to `Cx = abs(velocity) * dt` for a fixed Euler step
+`dt`, with `0 < Cx / dx <= 1`. Choose a time interval that is a multiple of
+`dt` so every step uses the same swept distance. Build the ODE explicitly
+before calling Euler.
+
+```julia
+using MethodOfLines, ModelingToolkit
+using OrdinaryDiffEqLowOrderRK: Euler
+using SciMLBase: ODEProblem, solve
+
+disc = MOLFiniteDifference([x => dx], t; advection_scheme = PPMScheme(abs(velocity) * dt))
+sys, tspan = symbolic_discretize(pdesys, disc)
+prob = ODEProblem(mtkcompile(sys), nothing, tspan)
+sol = solve(prob, Euler(); dt, adaptive = false)
+```
 
 ## Problem types
 
