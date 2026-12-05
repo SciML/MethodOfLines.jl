@@ -365,6 +365,9 @@ function check_spectral_periodic_value(b::InterfaceBoundary)
     diff_expr = safe_unwrap(b.eq.lhs - b.eq.rhs)
     sub = Symbolics.substitute(diff_expr, Dict(b.u2 => b.u))
     v = unwrap_const(safe_unwrap(sub))
+    if !(v isa Number)
+        v = unwrap_const(safe_unwrap(SymbolicUtils.expand(sub)))
+    end
     (v isa Number && iszero(v)) || throw(
         ArgumentError(
             "Periodic boundary condition $(b.eq) is inconsistent with the `FourierCollocation` discretization: only plain periodicity `u(..., a) ~ u(..., b)` is supported, and `FourierCollocation` cannot express a jump or scaling."
