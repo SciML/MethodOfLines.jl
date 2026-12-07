@@ -1,4 +1,4 @@
-function get_f_taps_coords(F::FunctionalScheme, II, s, bs, jx, u)
+function get_f_taps_coords(F::FunctionalScheme, II, s, bs, jx, u; check_spacing = false)
     j, x = jx
     I1 = unitindex(ndims(u, s), j)
     haslower, hasupper = haslowerupper(bs, x)
@@ -27,6 +27,7 @@ function get_f_taps_coords(F::FunctionalScheme, II, s, bs, jx, u)
         f = F.interior
         # Iraw: unwrapped, feeds bcoord; Itap: wrapped, feeds u lookup.
         Iraw = [II + i * I1 for i in half_range(F.interior_points)]
+        check_spacing && check_interface_spacing(Iraw, bs, s, jx)
         Itap = [bwrap(I, bs, s, jx) for I in Iraw]
     end
 
@@ -38,11 +39,11 @@ function get_f_and_taps(F::FunctionalScheme, II, s, bs, jx, u)
     return f, Itap
 end
 
-function function_scheme(F::FunctionalScheme, II, s, bs, jx, u, ufunc)
+function function_scheme(F::FunctionalScheme, II, s, bs, jx, u, ufunc; check_spacing = false)
     j, x = jx
     ndims(u, s) == 0 && return 0
 
-    f, Itap, Iraw = get_f_taps_coords(F, II, s, bs, jx, u)
+    f, Itap, Iraw = get_f_taps_coords(F, II, s, bs, jx, u; check_spacing)
     if isnothing(f)
         error("Scheme $(F.name) applied to $u in direction of $x at point $II is not defined.")
     end
@@ -89,7 +90,8 @@ end
                     Idx(II, s, u, indexmap), s,
                     filter_interfaces(bcmap[operation(u)][x]),
                     (x2i(s, u, x), x), u,
-                    central_ufunc
+                    central_ufunc;
+                    check_spacing = occurs_in_terms((Differential(x))(u), terms)
                 )
                     for x in ivs(u, s)
             ]

@@ -731,6 +731,11 @@ function array_wrap_dims(s, depvars, args, bcmap)
             throw(ArrayFormFallback("interface boundaries on only some variables in $x"))
         specs = map(withiface) do u
             bs = filter_interfaces(bcmap[operation(u)][x])
+            any(b -> interface_steps_differ(s, b), bs) && throw(
+                ArrayFormFallback(
+                    "interface partner of $x has a different spacing; the pointwise path checks each stencil"
+                )
+            )
             lower = nothing
             upper = nothing
             for b in bs

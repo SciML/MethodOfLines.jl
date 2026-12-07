@@ -65,6 +65,64 @@ function wrapinterface(I, s, b::InterfaceBoundary, jx)
     return _wrapinterface(I, s, b, j)
 end
 
+interface_steps_differ(s, b) = _interface_steps_differ(s, b, s.dxs[b.x], s.dxs[b.x2])
+_interface_steps_differ(s, b, dx1, dx2) = false
+
+function _interface_steps_differ(s, b, dx1::Number, dx2::Number)
+    grid1 = s.grid[b.x]
+    grid2 = s.grid[b.x2]
+    return steps_differ(
+        dx1, (grid1[1], grid1[end]), length(grid1) - 1,
+        dx2, (grid2[1], grid2[end]), length(grid2) - 1
+    )
+end
+
+_crosses_seam(I, s, b::InterfaceBoundary{Val{false}(), Val{true}()}, j) = I[j] < 1
+_crosses_seam(I, s, b::InterfaceBoundary{Val{true}(), Val{false}()}, j) = I[j] > length(s, b.x)
+_crosses_seam(I, s, b, j) = false
+
+"""
+    occurs_in_terms(keys, terms)
+
+Whether any of the derivative expressions `keys` appears in `terms`. Rule generators build
+a stencil for every variable and order, used or not; only a stencil whose derivative occurs
+is checked for crossing a spacing change.
+"""
+function occurs_in_terms(keys, terms)
+    keys = keys isa AbstractVector ? keys : [keys]
+    return any(terms) do term
+        any(keys) do key
+            SymbolicUtils.query(e -> isequal(e, safe_unwrap(key)), safe_unwrap(term))
+        end
+    end
+end
+
+"""
+    check_interface_spacing(Iraw, bs, s, jx)
+
+Throw if a centered stencil with raw tap indices `Iraw` reaches past an interface onto a
+partner grid whose spacing differs from the spacing on the grid being differentiated.
+Such a stencil applies one set of weights across two spacings and is silently inaccurate.
+Taps that land on the seam itself are on both grids and do not count.
+"""
+function check_interface_spacing(Iraw, bs, s, jx)
+    j, x = jx
+    for b in bs
+        b isa InterfaceBoundary || continue
+        any(I -> _crosses_seam(I, s, b, j), Iraw) || continue
+        interface_steps_differ(s, b) || continue
+        throw(
+            ArgumentError(
+                "A stencil for a derivative of $(b.u) along $x reaches across the interface $(b.eq) " *
+                    "onto a grid with spacing $(s.dxs[b.x2]) while this grid has spacing $(s.dxs[b.x]). " *
+                    "Its weights assume one spacing on both sides. Use the same spacing on both " *
+                    "sides, or only first-order upwind advection across the interface."
+            )
+        )
+    end
+    return nothing
+end
+
 function get_interface_vars(b, s, j)
     u = b.u
     u2 = b.u2

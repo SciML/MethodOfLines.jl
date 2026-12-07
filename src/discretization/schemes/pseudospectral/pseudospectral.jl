@@ -213,7 +213,7 @@ the stencil of an interior point is the full matrix row over all collocation
 points of the direction.
 """
 function central_difference_weights_and_stencil(
-        D::SpectralDerivativeOperator, II, s, bs, jx, u
+        D::SpectralDerivativeOperator, II, s, bs, jx, u; check_spacing = false
     )
     j, x = jx
     ndims(u, s) == 0 && return 0

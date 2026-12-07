@@ -62,9 +62,9 @@ function contains_depvar_op(ex, ops)
     return any(arg -> contains_depvar_op(arg, ops), arguments(ex))
 end
 
-# Orders of the derivatives of the connected variables that the first-order upwind
-# weights do not cover: order above one, nested such as `Dx(a(u) * Dx(u))`, and mixed.
-function interface_non_advection_orders(pdes, b)
+# Orders of the derivatives of the connected variables that are built from centered
+# stencils: order above one and mixed derivatives.
+function interface_centered_orders(pdes, b)
     ops = [operation(unwrap(b.u)), operation(unwrap(b.u2))]
     axes = [unwrap(b.x), unwrap(b.x2)]
     orders = Int[]
@@ -72,9 +72,9 @@ function interface_non_advection_orders(pdes, b)
         for chain in derivative_chains!([], unwrap(ex))
             any(v -> any(isequal(v), axes), chain.vars) || continue
             contains_depvar_op(chain.operand, ops) || continue
-            nested = contains_differential(chain.operand)
-            if chain.order > 1 || nested || length(unique(chain.vars)) > 1
-                push!(orders, nested ? chain.order + 1 : chain.order)
+            contains_differential(chain.operand) && continue
+            if chain.order > 1 || length(unique(chain.vars)) > 1
+                push!(orders, chain.order)
             end
         end
     end
@@ -94,7 +94,7 @@ function validate_scalar_step_cells(pdes, b, intervals, discretization)
         x -> scalar_step_ends_short(discretization.dxs[Num(x)], intervals[x]), unique([b.x, b.x2])
     )
     isempty(short) && return
-    higher = interface_non_advection_orders(pdes, b)
+    higher = interface_centered_orders(pdes, b)
     isempty(higher) && return
     axes_steps = join(("$x (step $(discretization.dxs[Num(x)]))" for x in short), ", ")
     throw(
@@ -108,25 +108,12 @@ function validate_scalar_step_cells(pdes, b, intervals, discretization)
     )
 end
 
-# Only the first-order (advection) path is coordinate-aware across mismatched grids.
+# Mismatched-grid interfaces are only coordinate-aware on the first-order (advection)
+# path via bcoord; centered/half-offset paths are not. Reject orders > 1 up front.
 function validate_interface_orders(pdes, boundarymap, intervals, discretization)
     for b in filter_interfaces(flatten_vardict(boundarymap))
         validate_scalar_step_cells(pdes, b, intervals, discretization)
-        mismatched_interface_dxs(b, intervals, discretization) || continue
-        if interface_counts_differ_in_spacing(b, intervals, discretization)
-            higher = interface_non_advection_orders(pdes, b)
-            isempty(higher) || throw(
-                ArgumentError(
-                    interface_spacing_message(b, intervals, discretization) *
-                        ", but the system contains derivatives of order $(higher) of the connected " *
-                        "variables (orders above one, or mixed derivatives). Their stencils reuse " *
-                        "one spacing across the interface and would be silently inaccurate. Use the " *
-                        "same spacing on both sides; only first-order advection derivatives are " *
-                        "supported across different spacings."
-                )
-            )
-            continue
-        end
+        mismatched_interface_dxs(b, discretization) || continue
         orders = union(d_orders(b.x, pdes), d_orders(b.x2, pdes))
         higher = filter(>(1), orders)
         if !isempty(higher)

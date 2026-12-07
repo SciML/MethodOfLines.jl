@@ -763,9 +763,19 @@ function build_spacing_interface_system(kind, lo, mid, hi; f = x -> x)
             Dt(u1(t, x1)) ~ Dx1(Dx1(u1(t, x1))),
             Dt(u2(t, x2)) ~ Dx2(Dx2(u2(t, x2))),
         ]
+    elseif kind === :heat_upper
+        [
+            Dt(u1(t, x1)) ~ -Dx1(u1(t, x1)),
+            Dt(u2(t, x2)) ~ Dx2(Dx2(u2(t, x2))),
+        ]
     elseif kind === :nested
         [
             Dt(u1(t, x1)) ~ Dx1((1 + u1(t, x1)) * Dx1(u1(t, x1))),
+            Dt(u2(t, x2)) ~ Dx2((1 + u2(t, x2)) * Dx2(u2(t, x2))),
+        ]
+    elseif kind === :nested_upper
+        [
+            Dt(u1(t, x1)) ~ -Dx1(u1(t, x1)),
             Dt(u2(t, x2)) ~ Dx2((1 + u2(t, x2)) * Dx2(u2(t, x2))),
         ]
     else
@@ -787,11 +797,11 @@ function build_spacing_interface_system(kind, lo, mid, hi; f = x -> x)
     )
 end
 
-function build_mixed_derivative_interface_system(lo, mid, hi)
+function build_mixed_derivative_interface_system(lo, mid, hi; upper_only = false)
     Dt = Differential(t)
     Dx1, Dx2, Dy = Differential(x1), Differential(x2), Differential(y)
     eqs = [
-        Dt(w1(t, x1, y)) ~ Dx1(Dy(w1(t, x1, y))),
+        Dt(w1(t, x1, y)) ~ (upper_only ? -Dx1(w1(t, x1, y)) : Dx1(Dy(w1(t, x1, y)))),
         Dt(w2(t, x2, y)) ~ Dx2(Dy(w2(t, x2, y))),
     ]
     bcs = [
@@ -815,11 +825,14 @@ function build_mixed_derivative_interface_system(lo, mid, hi)
     )
 end
 
+# The error thrown by `f`, unwrapping the rewriter errors that wrap one raised in a rule.
 function caught_error(f)
     try
         f()
-    catch err
-        return err
+    catch
+        errs = [ex.exception for ex in Base.current_exceptions()]
+        i = findlast(e -> e isa ArgumentError, errs)
+        return i === nothing ? last(errs) : errs[i]
     end
     return nothing
 end
@@ -834,6 +847,15 @@ function test_spacing_rejection(pdesys, disc, fragments...)
         end
     end
     return
+end
+
+function interval_steps_differ(disc, dom1, dom2)
+    align = disc.grid_align
+    n1, n2 = disc.dxs[Num(x1)], disc.dxs[Num(x2)]
+    return MethodOfLines.steps_differ(
+        MethodOfLines.prepare_dx(n1, dom1, align), dom1, MethodOfLines.interval_count(n1, align),
+        MethodOfLines.prepare_dx(n2, dom2, align), dom2, MethodOfLines.interval_count(n2, align)
+    )
 end
 
 # Initial right-hand side, one entry per state, with the grid coordinate and axis of each.
@@ -868,23 +890,62 @@ end
         align = disc.grid_align
         @test MethodOfLines.prepare_dx(5, (offset, offset + 4), align) == 1.0
         @test MethodOfLines.prepare_dx(5, (offset + 4, offset + 8.5), align) == 1.125
-        test_spacing_rejection(pdesys, disc, "spacings", "1.125")
+        test_spacing_rejection(pdesys, disc, "spacing", "1.125")
 
         pdesys, disc = gaps(offset + 8.0)
         @test get_discrete(pdesys, disc) isa Dict
         @test max_rhs_error(pdesys, disc, 0.0) < 1.0e-12
     end
 
-    @testset "$name" for (name, kind) in (("heat", :heat), ("nested diffusion", :nested))
+    @testset "$name on both sides" for (name, kind) in (("heat", :heat), ("nested diffusion", :nested))
         pdesys = build_spacing_interface_system(kind, 0.0, 0.5, 1.5; f = x -> 1 + x)
         disc = MOLFiniteDifference([x1 => 9, x2 => 9], t)
         test_spacing_rejection(pdesys, disc, "0.0625", "0.125")
     end
 
-    @testset "mixed derivative" begin
+    @testset "mixed derivative on both sides" begin
         pdesys = build_mixed_derivative_interface_system(0.0, 0.5, 1.5)
         disc = MOLFiniteDifference([x1 => 9, x2 => 9, y => 5], t)
         test_spacing_rejection(pdesys, disc, "0.0625", "0.125")
+    end
+
+    # The stencils on the upper variable never reach past the seam, so these systems are
+    # solved exactly as they are without a mismatch check.
+    @testset "heat on the upper variable only" begin
+        pdesys = build_spacing_interface_system(:heat_upper, 0.0, 0.5, 1.5; f = x -> 1 + x)
+        disc = MOLFiniteDifference([x1 => 9, x2 => 9], t)
+        @test get_discrete(pdesys, disc) isa Dict
+        prob = ode_discretize(pdesys, disc)
+        du = similar(prob.u0)
+        prob.f(du, prob.u0, prob.p, 0.0)
+        @test all(isfinite, du)
+    end
+
+    # Interpolating the diffusivity to the first half point reads the partner grid.
+    @testset "nested diffusion on the upper variable only" begin
+        pdesys = build_spacing_interface_system(:nested_upper, 0.0, 0.5, 1.5; f = x -> 1 + x)
+        disc = MOLFiniteDifference([x1 => 9, x2 => 9], t)
+        test_spacing_rejection(pdesys, disc, "0.0625", "0.125")
+    end
+
+    @testset "heat on the upper variable only matches the exact rate" begin
+        pdesys = build_spacing_interface_system(:heat_upper, 0.0, 0.5, 1.5; f = x -> 1 + x^2)
+        disc = MOLFiniteDifference([x1 => 9, x2 => 9], t)
+        rows = filter(
+            row -> row.axis === x2, initial_rhs_by_coordinate(pdesys, disc)
+        )
+        @test !isempty(rows)
+        @test maximum(row -> abs(row.du - 2), rows) < 1.0e-8
+    end
+
+    @testset "mixed derivative on the upper variable only" begin
+        pdesys = build_mixed_derivative_interface_system(0.0, 0.5, 1.5; upper_only = true)
+        disc = MOLFiniteDifference([x1 => 9, x2 => 9, y => 5], t)
+        @test get_discrete(pdesys, disc) isa Dict
+        prob = ode_discretize(pdesys, disc)
+        du = similar(prob.u0)
+        prob.f(du, prob.u0, prob.p, 0.0)
+        @test all(isfinite, du)
     end
 
     @testset "$(name) advection stencils" for (name, scheme) in (
@@ -906,6 +967,12 @@ end
         @test maximum(row -> abs(row.du + (row.x + row.xprev)), rows) < 1.0e-10
         seam = only(filter(row -> row.axis === x1 && row.x == 0.5, rows))
         @test seam.du ≈ -(0.5 + seam.xprev)
+    end
+
+    @testset "matching spacings are never rejected" begin
+        pdesys = build_spacing_interface_system(:heat, 0.0, 0.5, 1.0; f = x -> 1 + x)
+        disc = MOLFiniteDifference([x1 => 9, x2 => 9], t)
+        @test max_rhs_error(pdesys, disc, 0.0) < 1.0e-8
     end
 end
 
@@ -929,7 +996,6 @@ end
 end
 
 @testset "Rounding of the derived step" begin
-    b = (x = x1, x2 = x2)
     cases = (
         ("Float32", MOLFiniteDifference([x1 => 9, x2 => 9], t), (0.1f0, 0.2f0), (0.2f0, 0.3f0)),
         ("large Float32", MOLFiniteDifference([x1 => 9, x2 => 9], t), (1000.0f0, 1000.1f0), (1000.1f0, 1000.2f0)),
@@ -938,14 +1004,9 @@ end
         ("narrow offset", MOLFiniteDifference([x1 => 9, x2 => 9], t), (1.0, 1.001), (1.001, 1.002)),
     )
     for (name, disc, dom1, dom2) in cases
-        intervals = Dict(x1 => dom1, x2 => dom2)
-        @test !MethodOfLines.mismatched_interface_dxs(b, intervals, disc)
+        @test !interval_steps_differ(disc, dom1, dom2)
     end
     disc = MOLFiniteDifference([x1 => 9, x2 => 9], t)
-    @test MethodOfLines.mismatched_interface_dxs(
-        b, Dict(x1 => (0.0, 0.5), x2 => (0.5, 1.5)), disc
-    )
-    @test MethodOfLines.mismatched_interface_dxs(
-        b, Dict(x1 => (1.0, 1.001), x2 => (1.001, 1.0021)), disc
-    )
+    @test interval_steps_differ(disc, (0.0, 0.5), (0.5, 1.5))
+    @test interval_steps_differ(disc, (1.0, 1.001), (1.001, 1.0021))
 end
