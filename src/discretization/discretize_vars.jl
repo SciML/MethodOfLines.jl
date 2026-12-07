@@ -259,14 +259,20 @@ function Base.getproperty(s::DiscreteSpace, p::Symbol)
     return getfield(s, p)
 end
 
+_discretize_axis(dx::Integer, xdomain, ::CenterAlignedGrid) = range(xdomain[1], xdomain[2]; length = dx)
+_discretize_axis(dx::Integer, xdomain, ::EdgeAlignedGrid) = range(xdomain[1], xdomain[2]; length = dx + 1)
+function _discretize_axis(dxspec, xdomain, grid_align)
+    dx = prepare_dx(dxspec, xdomain, grid_align)
+    return dx isa Number ? (xdomain[1]:dx:xdomain[2]) : dx
+end
+
 """
 Discretize space
 """
 @inline function discretize_space(x̄, vars, discretization)
     axies = map(x̄) do x
         xdomain = vars.intervals[x]
-        dx = prepare_dx(discretization.dxs[x], xdomain, discretization.grid_align)
-        discx = dx isa Number ? (xdomain[1]:dx:xdomain[2]) : dx
+        discx = _discretize_axis(discretization.dxs[x], xdomain, discretization.grid_align)
         xhigh = xdomain[2]
         if discx[end] != xhigh
             @warn "d$x for $x does not divide domain exactly, adding grid point at $x = $(xhigh))."

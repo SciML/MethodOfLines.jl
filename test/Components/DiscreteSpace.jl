@@ -95,3 +95,51 @@ end
     #@test all([all(I[i] .∈ (collect(s.Igrid),)) for I in values(s.Iedges), i in [1,2]])
 
 end
+
+@testset "Test 03: integer-count axes preserve exact endpoints and uniformity (#752)" begin
+    @parameters t x1 x2
+    @variables c1(..) c2(..)
+    Dt = Differential(t)
+    Dxx1 = Differential(x1)^2
+    Dxx2 = Differential(x2)^2
+
+    for (d1, d2, n1, n2) in (
+            ((0.0, sqrt(2)), (sqrt(2), 2 * sqrt(2)), 6, 6),
+            ((0.0, 0.09), (0.09, 0.18), 12, 12),
+            ((0.0, 0.1), (0.1, 0.2), 12, 12),
+        )
+        xm = d1[2]
+        eqs = [Dt(c1(t, x1)) ~ Dxx1(c1(t, x1)), Dt(c2(t, x2)) ~ Dxx2(c2(t, x2))]
+        bcs = [
+            c1(0, x1) ~ 0.0, c2(0, x2) ~ 0.0,
+            c1(t, d1[1]) ~ 0.0, c2(t, d2[2]) ~ 0.0,
+            c1(t, xm) ~ c2(t, xm),
+            Differential(x1)(c1(t, xm)) ~ Differential(x2)(c2(t, xm)),
+        ]
+        domains = [t ∈ Interval(0.0, 1.0), x1 ∈ Interval(d1...), x2 ∈ Interval(d2...)]
+        @named pdesys = PDESystem(eqs, bcs, domains, [t, x1, x2], [c1(t, x1), c2(t, x2)])
+
+        disc = MOLFiniteDifference([x1 => n1, x2 => n2], t)
+        v = MethodOfLines.VariableMap(pdesys, disc)
+        s = MethodOfLines.construct_discrete_space(v, disc)
+        @test s.axies[x1] isa StepRangeLen
+        @test s.axies[x2] isa StepRangeLen
+        @test length(s.axies[x1]) == n1
+        @test length(s.axies[x2]) == n2
+        @test first(s.axies[x1]) == d1[1] && last(s.axies[x1]) == d1[2]
+        @test first(s.axies[x2]) == d2[1] && last(s.axies[x2]) == d2[2]
+        @test s.dxs[x1] isa Number
+        @test s.dxs[x2] isa Number
+
+        sys, _ = symbolic_discretize(pdesys, disc)
+        @test !isempty(ModelingToolkit.get_eqs(sys))
+
+        disc_edge = MOLFiniteDifference([x1 => n1, x2 => n2], t; grid_align = edge_align)
+        v_edge = MethodOfLines.VariableMap(pdesys, disc_edge)
+        s_edge = MethodOfLines.construct_discrete_space(v_edge, disc_edge)
+        @test s_edge.axies[x1] isa StepRangeLen
+        @test length(s_edge.axies[x1]) == n1 + 1
+        @test first(s_edge.axies[x1]) == d1[1] && last(s_edge.axies[x1]) == d1[2]
+        @test s_edge.dxs[x1] isa Number
+    end
+end
