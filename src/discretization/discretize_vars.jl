@@ -266,7 +266,15 @@ Discretize space
     axies = map(x̄) do x
         xdomain = vars.intervals[x]
         dx = prepare_dx(discretization.dxs[x], xdomain, discretization.grid_align)
-        discx = dx isa Number ? (xdomain[1]:dx:xdomain[2]) : dx
+        discx = if discretization.dxs[x] isa Integer
+            # Fixing both endpoints keeps rounding of the step from adding a cell.
+            N = interval_count(discretization.dxs[x], discretization.grid_align)
+            range(xdomain[1], xdomain[2]; length = N + 1)
+        elseif dx isa Number
+            xdomain[1]:dx:xdomain[2]
+        else
+            dx
+        end
         xhigh = xdomain[2]
         if discx[end] != xhigh
             @warn "d$x for $x does not divide domain exactly, adding grid point at $x = $(xhigh))."

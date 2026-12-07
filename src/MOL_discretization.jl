@@ -14,9 +14,52 @@ function PDEBase.interface_errors(
     return
 end
 
-# Single predicate shared by check_boundarymap and validate_interface_orders.
-function mismatched_interface_dxs(b, discretization::MOLFiniteDifference)
-    return discretization.dxs[Num(b.x)] != discretization.dxs[Num(b.x2)]
+interval_count(n::Integer, ::CenterAlignedGrid) = n - 1
+interval_count(n::Integer, ::EdgeAlignedGrid) = n
+
+# Bound on how far the step `(hi - lo) / N` can sit from the step the user intended.
+# Each endpoint is the nearest float to the intended value, so it is off by at most half
+# an ULP in its own precision; the subtraction and the division each add half an ULP at
+# the scale of their result. The bound is divided by the interval count N.
+function derived_step_uncertainty(xdomain, N)
+    lo, hi = xdomain
+    span = hi - lo
+    return (eps(float(lo)) + eps(float(hi)) + eps(float(span))) / (2 * N) +
+        eps(float(span / N)) / 2
+end
+
+function interface_counts_differ_in_spacing(b, intervals, discretization::MOLFiniteDifference)
+    intervals === nothing && return false
+    dx1 = discretization.dxs[Num(b.x)]
+    dx2 = discretization.dxs[Num(b.x2)]
+    (dx1 isa Integer && dx2 isa Integer && dx1 == dx2) || return false
+    align = discretization.grid_align
+    dom1 = intervals[b.x]
+    dom2 = intervals[b.x2]
+    N1 = interval_count(dx1, align)
+    N2 = interval_count(dx2, align)
+    step1 = prepare_dx(dx1, dom1, align)
+    step2 = prepare_dx(dx2, dom2, align)
+    tolerance = derived_step_uncertainty(dom1, N1) + derived_step_uncertainty(dom2, N2)
+    return abs(step1 - step2) > tolerance
+end
+
+# Shared by check_boundarymap and validate_interface_orders.
+function mismatched_interface_dxs(b, intervals, discretization::MOLFiniteDifference)
+    discretization.dxs[Num(b.x)] != discretization.dxs[Num(b.x2)] && return true
+    return interface_counts_differ_in_spacing(b, intervals, discretization)
+end
+
+scheme_label(s::UpwindScheme) = "UpwindScheme(order=$(s.order))"
+scheme_label(s::FunctionalScheme) = s.name
+scheme_label(s) = string(nameof(typeof(s)))
+
+function interface_spacing_message(b, intervals, discretization)
+    align = discretization.grid_align
+    step1 = prepare_dx(discretization.dxs[Num(b.x)], intervals[b.x], align)
+    step2 = prepare_dx(discretization.dxs[Num(b.x2)], intervals[b.x2], align)
+    return "The same point count on the connected variables $(b.x) and $(b.x2) gives grid " *
+        "spacings $step1 and $step2 at the interface"
 end
 
 function _interface_physical_coords(b, grid1, grid2)
@@ -35,16 +78,16 @@ end
 function PDEBase.check_boundarymap(
         boundarymap, v::PDEBase.VariableMap, discretization::MOLFiniteDifference
     )
-    return _check_interface_boundarymap(boundarymap, discretization)
+    return _check_interface_boundarymap(boundarymap, v.intervals, discretization)
 end
 
 # Kept for backwards compatibility with direct 2-arg calls; the PDEBase
 # discretization pipeline invokes the 3-arg hook above.
 function PDEBase.check_boundarymap(boundarymap, discretization::MOLFiniteDifference)
-    return _check_interface_boundarymap(boundarymap, discretization)
+    return _check_interface_boundarymap(boundarymap, nothing, discretization)
 end
 
-function _check_interface_boundarymap(boundarymap, discretization::MOLFiniteDifference)
+function _check_interface_boundarymap(boundarymap, intervals, discretization::MOLFiniteDifference)
     bs = filter_interfaces(flatten_vardict(boundarymap))
     ascheme = discretization.advection_scheme
     for b in bs
@@ -57,7 +100,17 @@ function _check_interface_boundarymap(boundarymap, discretization::MOLFiniteDiff
                 (dx1 isa AbstractVector || dx2 isa AbstractVector)
             throw(ArgumentError("UpwindScheme(order=$(ascheme.order)) is not yet supported with interface or periodic boundary conditions on nonuniform grids, please use the default first order `UpwindScheme()`."))
         end
-        mismatched_interface_dxs(b, discretization) || continue
+        mismatched_interface_dxs(b, intervals, discretization) || continue
+        if interface_counts_differ_in_spacing(b, intervals, discretization)
+            # Only the first order upwind weights use the coordinates of both sides.
+            ascheme isa UpwindScheme && ascheme.order == 1 || throw(
+                ArgumentError(
+                    interface_spacing_message(b, intervals, discretization) *
+                        ", but $(scheme_label(ascheme)) stencils that cross the interface assume one spacing on both sides. Use the same spacing on both sides, or the default first order `UpwindScheme()`."
+                )
+            )
+            continue
+        end
         if dx1 isa AbstractVector && dx2 isa AbstractVector
             # NU FunctionalScheme uses exact interface coordinates (bcoord) for advection;
             # dx match waived. Non-advection orders are rejected by validate_interface_orders.
@@ -118,6 +171,7 @@ function get_discrete(pdesys, discretization)
 
     pdeeqs = get_eqs(pdesys)
     bcs = get_bcs(pdesys)
+    validate_interface_orders(pdeeqs, boundarymap, v.intervals, discretization)
 
     ############################
     # Discretization of system
