@@ -5,9 +5,10 @@ Modified copilot explanation:
 
 """
 function PDEBase.transform_pde_system!(
-        v::PDEBase.VariableMap, boundarymap, sys::PDESystem, disc::MOLFiniteDifference)
-    eqs = copy(sys.eqs)
-    bcs = copy(sys.bcs)
+        v::PDEBase.VariableMap, boundarymap, sys::PDESystem, disc::MOLDiscretization
+    )
+    eqs = copy(get_eqs(sys))
+    bcs = copy(get_bcs(sys))
     done = false
     # Replace bad terms with a greedy strategy until the system comes up clean.
     while !done
@@ -16,8 +17,16 @@ function PDEBase.transform_pde_system!(
             term, badterm, shouldexpand = descend_to_incompatible(eq.lhs, v)
             # Expand derivatives where possible
             if shouldexpand
+                expanded = expand_derivatives(term)
+                if isequal(expanded, term)
+                    throw(
+                        ArgumentError(
+                            "Could not expand derivatives in $term. If $badterm is a PDE unknown, add it to the PDESystem dependent-variable list."
+                        )
+                    )
+                end
                 @warn "Expanding derivatives in term $term."
-                rule = term => expand_derivatives(term)
+                rule = term => expanded
                 subs_alleqs!(eqs, bcs, rule)
                 done = false
                 break
@@ -31,8 +40,10 @@ function PDEBase.transform_pde_system!(
         end
     end
 
-    sys = PDESystem(eqs, bcs, sys.domain, sys.ivs, Num.(v.ū),
-        sys.ps, name = sys.name, defaults = sys.defaults)
+    sys = PDESystem(
+        eqs, bcs, sys.domain, sys.ivs, Num.(v.ū),
+        sys.ps; name = sys.name, initial_conditions = sys.initial_conditions
+    )
     return sys
 end
 
@@ -56,7 +67,7 @@ function filter_differentials(term, differential, v, depth = 0)
     if S.iscall(term)
         op = SU.operation(term)
         if op isa Differential && isequal(op.x, differential.x)
-            return filter_differentials(SU.arguments(term)[1], differential, v, depth + 1)
+            return filter_differentials(SU.arguments(term)[1], differential, v, depth + op.order)
         elseif op isa Differential && !isequal(op.x, differential.x) && depth <= 1
             return check_deriv_arg(arguments(term)[1], v)
         else
@@ -142,8 +153,9 @@ function descend_to_incompatible(term, v)
                     badterm, shouldexpand = check_deriv_arg(nonlinlapterm, v)
                 else
                     badterm,
-                    shouldexpand = filter_differentials(
-                        arguments(term)[1], op, v, 1)
+                        shouldexpand = filter_differentials(
+                        arguments(term)[1], op, v, 1
+                    )
                 end
 
                 if badterm !== nothing
@@ -156,18 +168,16 @@ function descend_to_incompatible(term, v)
             end
         elseif op isa Integral
             if any(isequal(op.domain.variables), v.x̄)
-                euler = ( # from lower domain boundary to x:
-                        isequal(op.domain.domain.left, v.intervals[op.domain.variables][1]) &&
-                        isequal(op.domain.domain.right, Num(op.domain.variables))) ||
-                        (# from x to upper domain boundary:
-                        isequal(op.domain.domain.left, Num(op.domain.variables)) &&
-                        isequal(op.domain.domain.right, v.intervals[op.domain.variables][2]))
-                whole = isequal(op.domain.domain.left, v.intervals[op.domain.variables][1]) &&
-                        isequal(op.domain.domain.right, v.intervals[op.domain.variables][2])
+                lo, hi = v.intervals[op.domain.variables]
+                xnum = Num(op.domain.variables)
+                left, right = op.domain.domain.left, op.domain.domain.right
+                euler = (isequal(left, lo) && isequal(right, xnum)) ||
+                    (isequal(left, xnum) && isequal(right, hi))
+                whole = isequal(left, lo) && isequal(right, hi)
                 if any([euler, whole])
                     u = arguments(term)[1]
                     out = check_deriv_arg(u, v)
-                    @assert out==(nothing, false) "Integral $term must be purely of a variable, got $u. Try wrapping the integral argument with an auxiliary variable."
+                    @assert out == (nothing, false) "Integral $term must be purely of a variable, got $u. Try wrapping the integral argument with an auxiliary variable."
                     return (nothing, nothing, false)
                 else
                     throw(ArgumentError("Integration Domain only supported for integrals across whole interval, or from an interval boundary (upper or lower) to the independent variable, got $(op.domain.domain) in $(term)"))
@@ -250,28 +260,32 @@ function create_aux_variable!(eqs, bcs, boundarymap, v, term)
         for iv in all_ivs(v)
             # if this is a periodic boundary, just add a new periodic condition
             interfaces = filter_interfaces(boundarymap[dv][iv])
-            @assert length(interfaces)==0 "Interface BCs like $(interfaces[1].eq) are not yet supported in conjunction with system transformation, please transform manually if needed and set `should_transform=false` in the discretization. If you need this feature, please open an issue on GitHub."
+            @assert length(interfaces) == 0 "Interface BCs like $(interfaces[1].eq) are not yet supported in conjunction with system transformation, please transform manually if needed and set `should_transform=false` in the discretization. If you need this feature, please open an issue on GitHub."
 
             boundaries = boundarymap[dv][iv]
             length(bcs) == 0 && continue
 
-            generate_aux_bcs!(newbcs, newvar, term, filter(isupper, boundaries),
-                v, rulesforeachboundary(iv, true))
-            generate_aux_bcs!(newbcs, newvar, term, filter(!isupper, boundaries),
-                v, rulesforeachboundary(iv, false))
+            generate_aux_bcs!(
+                newbcs, newvar, term, filter(isupper, boundaries),
+                v, rulesforeachboundary(iv, true)
+            )
+            generate_aux_bcs!(
+                newbcs, newvar, term, filter(!isupper, boundaries),
+                v, rulesforeachboundary(iv, false)
+            )
         end
     end
     newbcs = unique(newbcs)
     # add the new bc equations
     append!(bcs, map(bc -> bc.eq, newbcs))
     # Add the new boundary conditions and initial conditions to the boundarymap
-    update_boundarymap!(boundarymap, newbcs, newop, v)
+    return update_boundarymap!(boundarymap, newbcs, newop, v)
     # update pmap
 end
 
 function generate_bc_rules(bcs, v)
     bcs = reverse(sort(bcs, by = bc -> bc.order))
-    map(bcs) do bc
+    return map(bcs) do bc
         deriv = bc.order == 0 ? identity : (Differential(bc.x)^bc.order)
         bcrule_lhs = deriv(operation(bc.u)(v.args[operation(bc.u)]...))
         bcterm = deriv(bc.u)
@@ -284,6 +298,7 @@ function generate_aux_bcs!(newbcs, newvar, term, bcs, v, rules)
     for bc in bcs
         generate_aux_bc!(newbcs, newvar, term, bc, v, rules)
     end
+    return
 end
 
 function generate_aux_bc!(newbcs, newvar, term, bc::AbstractTruncatingBoundary, v, rules)
@@ -298,7 +313,7 @@ function generate_aux_bc!(newbcs, newvar, term, bc::AbstractTruncatingBoundary, 
 
     bclhs = deriv(bcdv)
     # ! catch failures to expand and throw a better error message
-    bcrhs = expand_derivatives(substitute(deriv(term), rules))
+    bcrhs = expand_derivatives(pde_substitute(deriv(term), Dict(rules)))
     eq = bclhs ~ bcrhs
 
     newbc = if isupper(bc)
@@ -306,7 +321,7 @@ function generate_aux_bc!(newbcs, newvar, term, bc::AbstractTruncatingBoundary, 
     else
         LowerBoundary(bcdv, t, x, bc.order, eq, v)
     end
-    push!(newbcs, newbc)
+    return push!(newbcs, newbc)
 end
 
 function update_boundarymap!(boundarymap, bcs, newop, v)
@@ -321,4 +336,5 @@ function update_boundarymap!(boundarymap, bcs, newop, v)
     for bc in bcs
         push!(boundarymap[newop][bc.x], bc)
     end
+    return
 end

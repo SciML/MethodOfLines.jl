@@ -1,8 +1,25 @@
-# [MethodOfLines.jl: Automated Finite Difference for Physics-Informed Learning] (@id index)
+# [MethodOfLines.jl: Automated Finite Difference for Physics-Informed Learning](@id index)
+
+!!! warning "MethodOfLines v1.0 changes"
+    With a `DAEProblem`, MethodOfLines v1.0 keeps a fixed number of symbolic array
+    equations independent of the grid resolution, so symbolic processing of the
+    `System` can be orders of magnitude faster than generating one equation per
+    grid point. Residual code generation expands one entry per unknown, so
+    `discretize` time and the first-call compile of `prob.f` grow with resolution
+    ([MethodOfLines.jl#691](https://github.com/SciML/MethodOfLines.jl/issues/691);
+    [ModelingToolkit.jl#5139](https://github.com/SciML/ModelingToolkit.jl/issues/5139)).
+    `DAEProblem` is the default for time-dependent systems; call `solve(prob)` to
+    use the default DAE solver.
+
+    The `ODEProblem` path additionally scalarizes at the `System` level via
+    `mtkcompile`. Explicit Runge–Kutta methods such as `Tsit5()` and `SSPRK54()`
+    require that path: `symbolic_discretize`, then `mtkcompile`, then
+    `ODEProblem`. See the [v1.0 migration guide](@ref migrating-to-v1) for
+    examples and compatibility details.
 
 [MethodOfLines.jl](https://github.com/SciML/MethodOfLines.jl)
 is a Julia package for automated finite difference discretization
-of symbolicaly-defined PDEs in N dimensions.
+of symbolically-defined PDEs in N dimensions.
 
 It uses symbolic expressions for systems of partial differential equations as defined with `ModelingToolkit.jl`, and `Interval` from `DomainSets.jl` to define the space(time) over which the simulation runs.
 
@@ -38,7 +55,7 @@ Boundary conditions include, but are not limited to:
   - Periodic
   - Any Julia function that returns a number
 
-Currently, the centered difference, upwind difference, nonlinear Laplacian and spherical Laplacian schemes are implemented. If you know of a scheme with better stability or accuracy in any specific case, please post an issue with a link to a paper.
+Currently, the centered difference, upwind difference, WENO-5, nonlinear Laplacian and spherical Laplacian schemes are implemented. If you know of a scheme with better stability or accuracy in any specific case, please post an issue with a link to a paper.
 
 Due to an implementation detail, the maximum derivative order that can be discretized by MOL is `div(typemax(Int), 2)`, in 64 bit `4611686018427387903`. We hope that this is enough for your purposes!
 
@@ -68,14 +85,14 @@ Pkg.add("MethodOfLines")
       + On the [Julia Discourse forums](https://discourse.julialang.org)
       + See also [SciML Community page](https://sciml.ai/community/)
 
-## [Known Limitations] (@id limitations)
+## [Known Limitations](@id limitations)
 
 Currently, the package can discretize almost any system, with some assumptions listed below
 
   - That the grid is Cartesian.
   - Boundary conditions in time are supplied as initial conditions, not at the end of the simulation interval. If your system requires a final condition, please use a change of variables to rectify this. This is unlikely to change due to upstream constraints.
-  - Integral equations are not supported.
-  - That dependant variables always have the same argument signature, except in BCs.
+  - Integral equations are partially supported. See the [PIDE tutorial](@ref integral) for details.
+  - That dependent variables always have the same argument signature, except in BCs.
   - That higher order interface bcs are accompanied by a simple interface of the form `u1(t, x_int) ~ u2(t, x_int)`
   - That boundary conditions do not contain references to derivatives which are not in the direction of the boundary, except in time.
   - That odd order derivatives do not multiply or divide each other, unless the WENO Scheme is used.
