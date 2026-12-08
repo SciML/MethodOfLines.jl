@@ -266,7 +266,8 @@ Discretize space
     axies = map(x̄) do x
         xdomain = vars.intervals[x]
         dx = prepare_dx(discretization.dxs[x], xdomain, discretization.grid_align)
-        discx = if discretization.dxs[x] isa Integer
+        discx = if discretization.dxs[x] isa Integer &&
+                discretization.grid_align isa Union{CenterAlignedGrid, EdgeAlignedGrid}
             # Fixing both endpoints keeps rounding of the step from adding a cell.
             N = interval_count(discretization.dxs[x], discretization.grid_align)
             range(xdomain[1], xdomain[2]; length = N + 1)

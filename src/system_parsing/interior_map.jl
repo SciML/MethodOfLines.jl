@@ -62,6 +62,16 @@ function contains_depvar_op(ex, ops)
     return any(arg -> contains_depvar_op(arg, ops), arguments(ex))
 end
 
+# Whether `ex` differentiates a connected variable along a connected axis, as the inner
+# derivative of `Dx(a(u) * Dx(u))` does.
+function contains_axis_differential(ex, axes, ops)
+    iscall(ex) || return false
+    op = operation(ex)
+    op isa Differential && any(isequal(op.x), axes) && contains_depvar_op(ex, ops) &&
+        return true
+    return any(arg -> contains_axis_differential(arg, axes, ops), arguments(ex))
+end
+
 # Orders of the derivatives of the connected variables that are built from centered
 # stencils: order above one and mixed derivatives.
 function interface_centered_orders(pdes, b)
@@ -72,8 +82,10 @@ function interface_centered_orders(pdes, b)
         for chain in derivative_chains!([], unwrap(ex))
             any(v -> any(isequal(v), axes), chain.vars) || continue
             contains_depvar_op(chain.operand, ops) || continue
-            contains_differential(chain.operand) && continue
-            if chain.order > 1 || length(unique(chain.vars)) > 1
+            if contains_axis_differential(chain.operand, axes, ops)
+                push!(orders, chain.order + 1)
+            elseif !contains_differential(chain.operand) &&
+                    (chain.order > 1 || length(unique(chain.vars)) > 1)
                 push!(orders, chain.order)
             end
         end

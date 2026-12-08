@@ -107,18 +107,25 @@ Taps that land on the seam itself are on both grids and do not count.
 """
 function check_interface_spacing(Iraw, bs, s, jx)
     j, x = jx
+    b = mismatched_seam(Iraw, bs, s, j)
+    b === nothing && return nothing
+    throw(
+        ArgumentError(
+            "A stencil for a derivative of $(b.u) along $x reaches across the interface $(b.eq) " *
+                "onto a grid with spacing $(s.dxs[b.x2]) while this grid has spacing $(s.dxs[b.x]). " *
+                "Its weights assume one spacing on both sides. Use the same spacing on both " *
+                "sides, or only first-order upwind advection across the interface."
+        )
+    )
+end
+
+# The interface in `bs` whose seam a tap in `Iraw` lies past and whose partner grid has
+# another spacing, or `nothing`.
+function mismatched_seam(Iraw, bs, s, j)
     for b in bs
         b isa InterfaceBoundary || continue
         any(I -> _crosses_seam(I, s, b, j), Iraw) || continue
-        interface_steps_differ(s, b) || continue
-        throw(
-            ArgumentError(
-                "A stencil for a derivative of $(b.u) along $x reaches across the interface $(b.eq) " *
-                    "onto a grid with spacing $(s.dxs[b.x2]) while this grid has spacing $(s.dxs[b.x]). " *
-                    "Its weights assume one spacing on both sides. Use the same spacing on both " *
-                    "sides, or only first-order upwind advection across the interface."
-            )
-        )
+        interface_steps_differ(s, b) && return b
     end
     return nothing
 end

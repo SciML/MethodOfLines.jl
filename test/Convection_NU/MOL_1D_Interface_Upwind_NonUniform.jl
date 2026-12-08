@@ -778,6 +778,26 @@ function build_spacing_interface_system(kind, lo, mid, hi; f = x -> x)
             Dt(u1(t, x1)) ~ -Dx1(u1(t, x1)),
             Dt(u2(t, x2)) ~ Dx2((1 + u2(t, x2)) * Dx2(u2(t, x2))),
         ]
+    elseif kind === :advection_left
+        [
+            Dt(u1(t, x1)) ~ Dx1(u1(t, x1)),
+            Dt(u2(t, x2)) ~ Dx2(u2(t, x2)),
+        ]
+    elseif kind === :advection_diverging
+        [
+            Dt(u1(t, x1)) ~ -Dx1(u1(t, x1)),
+            Dt(u2(t, x2)) ~ Dx2(u2(t, x2)),
+        ]
+    elseif kind === :scaled_heat_upper
+        [
+            Dt(u1(t, x1)) ~ -2.0 * Dx1(u1(t, x1)),
+            Dt(u2(t, x2)) ~ Dx2(Dx2(u2(t, x2))),
+        ]
+    elseif kind === :burgers
+        [
+            Dt(u1(t, x1)) ~ -u1(t, x1) * Dx1(u1(t, x1)),
+            Dt(u2(t, x2)) ~ -u2(t, x2) * Dx2(u2(t, x2)),
+        ]
     else
         [
             Dt(u1(t, x1)) ~ -Dx1(u1(t, x1)),
@@ -969,6 +989,35 @@ end
         @test seam.du ≈ -(0.5 + seam.xprev)
     end
 
+    @testset "first order upwind against the wind with $n points" for n in (9, 17)
+        disc = MOLFiniteDifference([x1 => n, x2 => n], t)
+        linear = build_spacing_interface_system(:advection_left, 0.0, 0.5, 1.5; f = x -> x)
+        @test max_rhs_error(linear, disc, 1.0) < 1.0e-10
+
+        quadratic = build_spacing_interface_system(:advection_left, 0.0, 0.5, 1.5; f = x -> x^2)
+        rows = initial_rhs_by_coordinate(quadratic, disc)
+        seam = only(filter(row -> row.axis === x1 && row.x == 0.5, rows))
+        @test seam.du ≈ 0.5 + get_discrete(quadratic, disc)[x2][2]
+    end
+
+    # A constant wind builds only the stencil on its own side.
+    @testset "UpwindScheme(2) with a known wind that stays on its side: $kind" for (kind, exact) in (
+            (:scaled_heat_upper, (x -> -4x, x -> 2.0)), (:advection_diverging, (x -> -2x, x -> 2x)),
+        )
+        pdesys = build_spacing_interface_system(kind, 0.0, 0.5, 1.5; f = x -> x^2)
+        disc = MOLFiniteDifference([x1 => 9, x2 => 9], t; advection_scheme = UpwindScheme(2))
+        @test get_discrete(pdesys, disc) isa Dict
+        # The closure at the outer end of the upper domain is not exact for quadratics.
+        rows = filter(row -> row.x <= 1.0, initial_rhs_by_coordinate(pdesys, disc))
+        @test maximum(row -> abs(row.du - exact[row.axis === x1 ? 1 : 2](row.x)), rows) < 1.0e-8
+    end
+
+    @testset "UpwindScheme(2) with a wind whose sign is not known" begin
+        pdesys = build_spacing_interface_system(:burgers, 0.0, 0.5, 1.5; f = x -> 1 + x)
+        disc = MOLFiniteDifference([x1 => 9, x2 => 9], t; advection_scheme = UpwindScheme(2))
+        test_spacing_rejection(pdesys, disc, "0.0625", "0.125")
+    end
+
     @testset "matching spacings are never rejected" begin
         pdesys = build_spacing_interface_system(:heat, 0.0, 0.5, 1.0; f = x -> 1 + x)
         disc = MOLFiniteDifference([x1 => 9, x2 => 9], t)
@@ -990,6 +1039,11 @@ end
     disc = MOLFiniteDifference([x1 => 0.06, x2 => 0.06], t)
     heat = build_spacing_interface_system(:heat, 0.0, 0.5, 1.0; f = x -> 1 + x)
     test_spacing_rejection(heat, disc, "shorter cell", "0.06")
+
+    @testset "$kind" for kind in (:nested, :nested_upper)
+        nested = build_spacing_interface_system(kind, 0.0, 0.5, 1.0; f = x -> 1 + x)
+        test_spacing_rejection(nested, disc, "shorter cell", "0.06")
+    end
 
     advection = build_spacing_interface_system(:advection, 0.0, 0.5, 1.0; f = x -> x)
     @test max_rhs_error(advection, disc, -1.0) < 1.0e-10

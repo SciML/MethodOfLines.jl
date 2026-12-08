@@ -11,9 +11,8 @@
             offset = length(s, x) - II[j]
             Itap = [II + (i + offset) * I1 for i in (-D.boundary_stencil_length + 1):0]
         else
-            weights = D.stencil_coefs
             Iraw = [II + i * I1 for i in 0:(D.stencil_length - 1)]
-            check_spacing && D.stencil_length > 2 && check_interface_spacing(Iraw, bs, s, jx)
+            weights = _uniform_upwind_weights(D, II, Iraw, s, bs, jx, check_spacing)
             Itap = [bwrap(I, bs, s, jx) for I in Iraw]
         end
     else
@@ -22,13 +21,26 @@
             offset = 1 - II[j]
             Itap = [II + (i + offset) * I1 for i in 0:(D.boundary_stencil_length - 1)]
         else
-            weights = D.stencil_coefs
             Iraw = [II + i * I1 for i in (-D.stencil_length + 1):0]
-            check_spacing && D.stencil_length > 2 && check_interface_spacing(Iraw, bs, s, jx)
+            weights = _uniform_upwind_weights(D, II, Iraw, s, bs, jx, check_spacing)
             Itap = [bwrap(I, bs, s, jx) for I in Iraw]
         end
     end
     return weights, Itap
+end
+
+# A two point stencil that reads a partner grid with another spacing takes its weights
+# from the physical tap coordinates; a wider one is rejected.
+function _uniform_upwind_weights(D, II, Iraw, s, bs, jx, check_spacing)
+    j, x = jx
+    mismatched_seam(Iraw, bs, s, j) === nothing && return D.stencil_coefs
+    if D.stencil_length == 2
+        return calculate_weights(
+            D.derivative_order, bcoord(II, bs, s, jx), [bcoord(I, bs, s, jx) for I in Iraw]
+        )
+    end
+    check_spacing && check_interface_spacing(Iraw, bs, s, jx)
+    return D.stencil_coefs
 end
 
 # Independent variable for a stencil tap on the far side of an interface;
@@ -193,6 +205,13 @@ function upwind_difference(
     expr = substitute(
         expr, Dict(valmaps(s, u, depvars, Idx(II, s, depvar(u, s), indexmap), indexmap))
     )
+    # Only the stencil of a known wind direction is built, so only it is checked.
+    c = unwrap_const(safe_unwrap(expr))
+    if c isa Real
+        return expr * upwind_difference(
+            d, II, s, bs, derivweights, (j, x), u, central_ufunc, c > 0; check_spacing = true
+        )
+    end
     return ifelse(
         expr > 0,
         expr *
@@ -273,14 +292,18 @@ end
     )
 
     wind_rules = []
-
-    # wind_exprs = []
+    # The bare derivative rules below only reach terms no product rule replaced.
+    bare_terms = []
     for t in terms
+        matched = false
         for r in rules
-            if r(t) !== nothing
-                push!(wind_rules, t => r(t))
+            rt = r(t)
+            if rt !== nothing
+                push!(wind_rules, t => rt)
+                matched = true
             end
         end
+        matched || push!(bare_terms, t)
     end
 
     return safe_vcat(
@@ -298,7 +321,7 @@ end
                                     d, Idx(II, s, u, indexmap), s,
                                     filter_interfaces(bcmap[operation(u)][x]),
                                     derivweights, (j, x), u, wind_ufunc, true;
-                                    check_spacing = occurs_in_terms((Differential(x)^d)(u), terms)
+                                    check_spacing = occurs_in_terms((Differential(x)^d)(u), bare_terms)
                                 )
                             end
                         else
