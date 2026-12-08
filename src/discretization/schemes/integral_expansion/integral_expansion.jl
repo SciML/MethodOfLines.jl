@@ -327,11 +327,7 @@ function _euler_integral_II_to_upper(II, s, jx, u, ufunc, dx)
     I1 = unitindex(ndims(u, s), j)
     # dx for multiplication
     Itap = [II, II + I1]
-    if dx isa Number
-        weights = [dx / 2, dx / 2]
-    else
-        weights = fill(dx[II[j] + 1] / 2, 2)
-    end
+    weights = fill((dx isa Number ? dx : dx[II[j]]) / 2, 2)
 
     return sym_dot(weights, ufunc(u, Itap, x)) +
         _euler_integral_II_to_upper(II + I1, s, jx, u, ufunc, dx)
@@ -364,6 +360,33 @@ end
 has_integral(ex) = iscall(ex) && (operation(ex) isa Integral || any(has_integral, arguments(ex)))
 has_integral(pde::Equation) = has_integral(safe_unwrap(pde.lhs)) || has_integral(safe_unwrap(pde.rhs))
 
+function has_upper_integral(ex, intervals)
+    iscall(ex) || return false
+    op = operation(ex)
+    if op isa Integral
+        x = op.domain.variables
+        return isequal(op.domain.domain.left, Num(x)) &&
+            isequal(op.domain.domain.right, intervals[x][2])
+    end
+    return any(arg -> has_upper_integral(arg, intervals), arguments(ex))
+end
+
+# The trapezoid sum ends on the last grid node, which is the domain boundary only on a
+# center aligned grid.
+function check_upper_integral_grid(pde::Equation, s)
+    get_grid_type(s) <: CenterAlignedGrid && return nothing
+    any(
+        side -> has_upper_integral(safe_unwrap(side), s.vars.intervals),
+        (pde.lhs, pde.rhs)
+    ) || return nothing
+    throw(
+        ArgumentError(
+            "An integral from an independent variable to the upper boundary requires " *
+                "`CenterAlignedGrid()`, got $pde."
+        )
+    )
+end
+
 @inline function generate_euler_integration_rules(
         II::CartesianIndex, s::DiscreteSpace, depvars, indexmap, terms
     )
@@ -372,29 +395,19 @@ has_integral(pde::Equation) = has_integral(safe_unwrap(pde.lhs)) || has_integral
     eulerrules = reduce(
         safe_vcat,
         [
-            reduce(
-                safe_vcat,
-                [
-                    [
-                        Integral(
-                            x in DomainSets.ClosedInterval(
-                                s.vars.intervals[x][1], Num(x)
-                            )
-                        )(u) => euler_integral(
-                            Idx(II, s, u, indexmap), s, (x2i(s, u, x), x), u, ufunc
-                        ),
-                        Integral(
-                            x in DomainSets.ClosedInterval(
-                                Num(x), s.vars.intervals[x][2]
-                            )
-                        )(u) => euler_integral_to_upper(
-                            Idx(II, s, u, indexmap), s, (x2i(s, u, x), x), u, ufunc
-                        ),
-                    ]
-                        for x in ivs(u, s)
-                ]
-            )
-                for u in depvars
+            [
+                Integral(
+                    x in DomainSets.ClosedInterval(s.vars.intervals[x][1], Num(x))
+                )(u) => euler_integral(
+                    Idx(II, s, u, indexmap), s, (x2i(s, u, x), x), u, ufunc
+                ),
+                Integral(
+                    x in DomainSets.ClosedInterval(Num(x), s.vars.intervals[x][2])
+                )(u) => euler_integral_to_upper(
+                    Idx(II, s, u, indexmap), s, (x2i(s, u, x), x), u, ufunc
+                ),
+            ]
+                for u in depvars for x in ivs(u, s)
         ],
         init = []
     )

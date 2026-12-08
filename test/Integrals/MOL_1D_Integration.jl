@@ -264,9 +264,9 @@ end
     ymax = 0.0
 
     # Integral from y to 0 (note the reversed limits)
-    Iy_to_0 = Integral(y in DomainSets.ClosedInterval(y, ymax))
+    I_y_to_0 = Integral(y in DomainSets.ClosedInterval(y, ymax))
 
-    eqs = [Dt(u(t, y)) + u(t, y) + Iy_to_0(u(t, y)) ~ -y + y^2 / 2 * (1 - exp(-t))]
+    eqs = [Dt(u(t, y)) + u(t, y) + I_y_to_0(u(t, y)) ~ -y + y^2 / 2 * (1 - exp(-t))]
     bcs = [
         u(0, y) ~ 0.0,   # Initial condition
         u(t, 0) ~ 0.0,
@@ -406,13 +406,13 @@ end
     ymax = 0.0
 
     # Integral from y to 0 (note the reversed limits)
-    Iy_to_0 = Integral(y in DomainSets.ClosedInterval(y, ymax))
+    I_y_to_0 = Integral(y in DomainSets.ClosedInterval(y, ymax))
 
     # Source term h(-y,t) transformed for y coordinate
     h_transformed(y, t) = sin(y) * sin(t) - sin(y) * cos(t) - cos(y) * cos(t) + cos(t) * (1 - cos(y))
 
     # PIDE: ∂u/∂t = -∂u/∂y - u(t,y) - ∫ʸ⁰ u(t,η) dη + h(-y,t)
-    eqs = [Dt(u(t, y)) ~ -Dy(u(t, y)) - u(t, y) - Iy_to_0(u(t, y)) + h_transformed(y, t)]
+    eqs = [Dt(u(t, y)) ~ -Dy(u(t, y)) - u(t, y) - I_y_to_0(u(t, y)) + h_transformed(y, t)]
     bcs = [
         u(0, y) ~ -sin(y),             # Initial condition: u(0,y) = sin(-y) = -sin(y)
         u(t, 0) ~ 0.0,                 # Boundary condition at y = 0
@@ -461,4 +461,49 @@ end
 
     # end
     # gif(anim, "pide_solution_mirrored_4pi.gif", fps=10) # Save the animation
+end
+
+# u(t, x) = (1 + 2x)exp(-t) is affine in x, so the trapezoid rule is exact on any grid.
+function affine_pide(; upper, coupled = false)
+    @parameters t, x
+    @variables u(..) v(..)
+    Dt = Differential(t)
+    domain = upper ? DomainSets.ClosedInterval(x, 1.0) : DomainSets.ClosedInterval(0.0, x)
+    integral = upper ? 2 - x - x^2 : x + x^2
+    decay = coupled ? v(t) : exp(-t)
+
+    eqs = [Dt(u(t, x)) ~ -Integral(x in domain)(u(t, x)) + decay * (integral - 1 - 2x)]
+    bcs = [u(0, x) ~ 1 + 2x, u(t, 0) ~ exp(-t)]
+    dvs = [u(t, x)]
+    if coupled
+        push!(eqs, Dt(v(t)) ~ -v(t))
+        push!(bcs, v(0) ~ 1.0)
+        push!(dvs, v(t))
+    end
+    domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)]
+    @named pde_system = PDESystem(eqs, bcs, domains, [t, x], dvs)
+    return pde_system, t, x, u
+end
+
+@testset "Running integrals on nonuniform grids and with time-only variables" begin
+    grid = [0.0, 0.05, 0.15, 0.35, 0.4, 0.6, 0.65, 0.9, 1.0]
+    @testset "upper = $upper, coupled = $coupled" for upper in (true, false),
+            coupled in (false, true)
+
+        pde_system, t, x, u = affine_pide(; upper, coupled)
+        prob = discretize(pde_system, MOLFiniteDifference([x => grid], t))
+        sol = solve(prob, reltol = 1.0e-10, abstol = 1.0e-10, saveat = 0.1)
+        exact = [(1 + 2x_) * exp(-t_) for t_ in sol[t], x_ in sol[x]]
+        @test sol[u(t, x)] ≈ exact atol = 1.0e-6
+    end
+end
+
+@testset "Integral from x to the upper boundary needs a center-aligned grid" begin
+    pde_system, t, x, u = affine_pide(upper = true)
+    @testset "$(nameof(typeof(grid_align)))" for grid_align in (
+            MethodOfLines.EdgeAlignedGrid(), MethodOfLines.StaggeredGrid(),
+        )
+        disc = MOLFiniteDifference([x => 0.1], t; grid_align, edge_aligned_var = u(t, x))
+        @test_throws "requires `CenterAlignedGrid()`" symbolic_discretize(pde_system, disc)
+    end
 end
