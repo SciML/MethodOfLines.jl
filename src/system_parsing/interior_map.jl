@@ -27,11 +27,35 @@ PDEBase.get_eqvar(im::InteriorMap, pde) = im.var[pde]
 # then we assign v to it because u is already assigned somewhere else.
 # and use the interior based on the assignment
 
+# Mismatched-grid interfaces are only coordinate-aware on the first-order (advection)
+# path via bcoord; centered/half-offset paths are not. Reject orders > 1 up front.
+function validate_interface_orders(pdes, boundarymap, discretization)
+    for b in filter_interfaces(flatten_vardict(boundarymap))
+        mismatched_interface_dxs(b, discretization) || continue
+        orders = union(d_orders(b.x, pdes), d_orders(b.x2, pdes))
+        higher = filter(>(1), orders)
+        if !isempty(higher)
+            throw(
+                ArgumentError(
+                    "Interface $(b.eq) connects $(b.x) and $(b.x2) with mismatched nonuniform grids, " *
+                        "but the system contains spatial derivative orders $(sort(higher)) in these variables. " *
+                        "Only first-order (advection) derivatives are supported across mismatched grids: " *
+                        "higher-order stencils are not coordinate-aware at the interface and would be " *
+                        "silently inaccurate. Use identical step sizes for the connected variables, or " *
+                        "post an issue on GitHub if you need this feature."
+                )
+            )
+        end
+    end
+    return
+end
+
 function PDEBase.construct_var_equation_mapping(
         pdes::Vector{Equation}, boundarymap, s::DiscreteSpace{N, M},
-        discretization::MOLFiniteDifference
+        discretization::MOLDiscretization
     ) where {N, M}
     @assert length(pdes) == M "There must be the same number of equations and unknowns, got $(length(pdes)) equations and $(M) unknowns"
+    validate_interface_orders(pdes, boundarymap, discretization)
     m = buildmatrix(pdes, s)
     varmap = Dict(build_variable_mapping(m, s.ū, pdes))
 
@@ -49,7 +73,7 @@ function PDEBase.construct_var_equation_mapping(
         # Determine thec number of points to remove from each end of the domain for each dimension
         for b in boundaries
             #@show b
-            clip_interior!!(lower, upper, s, b)
+            clip_interior!!(lower, upper, s, b, discretization)
         end
         push!(vlower, pde => lower)
         push!(vupper, pde => upper)
@@ -68,6 +92,7 @@ function PDEBase.construct_var_equation_mapping(
         if any(tup -> mindomsize[tup[1]] > length(s, tup[2]), enumerate(ivs(u, s)))
             error("The domain is too small to support the requested discretization, got domain size of $(size(s)).")
         end
+        validate_boundary_stencil_length(pde, u, s, pdeorders, boundarymap, discretization)
         # Don't update this x2i, it is correct.
         pde => generate_interior(lower, upper, u, s, discretization)
     end
@@ -78,10 +103,33 @@ function PDEBase.construct_var_equation_mapping(
     )
 end
 
-function generate_interior(
-        lower, upper, u, s,
-        disc::MOLFiniteDifference{G, D}
-    ) where {G, D <: ScalarizedDiscretization}
+validate_boundary_stencil_length(pde, u, s, pdeorders, boundarymap, discretization) = nothing
+
+# An axis end that is not periodic or an interface is closed with one-sided stencils, which
+# take derivative order + approx_order points along the axis.
+function validate_boundary_stencil_length(
+        pde, u, s, pdeorders, boundarymap, discretization::MOLFiniteDifference
+    )
+    p = discretization.approx_order
+    for x in ivs(u, s)
+        isempty(pdeorders[x]) && continue
+        haslower, hasupper = haslowerupper(filter_interfaces(boundarymap[operation(u)][x]), x)
+        haslower && hasupper && continue
+        d = maximum(pdeorders[x])
+        n = length(s, x)
+        n >= d + p && continue
+        throw(
+            ArgumentError(
+                "$pde has an order $d derivative in $x. At approx_order = $p its one-sided " *
+                    "boundary stencil needs at least $(d + p) grid points in $x, but there are $n. " *
+                    "Use a finer grid in $x or a lower approx_order."
+            )
+        )
+    end
+    return
+end
+
+function generate_interior(lower, upper, u, s, disc::MOLDiscretization)
     args = remove(arguments(u), s.time)
 
     ret = s.Igrid[u][
@@ -91,17 +139,6 @@ function generate_interior(
         ]...,
     ]
     return ret
-end
-
-function generate_interior(
-        lower, upper, u, s,
-        disc::MOLFiniteDifference{G, D}
-    ) where {G, D <: ArrayDiscretization}
-    args = remove(arguments(u), s.time)
-    return [
-        (1 + lower[x2i(s, u, x)], length(s.grid[x]) - upper[x2i(s, u, x)])
-            for x in args
-    ]
 end
 
 function calculate_stencil_extents(s, u, discretization, orders, bcmap)
@@ -118,10 +155,10 @@ function calculate_stencil_extents(s, u, discretization, orders, bcmap)
         for dorder in filter(isodd, orders[x])
             ascheme = dorder == 1 ? advection_scheme : UpwindScheme()
             if !haslower
-                lowerextents[j] = max(lowerextents[j], extent(ascheme, dorder))
+                lowerextents[j] = max(lowerextents[j], extent(ascheme, dorder, s.dxs[x]))
             end
             if !hasupper
-                upperextents[j] = max(upperextents[j], extent(ascheme, dorder))
+                upperextents[j] = max(upperextents[j], extent(ascheme, dorder, s.dxs[x]))
             end
         end
     end

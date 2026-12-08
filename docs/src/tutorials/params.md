@@ -27,9 +27,9 @@ domains = [t ∈ Interval(0.0, 1.0),
 
 discretization = MOLFiniteDifference([x => 0.1], t)
 
-prob = discretize(pdesys, discretization) # This gives an ODEProblem since it's time-dependent
+prob = discretize(pdesys, discretization) # This gives a DAEProblem since it's time-dependent
 
-sol = solve(prob, Tsit5())
+sol = solve(prob)
 
 discrete_x = sol[x]
 discrete_t = sol[t]
@@ -78,12 +78,12 @@ domains = [t ∈ Interval(0.0, 1.0),
 
 discretization = MOLFiniteDifference([x => 0.1], t)
 
-prob = discretize(pdesys, discretization) # This gives an ODEProblem since it's time-dependent
+prob = discretize(pdesys, discretization) # This gives a DAEProblem since it's time-dependent
 
 sols = []
 for (Dnval, Dpval) in zip(rand(10), rand(10))
     newprob = remake(prob, p = [Dn => Dnval, Dp => Dpval])
-    push!(sols, solve(newprob, Tsit5()))
+    push!(sols, solve(newprob))
 end
 
 using Plots
@@ -101,4 +101,30 @@ for (j, sol) in enumerate(sols)
     end
     gif(anim, "plot_$j.gif", fps = 10)
 end
+```
+
+## Scan parameter sets in parallel
+
+For larger parameter scans, use an [ensemble problem](https://docs.sciml.ai/DiffEqDocs/stable/features/ensemble/).
+The callback selects the current trajectory's parameter set with `ctx.sim_id`.
+Pass symbolic pairs to `remake` so the values follow `Dn` and `Dp` even if
+discretization changes their storage order. `EnsembleThreads()` uses the Julia
+threads available to run the solves. Passing `nothing` selects the default
+solver for the discretized problem.
+
+```@example ivs2
+using SciMLBase: EnsembleThreads
+
+parameter_sets = [(0.25, 1.0), (1.0, 0.5)]
+
+function prob_func(prob, ctx)
+    Dnval, Dpval = parameter_sets[ctx.sim_id]
+    return remake(prob; p = [Dn => Dnval, Dp => Dpval])
+end
+
+ensemble_prob = EnsembleProblem(prob; prob_func)
+ensemble_sol = solve(
+    ensemble_prob, nothing, EnsembleThreads(); trajectories = length(parameter_sets)
+)
+length(ensemble_sol.u)
 ```

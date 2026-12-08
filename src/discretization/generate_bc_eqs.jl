@@ -43,6 +43,11 @@ function generate_bc_eqs!(
     x__ = boundary.x2
     N = ndims(u_, s)
     j = x2i(s, depvar(u_, s), x_)
+    j === nothing && throw(
+        ArgumentError("Interface $(boundary.eq): $(x_) is not an argument of $(u_)")
+    )
+    # Partner is indexed at the same CartesianIndex plus a shift along `j`.
+    check_interface_layout(s, boundary, j)
     # * Assume that the interface BC is of the simple form u(t,0) ~ u(t,1)
     Ioffset = unitindex(N, j) * (length(s, x__) - 1)
     disc1 = s.discvars[depvar(u_, s)]
@@ -97,8 +102,10 @@ function boundary_value_maps(
 
     val = unwrap_const(first(filter(z -> unwrap_const(z) isa Number, arguments(u_))))
     r = x_ => val
+    # `substitute` does not descend into the arguments of a dependent-variable call,
+    # so rebuild the call to get the boundary trace, e.g. u(t, x) -> u(t, 0.0).
     othervars = map(boundary.depvars) do v
-        substitute(v, r)
+        operation(v)(substitute.(arguments(v), (r,))...)
     end
     othervars = filter(
         v -> (length(arguments(v)) != 1) && any(isequal(x_), arguments(depvar(v, s))),
@@ -107,16 +114,16 @@ function boundary_value_maps(
 
     depvarderivbcmaps = [
         (Differential(x_)^d)(u_) => half_offset_centered_difference(
-                derivweights.halfoffsetmap[1][Differential(x_)^d],
-                II, s, [], (j, x_), u, ufunc
-            ) for d in derivweights.orders[x_]
+            derivweights.halfoffsetmap[1][Differential(x_)^d],
+            II, s, [], (j, x_), u, ufunc
+        ) for d in derivweights.orders[x_]
     ]
 
     depvarbcmaps = [
         v_ => half_offset_centered_difference(
-                derivweights.interpmap[x_], II, s, [],
-                (x2i(s, depvar(v_, s), x_), x_), depvar(v_, s), ufunc
-            )
+            derivweights.interpmap[x_], II, s, [],
+            (x2i(s, depvar(v_, s), x_), x_), depvar(v_, s), ufunc
+        )
             for v_ in [u_; othervars]
     ]
 
@@ -133,21 +140,22 @@ function boundary_value_maps(
         u__ = boundary.u2
         x__ = boundary.x2
         otheru = depvar(u__, s)
+        check_interface_layout(s, boundary, j)
 
         j = x2i(s, otheru, x__)
         is = [II[i] for i in 1:length(II)]
         is = [is[1:(j - 1)]..., 1, is[j:end]...]
         II = CartesianIndex(is...)
 
-        depvarderivbcmaps = [
+        otherderivmaps = [
             (Differential(x__)^d)(u__) => half_offset_centered_difference(
-                    derivweights.halfoffsetmap[1][Differential(x__)^d],
-                    II, s, [], (j, x__), otheru, ufunc
-                )
+                derivweights.halfoffsetmap[1][Differential(x__)^d],
+                II, s, [], (j, x__), otheru, ufunc
+            )
                 for d in derivweights.orders[x_]
         ]
 
-        depvarbcmaps = [
+        otherbcmaps = [
             u__ => half_offset_centered_difference(
                 derivweights.interpmap[x__], II, s, [], (j, x__), otheru, ufunc
             ),
@@ -179,8 +187,10 @@ function boundary_value_maps(
     II = newindex(u_, II, s, indexmap)
     val = unwrap_const(first(filter(z -> unwrap_const(z) isa Number, arguments(u_))))
     r = x_ => val
+    # `substitute` does not descend into the arguments of a dependent-variable call,
+    # so rebuild the call to get the boundary trace, e.g. u(t, x) -> u(t, 0.0).
     othervars = map(boundary.depvars) do v
-        substitute(v, r)
+        operation(v)(substitute.(arguments(v), (r,))...)
     end
     othervars = filter(
         v -> (length(arguments(v)) != 1) && any(isequal(x_), arguments(depvar(v, s))),
@@ -189,8 +199,8 @@ function boundary_value_maps(
 
     depvarderivbcmaps = [
         (Differential(x_)^d)(u_) => central_difference(
-                derivweights, II, s, [], (x2i(s, u, x_), x_), u, ufunc, d
-            )
+            derivweights, II, s, [], (x2i(s, u, x_), x_), u, ufunc, d
+        )
             for d in derivweights.orders[x_]
     ]
     # generate_cartesian_rules(II, s, [u], derivweights, depvarbcmaps, indexmap, []);
@@ -212,6 +222,7 @@ function boundary_value_maps(
         u__ = boundary.u2
         x__ = boundary.x2
         otheru = depvar(u__, s)
+        check_interface_layout(s, boundary, j)
 
         is = [II[i] for i in setdiff(1:length(II), [j])]
         j = x2i(s, otheru, x__)
@@ -221,9 +232,9 @@ function boundary_value_maps(
 
         otherderivmaps = [
             (Differential(x__)^d)(u__) => central_difference(
-                    derivweights.map[Differential(x__)^d], II, s,
-                    [], (x2i(s, otheru, x__), x__), otheru, ufunc
-                )
+                derivweights.map[Differential(x__)^d], II, s,
+                [], (x2i(s, otheru, x__), x__), otheru, ufunc
+            )
                 for d in derivweights.orders[x__]
         ]
         otherbcmaps = [u__ => s.discvars[otheru][II]]
@@ -254,8 +265,10 @@ function boundary_value_maps(
     II = newindex(u_, II, s, indexmap)
     val = unwrap_const(first(filter(z -> unwrap_const(z) isa Number, arguments(u_))))
     r = x_ => val
+    # `substitute` does not descend into the arguments of a dependent-variable call,
+    # so rebuild the call to get the boundary trace, e.g. u(t, x) -> u(t, 0.0).
     othervars = map(boundary.depvars) do v
-        substitute(v, r)
+        operation(v)(substitute.(arguments(v), (r,))...)
     end
     othervars = filter(
         v -> (length(arguments(v)) != 1) && any(isequal(x_), arguments(depvar(v, s))),
@@ -264,9 +277,9 @@ function boundary_value_maps(
 
     depvarderivbcmaps = [
         (Differential(x_)^d)(u_) => central_difference(
-                derivweights.map[Differential(x_)^d], II,
-                s, [], (x2i(s, u, x_), x_), u, ufunc
-            )
+            derivweights.map[Differential(x_)^d], II,
+            s, [], (x2i(s, u, x_), x_), u, ufunc
+        )
             for d in derivweights.orders[x_]
     ]
     depvarbcmaps = [v_ => s.discvars[depvar(v_, s)][II] for v_ in [u_; othervars]]
@@ -287,6 +300,7 @@ function boundary_value_maps(
         u__ = boundary.u2
         x__ = boundary.x2
         otheru = depvar(u__, s)
+        check_interface_layout(s, boundary, j)
 
         is = [II[i] for i in setdiff(1:length(II), [j])]
         j = x2i(s, otheru, x__)
@@ -296,9 +310,9 @@ function boundary_value_maps(
 
         otherderivmaps = [
             (Differential(x__)^d)(u__) => central_difference(
-                    derivweights.map[Differential(x__)^d], II, s,
-                    [], (x2i(s, otheru, x__), x__), otheru, ufunc
-                )
+                derivweights.map[Differential(x__)^d], II, s,
+                [], (x2i(s, otheru, x__), x__), otheru, ufunc
+            )
                 for d in derivweights.orders[x__]
         ]
         otherbcmaps = [u__ => s.discvars[otheru][II]]
@@ -348,7 +362,7 @@ function generate_extrap_eqs!(disc_state, pde, u, s, derivweights, interiormap, 
         I1 = unitindex(length(args), j)
         bs = bcmap[operation(u)][x]
         haslower, hasupper = haslowerupper(bs, x)
-        while ninterp >= vlower[j]
+        while lowerextents[j] > 0 && ninterp >= vlower[j]
             if haslower
                 break
             end
@@ -362,7 +376,7 @@ function generate_extrap_eqs!(disc_state, pde, u, s, derivweights, interiormap, 
             ninterp = ninterp - 1
         end
         ninterp = upperextents[j] - vupper[j]
-        while ninterp >= vupper[j]
+        while upperextents[j] > 0 && ninterp >= vupper[j]
             if hasupper
                 break
             end

@@ -19,24 +19,24 @@ function BoundaryInterpolatorExtrapolator(approximation_order::Int, dx::T) where
     ) # Not defined on the interior
     _low_boundary_coefs = SVector{boundary_stencil_length, T}[
         convert(
-                SVector{
-                    boundary_stencil_length,
-                    T,
-                },
-                insert(
-                    calculate_weights(
-                        0,
-                        oneunit(T) *
+            SVector{
+                boundary_stencil_length,
+                T,
+            },
+            insert(
+                calculate_weights(
+                    0,
+                    oneunit(T) *
                         x0,
-                        remove(
-                            left_boundary_x,
-                            x0
-                        )
-                    ),
-                    i,
-                    zero(T)
-                )
+                    remove(
+                        left_boundary_x,
+                        x0
+                    )
+                ),
+                i,
+                zero(T)
             )
+        )
             for (i, x0) in
             enumerate(L_boundary_deriv_spots)
     ]
@@ -82,6 +82,9 @@ function BoundaryInterpolatorExtrapolator(
     boundary_stencil_length = approximation_order
     boundary_point_count = endpoint = div(stencil_length, 2)
     len = length(x)
+    if len < boundary_stencil_length + 1
+        throw(ArgumentError("grid has $len points, but the boundary extrapolation stencil needs at least $(boundary_stencil_length + 1). Provide a finer grid for this variable."))
+    end
     dx = [x[i + 1] - x[i] for i in 1:(length(x) - 1)]
     interior_x = (endpoint + 1):(len - endpoint)
     low_boundary_x = [zero(T); cumsum(dx[1:(boundary_stencil_length - 1)])]
@@ -89,65 +92,65 @@ function BoundaryInterpolatorExtrapolator(
     # Because it's a N x (N+2) operator, the last stencil on the sides are the [b,0,x,x,x,x] stencils, not the [0,x,x,x,x,x] stencils, since we're never solving for the derivative at the boundary point.
     stencil_coefs = stencil_coefs = [
         convert(
-                SVector{stencil_length, T},
-                insert(
-                    calculate_weights(
-                        0, x[i],
-                        remove(
-                            x[(i - endpoint):(i + endpoint)],
-                            x[i]
-                        )
-                    ),
-                    midpoint,
-                    zero(T)
-                )
+            SVector{stencil_length, T},
+            insert(
+                calculate_weights(
+                    0, x[i],
+                    remove(
+                        x[(i - endpoint):(i + endpoint)],
+                        x[i]
+                    )
+                ),
+                midpoint,
+                zero(T)
             )
+        )
             for i in interior_x
     ]
 
     low_boundary_coefs = SVector{boundary_stencil_length, T}[
         convert(
-                SVector{
-                    boundary_stencil_length,
-                    T,
-                },
-                insert(
-                    calculate_weights(
-                        0,
-                        low_boundary_x[i + 1],
-                        remove(
-                            low_boundary_x,
-                            low_boundary_x[i + 1]
-                        )
-                    ),
-                    i + 1,
-                    zero(T)
-                )
+            SVector{
+                boundary_stencil_length,
+                T,
+            },
+            insert(
+                calculate_weights(
+                    0,
+                    low_boundary_x[i + 1],
+                    remove(
+                        low_boundary_x,
+                        low_boundary_x[i + 1]
+                    )
+                ),
+                i + 1,
+                zero(T)
             )
+        )
             for i in
             0:(boundary_point_count - 1)
     ]
 
     high_boundary_coefs = SVector{boundary_stencil_length, T}[
         convert(
-                SVector{
-                    boundary_stencil_length,
-                    T,
-                },
-                insert(
-                    calculate_weights(
-                        0,
-                        high_boundary_x[end - i],
-                        remove(
-                            high_boundary_x,
-                            high_boundary_x[end - i]
-                        )
-                    ),
-                    length(high_boundary_x) -
+            SVector{
+                boundary_stencil_length,
+                T,
+            },
+            insert(
+                calculate_weights(
+                    0,
+                    high_boundary_x[end - i],
+                    remove(
+                        high_boundary_x,
+                        high_boundary_x[end - i]
+                    )
+                ),
+                length(high_boundary_x) -
                     i,
-                    zero(T)
-                )
+                zero(T)
             )
+        )
             for i in
             0:(boundary_point_count - 1)
     ]
