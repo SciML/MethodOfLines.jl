@@ -79,6 +79,9 @@ run_tests(;
             @safetestset "Undiscretized derivative error" begin
                 include(joinpath(@__DIR__, "Components", "undiscretized_derivative.jl"))
             end
+            @safetestset "Spatial derivative of an expression" begin
+                include(joinpath(@__DIR__, "Components", "derivative_of_expression.jl"))
+            end
             @safetestset "Zero-extent BC extrapolation on small grids" begin
                 include(joinpath(@__DIR__, "Components", "bc_extrap_zero_extent.jl"))
             end
