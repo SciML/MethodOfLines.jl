@@ -43,24 +43,19 @@ function MethodOfLines.fast_spectral_operator(spec::FourierCollocation, grid, d,
 end
 
 # Plans and buffers for one array size and axis: the forward plan, the inverse plan and
-# the mode-space buffer. Shared across calls, so not safe for concurrent evaluation.
-function fft_workspace!(op::FourierFFTDerivative, X, J)
-    return get!(op.plans, (size(X), J)) do
-        p = plan_rfft(X, J)
-        Xh = p * X
-        (p, plan_irfft(Xh, op.n, J), Xh)
-    end
+# the mode-space buffer.
+function fft_workspace(op::FourierFFTDerivative, X, J)
+    p = plan_rfft(X, J)
+    Xh = p * X
+    return (p, plan_irfft(Xh, op.n, J), Xh)
 end
 
-function MethodOfLines.apply_along(
-        op::FourierFFTDerivative{T}, X::AbstractArray{T, N}, ::Val{J}
+function fft_apply_along!(
+        Y, op::FourierFFTDerivative, X::AbstractArray{T, N}, ::Val{J}, (p, pinv, Xh)
     ) where {T, N, J}
-    size(X, J) == op.n || return apply_along(op.mat, X, Val(J))
-    p, pinv, Xh = fft_workspace!(op, X, J)
     mul!(Xh, p, X)
     shape = ntuple(i -> i == J ? length(op.mult) : 1, N)
     Xh .*= reshape(op.mult, shape)
-    Y = similar(X)
     mul!(Y, pinv, Xh)
     return Y
 end
@@ -114,15 +109,12 @@ function even_extension!(V, X, J)
 end
 
 # Plan and buffers for one array size and axis: the extension `V`, its transform `U`,
-# the coefficient array `A` and two lines for the recurrence. Shared across calls, so
-# not safe for concurrent evaluation.
-function fft_workspace!(op::ChebyshevFFTDerivative{T}, X::AbstractArray{T, N}, J) where {T, N}
-    return get!(op.plans, (size(X), J)) do
-        sz = size(X)
-        V = zeros(T, ntuple(i -> i == J ? 2 * (sz[J] - 1) : sz[i], N))
-        p = plan_rfft(V, J)
-        (p, V, p * V, zeros(T, sz), zeros(T, sz[J]), zeros(T, sz[J]))
-    end
+# the coefficient array `A` and two lines for the recurrence.
+function fft_workspace(op::ChebyshevFFTDerivative{T}, X::AbstractArray{T, N}, J) where {T, N}
+    sz = size(X)
+    V = zeros(T, ntuple(i -> i == J ? 2 * (sz[J] - 1) : sz[i], N))
+    p = plan_rfft(V, J)
+    return (p, V, p * V, zeros(T, sz), zeros(T, sz[J]), zeros(T, sz[J]))
 end
 
 # Coefficients of the derivative of `a`, both in the double-prime convention (first
@@ -158,19 +150,46 @@ function chebyshev_derivative_coefficients!(A::AbstractArray, J, order, line, tm
     return A
 end
 
-function MethodOfLines.apply_along(
-        op::ChebyshevFFTDerivative{T}, X::AbstractArray{T, N}, ::Val{J}
-    ) where {T, N, J}
-    size(X, J) == op.n || return apply_along(op.mat, X, Val(J))
-    p, V, U, A, line, tmp = fft_workspace!(op, X, J)
+function fft_apply_along!(
+        Y, op::ChebyshevFFTDerivative, X, ::Val{J}, (p, V, U, A, line, tmp)
+    ) where {J}
     even_extension!(V, X, J)
     mul!(U, p, V)
     A .= real.(U) ./ (op.n - 1)
     chebyshev_derivative_coefficients!(A, J, op.order, line, tmp)
     even_extension!(V, A, J)
     mul!(U, p, V)
-    Y = similar(X)
     Y .= real.(U) .* (op.scale / 2)
+    return Y
+end
+
+# Workspaces (plans and buffers) are pooled in `op.plans` per array size and axis. A call
+# checks one out and returns it when done, so concurrent calls, on any thread, never share
+# one; a call that throws drops its workspace. The lock also serializes plan creation,
+# which not every backend makes thread-safe.
+const POOL_LOCK = ReentrantLock()
+
+function checkout_workspace!(op, X, J)
+    return Base.@lock POOL_LOCK begin
+        pool = get!(Vector{Any}, op.plans, (size(X), J))
+        isempty(pool) ? fft_workspace(op, X, J) : pop!(pool)
+    end
+end
+
+# `@nospecialize` keeps the workspace in the box it came out of the pool in.
+function return_workspace!(op, X, J, @nospecialize(workspace))
+    Base.@lock POOL_LOCK push!(op.plans[(size(X), J)], workspace)
+    return nothing
+end
+
+function MethodOfLines.apply_along(
+        op::Union{FourierFFTDerivative{T}, ChebyshevFFTDerivative{T}}, X::AbstractArray{T},
+        ::Val{J}
+    ) where {T, J}
+    size(X, J) == op.n || return apply_along(op.mat, X, Val(J))
+    workspace = checkout_workspace!(op, X, J)
+    Y = fft_apply_along!(similar(X), op, X, Val(J), workspace)
+    return_workspace!(op, X, J, workspace)
     return Y
 end
 

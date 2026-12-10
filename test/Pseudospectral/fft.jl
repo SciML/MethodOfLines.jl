@@ -133,3 +133,25 @@ end
     # alias index of the periodic direction excluded, as in the 2D test
     @test norm(usol[:, :, :, 2:end] - exact[:, :, :, 2:end], Inf) < 1.0e-6
 end
+
+# CI runs this group with several threads (test_groups.toml); on one thread the tasks
+# do not interleave inside a call, so the test then passes trivially.
+@testset "FFT operators are safe for concurrent calls" begin
+    for spec in (FourierCollocation(16), ChebyshevCollocation(17))
+        N = spec.n
+        grid = MOL.spectral_grid(spec, -3.0, 5.0)
+        op = MOL.fast_spectral_operator(spec, grid, 2, MOL.spectral_diff_matrix(spec, grid, 2))
+        inputs = vcat(
+            [(randn(N), Val(1)) for _ in 1:8], [(randn(N, 6), Val(1)) for _ in 1:8],
+            [(randn(6, N), Val(2)) for _ in 1:8]
+        )
+        refs = [MOL.apply_along(op, X, J) for (X, J) in inputs]
+        tasks = map(eachindex(inputs)) do i
+            Threads.@spawn begin
+                X, J = inputs[i]
+                count(_ -> !isapprox(MOL.apply_along(op, X, J), refs[i]; rtol = 1.0e-12), 1:500)
+            end
+        end
+        @test sum(fetch, tasks) == 0
+    end
+end
