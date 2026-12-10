@@ -90,8 +90,7 @@ function trapezoid_node_weights(dx::AbstractVector, n::Integer)
     w[1] = dx[1] / 2
     w[n] = dx[n - 1] / 2
     @inbounds for k in 2:(n - 1)
-        # halve before adding: two gaps of a narrow integer grid can overflow
-        w[k] = dx[k - 1] / 2 + dx[k] / 2
+        w[k] = (dx[k - 1] + dx[k]) / 2
     end
     return w
 end
@@ -291,7 +290,11 @@ function _euler_integral(II, s, jx, u, ufunc, dx)
     # unit index in direction of the integral
     I1 = unitindex(ndims(u, s), j)
     Itap = [II - (m - k) * I1 for k in 1:m]
-    terms = trapezoid_node_weights(dx, m) .* ufunc(u, Itap, x)
+    # halve each gap before adding two: integer gaps can overflow, and the type that
+    # `/` gives (BigFloat for BigInt) must be kept
+    h = trapezoid_gap_weights(dx, m)
+    weights = [h[1]; h[1:(end - 1)] .+ h[2:end]; h[end]]
+    terms = weights .* ufunc(u, Itap, x)
     # one n-ary add: a chain of binary `+` copies the partial sum at every node
     return Num(SymbolicUtils.add_worker(SymbolicUtils.SymReal, map(safe_unwrap, terms)))
 end

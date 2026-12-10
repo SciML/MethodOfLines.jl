@@ -1,5 +1,6 @@
 using MethodOfLines, ModelingToolkit, LinearAlgebra, Test, OrdinaryDiffEq, DomainSets
 import NonlinearSolve
+using Symbolics: Symbolics
 
 @testset "Test 00: Test simple integration case (0 .. x), no transformation" begin
     # test integrals
@@ -208,9 +209,28 @@ end
     end
 end
 
-@testset "Test 04: Trapezoid weights on a narrow integer grid" begin
-    # adjacent gaps of 90 sum past `typemax(Int8)`
-    gaps = diff(Int8[-120, -100, -10, 80, 120])
+@testset "Test 04: Pointwise running integral on integer grids" begin
+    @parameters x
+    @variables u(..)
+    @named pde_system = PDESystem(
+        [u(x) ~ 0], [u(0) ~ 0], [x ∈ Interval(0.0, 1.0)], [x], [u(x)]
+    )
+    disc = MOLFiniteDifference([x => 0.25], nothing)
+    s = MethodOfLines.construct_discrete_space(
+        MethodOfLines.VariableMap(pde_system, disc), disc
+    )
+    v = only(keys(s.discvars))
+    # integral up to the last sample, over the gaps of `grid`
+    function integral(grid, samples)
+        ufunc(u, I, x) = [Num(samples[i[1]]) for i in I]
+        II = CartesianIndex(length(samples))
+        return Symbolics.value(
+            MethodOfLines._euler_integral(II, s, (1, x), v, ufunc, diff(grid))
+        )
+    end
 
-    @test MethodOfLines.trapezoid_node_weights(gaps, 5) == [10, 55, 90, 65, 20]
+    # adjacent gaps of 90 sum past `typemax(Int8)`
+    @test integral(Int8[-120, -100, -10, 80], [1, 1, 1, 1]) == 200
+    # the weights 2^53 and 2^53 + 1 are the same `Float64`
+    @test integral(BigInt[0, big(2)^54, big(2)^54 + 2], [1, -1, 0]) == -1
 end
