@@ -337,7 +337,7 @@ end
     @test SciMLBase.wrap_sol(full.sol)[u(t, x)] == solve(prob)[u(t, x)]
 end
 
-@testset "Test 15: saved states of unequal length are padded with zeros" begin
+@testset "Test 15: saved states of unequal length are read as `sol[i, :]` reads them" begin
     @parameters t x
     @variables u(..)
     Dt = Differential(t)
@@ -350,18 +350,26 @@ end
     sol = solve(prob; saveat = 0.5)
     raw = sol.original_sol
     n = length(prob.u0)
-    wrapped_field(states) = SciMLBase.wrap_sol(
-        SciMLBase.build_solution(
-            raw.prob, raw.alg, raw.t, states;
-            retcode = raw.retcode, calculate_error = false, wrap = Val(false)
-        ),
-        sol.disc_data
-    )[u(t, x)]
+    solution(states) = SciMLBase.build_solution(
+        raw.prob, raw.alg, raw.t, states;
+        retcode = raw.retcode, calculate_error = false, wrap = Val(false)
+    )
+    wrapped_field(states) = SciMLBase.wrap_sol(solution(states), sol.disc_data)[u(t, x)]
 
-    # Each state holds its own indices, so the point that reads state `n` is identifiable.
+    # Each state holds its own indices, so a grid value names the state entry it reads.
     states = [collect(1.0:n) for _ in raw.t]
-    expected = wrapped_field(states)
-    replace!(view(expected, length(raw.t), :), n => 0.0)
+    indices = Int.(wrapped_field(states))
     pop!(states[end])
-    @test wrapped_field(states) == expected
+    # RecursiveArrayTools 4.6 pads the short state with zero; earlier versions throw.
+    reference = try
+        [solution(states)[i, :] for i in 1:n]
+    catch err
+        err
+    end
+    if reference isa Exception
+        @test_throws typeof(reference) wrapped_field(states)
+    else
+        @test wrapped_field(states) ==
+            [reference[indices[I]][I[1]] for I in CartesianIndices(indices)]
+    end
 end

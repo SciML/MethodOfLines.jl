@@ -72,8 +72,8 @@ function SciMLBase.PDETimeSeriesSolution(
                     array_observed_solution(hostsol, discu, ModelingToolkitBase.observed(odesys)) :
                     nothing
                 # When every grid point is an unknown, `solu` stays `nothing` and `out` is
-                # filled straight from the saved states. States of unequal length need the
-                # zero padding of `hostsol[i, :]`.
+                # filled straight from the saved states. States of unequal length are left to
+                # `hostsol[i, :]`, which pads or throws depending on RecursiveArrayTools.
                 if solu === nothing &&
                         (any(isnothing, idxs) || !allequal(length(v) for v in hostsol.u))
                     solu = map(i -> i === nothing ? T[] : hostsol[i, :], idxs)
