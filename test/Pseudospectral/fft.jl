@@ -34,6 +34,16 @@ const MOL = MethodOfLines
         # element types without a plan (dual numbers) go through the matrix
         @test norm(MOL.apply_along(op, big.(v), Val(1)) - D * v, Inf) < tol
     end
+    # order zero is the identity, Nyquist mode included
+    spec = FourierCollocation(8)
+    grid = MOL.spectral_grid(spec, 0.0, 1.0)
+    op = MOL.fast_spectral_operator(spec, grid, 0, MOL.spectral_diff_matrix(spec, grid, 0))
+    v = [(-1.0)^i for i in 1:8]
+    @test MOL.apply_along(op, v, Val(1)) ≈ v
+    # a multiplier that overflows the element type leaves the dense matrix in charge
+    grid = MOL.spectral_grid(spec, 0.0f0, 8.0f-6)
+    D = MOL.spectral_diff_matrix(spec, grid, 6)
+    @test MOL.fast_spectral_operator(spec, grid, 6, D) === nothing
     # exact for a polynomial of the interpolant's degree
     spec = ChebyshevCollocation(12)
     grid = MOL.spectral_grid(spec, -1.0, 1.0)

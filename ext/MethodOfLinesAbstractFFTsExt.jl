@@ -39,6 +39,8 @@ function MethodOfLines.fast_spectral_operator(spec::FourierCollocation, grid, d,
     k = (2 * T(π) / L) .* (0:(n ÷ 2))
     mult = (im .* k) .^ d
     iseven(n) && isodd(d) && (mult[end] = 0)
+    # a multiplier can overflow where the dense entries, a factor `n` smaller, do not
+    all(isfinite, mult) || return nothing
     return FourierFFTDerivative{T, typeof(mat)}(n, mult, mat, Dict{Any, Any}())
 end
 

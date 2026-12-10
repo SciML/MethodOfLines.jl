@@ -90,6 +90,17 @@ end
     end
 end
 
+@testset "Fourier Nyquist term at order zero and near overflow" begin
+    grid = MOL.spectral_grid(FourierCollocation(8), 0.0, 1.0)
+    @test MOL.spectral_diff_matrix(FourierCollocation(8), grid, 0) == I
+    # (πN/L)^6 overflows Float32, but the matrix entries, a factor N smaller, do not
+    grid32 = MOL.spectral_grid(FourierCollocation(8), 0.0f0, 8.0f-6)
+    D = MOL.spectral_diff_matrix(FourierCollocation(8), grid32, 6)
+    ref = MOL.spectral_diff_matrix(FourierCollocation(8), Float64.(grid32), 6)
+    @test all(isfinite, D)
+    @test maximum(abs, D - ref) < 1.0e-5 * maximum(abs, ref)
+end
+
 @testset "Array form: equation count is independent of resolution" begin
     @parameters t x y
     @variables u(..)
