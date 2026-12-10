@@ -350,7 +350,7 @@ function discretize_equation_array_form(
             mixedterms, bcmap, depvars; eqvar
         )
     end
-    frame = setdiff(vec(collect(interior)), vec(collect(core)))
+    frame = collect(Iterators.filter(!in(core), vec(interior)))
     points = vcat(map(rs -> CartesianIndex(map(first, rs)), single), frame)
     return vcat(core_eqs, array_lift_equations(map(point_equation, points), s))
 end

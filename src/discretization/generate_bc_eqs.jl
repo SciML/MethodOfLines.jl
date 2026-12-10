@@ -356,7 +356,8 @@ function generate_extrap_eqs!(disc_state, pde, u, s, derivweights, interiormap, 
     vupper = interiormap.upper[pde]
     ufunc(u, I, x) = s.discvars[u][I]
 
-    eqmap = [[] for _ in CartesianIndices(s.discvars[u])]
+    # only the points that get an extrapolation, so the cost does not scale with the grid
+    eqmap = Dict{CartesianIndex{length(args)}, Vector{Any}}()
     for (j, x) in enumerate(args)
         ninterp = lowerextents[j] - vlower[j]
         I1 = unitindex(length(args), j)
@@ -371,7 +372,7 @@ function generate_extrap_eqs!(disc_state, pde, u, s, derivweights, interiormap, 
                     derivweights.boundary[x], Il, s,
                     filter_interfaces(bcmap[operation(u)][x]), (j, x), u, ufunc
                 )
-                push!(eqmap[Il], expr)
+                push!(get!(Vector{Any}, eqmap, Il), expr)
             end
             ninterp = ninterp - 1
         end
@@ -385,17 +386,16 @@ function generate_extrap_eqs!(disc_state, pde, u, s, derivweights, interiormap, 
                     derivweights.boundary[x], Iu, s,
                     filter_interfaces(bcmap[operation(u)][x]), (j, x), u, ufunc
                 )
-                push!(eqmap[Iu], expr)
+                push!(get!(Vector{Any}, eqmap, Iu), expr)
             end
             ninterp = ninterp - 1
         end
     end
     # Overlap handling
-    for II in setdiff(collect(CartesianIndices(eqmap)), interiormap.I[pde])
+    for II in sort!(collect(keys(eqmap)))
+        II in interiormap.I[pde] && continue
         rhss = eqmap[II]
-        if length(rhss) == 0
-            continue
-        elseif length(rhss) == 1
+        if length(rhss) == 1
             push!(disc_state.bceqs, s.discvars[u][II] ~ rhss[1])
         else
             n = length(rhss)
