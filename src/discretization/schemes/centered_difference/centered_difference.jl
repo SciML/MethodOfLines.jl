@@ -111,12 +111,12 @@ function generate_cartesian_rules(
     )
     placeholder = []
     for u in depvars
-        for x in xs
+        # a time-only variable has no spatial derivatives
+        for x in ivs(u, s)
             j = x2i(s, u, x)
             jx = (j, x)
             bs = filter_interfaces(bcmap[operation(u)][x])
             for d in odd_orders
-                ndims(u, s) == 0 && return 0
                 # unit index in direction of the derivative
                 I1 = unitindex(ndims(u, s), j)
 
