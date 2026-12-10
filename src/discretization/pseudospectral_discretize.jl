@@ -26,9 +26,12 @@ function PDEBase.check_boundarymap(
     bs = flatten_vardict(boundarymap)
     for b in bs
         if b isa Union{InterfaceBoundary, HigherOrderInterfaceBoundary}
-            isequal(b.x, b.x2) || throw(
+            same_var = isequal(
+                operation(safe_unwrap(b.u)), operation(safe_unwrap(b.u2))
+            )
+            (isequal(b.x, b.x2) && same_var) || throw(
                 ArgumentError(
-                    "PseudospectralDiscretization does not yet support multi-domain interface boundary conditions like $(b.eq), only same-variable periodic conditions are supported."
+                    "PseudospectralDiscretization does not yet support multi-domain or cross-variable interface boundary conditions like $(b.eq), only same-variable periodic conditions are supported."
                 )
             )
         end
@@ -37,17 +40,18 @@ function PDEBase.check_boundarymap(
         spec = discretization.dxs[x]
         for uop in keys(boundarymap)
             ubs = boundarymap[uop][x]
-            hasperiodic = any(
-                b -> b isa Union{InterfaceBoundary, HigherOrderInterfaceBoundary}, ubs
+            hasperiodic_value = any(b -> b isa InterfaceBoundary, ubs)
+            hasperiodic = hasperiodic_value || any(
+                b -> b isa HigherOrderInterfaceBoundary, ubs
             )
             hastruncating = any(
                 b -> b isa AbstractTruncatingBoundary &&
                     !(b isa Union{InterfaceBoundary, HigherOrderInterfaceBoundary}), ubs
             )
             if spec isa FourierCollocation
-                hasperiodic || throw(
+                hasperiodic_value || throw(
                     ArgumentError(
-                        "`FourierCollocation` for $x requires a periodic boundary condition `u(t, a) ~ u(t, b)` on every dependent variable in that direction; none was found for $uop."
+                        "`FourierCollocation` for $x requires a periodic value boundary condition `u(t, a) ~ u(t, b)` on every dependent variable in that direction; none was found for $uop."
                     )
                 )
                 hastruncating && throw(

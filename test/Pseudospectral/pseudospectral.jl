@@ -505,6 +505,43 @@ end
         psys4, PseudospectralDiscretization([x => FourierCollocation(8)], t)
     )
 
+    # A derivative-only periodic match without a value condition must be rejected
+    @named psys_deriv_only = PDESystem(
+        [eq], [u(0, x) ~ 0.0, Dx(u(t, 0)) ~ Dx(u(t, 1))], domains, [t, x], [u(t, x)]
+    )
+    @test_throws ArgumentError symbolic_discretize(
+        psys_deriv_only, PseudospectralDiscretization([x => FourierCollocation(8)], t)
+    )
+    @named psys_with_val = PDESystem(
+        [eq], [u(0, x) ~ 0.0, u(t, 0) ~ u(t, 1), Dx(u(t, 0)) ~ Dx(u(t, 1))],
+        domains, [t, x], [u(t, x)]
+    )
+    sys_with_val, _ = symbolic_discretize(
+        psys_with_val, PseudospectralDiscretization([x => FourierCollocation(8)], t)
+    )
+    @test !isempty(get_eqs(sys_with_val))
+
+    # Cross-field interfaces on a Fourier axis must be rejected, while separate periodic seams work
+    @variables v(..)
+    eqs_2f = [Dt(u(t, x)) ~ (Dx^2)(u(t, x)), Dt(v(t, x)) ~ (Dx^2)(v(t, x))]
+    @named psys_cross = PDESystem(
+        eqs_2f,
+        [u(0, x) ~ 0.0, v(0, x) ~ 0.0, u(t, 0) ~ v(t, 1), v(t, 0) ~ u(t, 1)],
+        domains, [t, x], [u(t, x), v(t, x)]
+    )
+    @test_throws ArgumentError symbolic_discretize(
+        psys_cross, PseudospectralDiscretization([x => FourierCollocation(8)], t)
+    )
+    @named psys_sep = PDESystem(
+        eqs_2f,
+        [u(0, x) ~ 0.0, v(0, x) ~ 0.0, u(t, 0) ~ u(t, 1), v(t, 0) ~ v(t, 1)],
+        domains, [t, x], [u(t, x), v(t, x)]
+    )
+    sys_sep, _ = symbolic_discretize(
+        psys_sep, PseudospectralDiscretization([x => FourierCollocation(8)], t)
+    )
+    @test !isempty(get_eqs(sys_sep))
+
     # A jump or scaling (e.g. antiperiodicity) in a value condition cannot be represented
     for bad_bc in (
             u(t, 0) ~ u(t, 1) + 1.0,
