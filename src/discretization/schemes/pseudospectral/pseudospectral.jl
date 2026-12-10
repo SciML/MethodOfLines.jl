@@ -106,6 +106,8 @@ end
 Differentiation matrix of order `order` for the collocation scheme `spec` on
 `grid`. Fourier directions use the explicit trigonometric-interpolant first
 derivative matrix (Trefethen, *Spectral Methods in MATLAB*) raised to `order`.
+For even `N` that matrix annihilates the Nyquist mode, so its term is added back for
+even `order`; it stays zero for odd `order`.
 Chebyshev–Lobatto directions use the Weideman–Reddy `chebdif` recursion, which
 builds every order directly with the negative-sum trick and stays finite for
 thousands of nodes. Custom grids use the maximal-stencil Fornberg weights, i.e.
@@ -168,7 +170,12 @@ function spectral_diff_matrix(spec::FourierCollocation, grid, order)
             D[i, j] = (π / L) * (-1)^k * csc(π * k / N)
         end
     end
-    return D^order
+    Dn = D^order
+    if iseven(N) && iseven(order)
+        v = [(-1)^i for i in 1:N]
+        Dn .+= (-1)^(order ÷ 2) * (N * (π / L))^order / N .* v .* v'
+    end
+    return Dn
 end
 
 """

@@ -12,7 +12,7 @@ const MOL = MethodOfLines
     for spec in (
                 FourierCollocation(16), FourierCollocation(15), ChebyshevCollocation(17),
                 ChebyshevCollocation(16),
-            ), d in 1:4
+            ), d in (1, 2, 3, 4, 6)
         N = spec.n
         grid = MOL.spectral_grid(spec, -3.0, 5.0)
         D = MOL.spectral_diff_matrix(spec, grid, d)
@@ -40,6 +40,29 @@ const MOL = MethodOfLines
     D = MOL.spectral_diff_matrix(spec, grid, 2)
     op = MOL.fast_spectral_operator(spec, grid, 2, D)
     @test MOL.apply_along(op, grid .^ 11, Val(1)) ≈ 110 .* grid .^ 9 atol = 1.0e-9
+end
+
+@testset "Fourier diffusion damps the Nyquist mode" begin
+    @parameters t x
+    @variables u(..)
+    N = 8
+    eq = Differential(t)(u(t, x)) ~ (Differential(x)^2)(u(t, x))
+    bcs = [u(0, x) ~ cos(4x), u(t, 0) ~ u(t, 2π)]
+    domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 2π)]
+    @named pdesys = PDESystem(eq, bcs, domains, [t, x], [u(t, x)])
+    for fft in (false, true)
+        disc = PseudospectralDiscretization([x => FourierCollocation(N; fft)], t)
+        sys, _ = symbolic_discretize(pdesys, disc)
+        @test occursin("FourierFFTDerivative", string(get_eqs(sys)[1])) == fft
+        prob = discretize(pdesys, disc)
+        du = -16 .* prob.u0
+        res = similar(du)
+        prob.f(res, du, prob.u0, prob.p, 0.0)
+        @test norm(res, Inf) < 1.0e-10
+        sol = solve(prob; abstol = 1.0e-10, reltol = 1.0e-10)
+        @test successful_retcode(sol)
+        @test sol[u(t, x)][end, :] ≈ exp(-16) .* cos.(4 .* sol[x]) atol = 1.0e-8
+    end
 end
 
 @testset "Chebyshev heat equation with FFT derivatives" begin

@@ -68,6 +68,28 @@ end
     end
 end
 
+@testset "Fourier derivatives of the Nyquist mode" begin
+    # For even N the Nyquist mode cos(πN (x - a) / L) keeps its even derivatives;
+    # its odd derivatives vanish on the nodes.
+    for T in (Float32, Float64, BigFloat), N in (8, 16), (a, L) in ((0, 2 * T(π)), (-3, 8), (0, 1))
+        grid = MOL.spectral_grid(FourierCollocation(N), T(a), T(a + L))
+        v = T[(-1)^i for i in 0:(N - 1)]
+        k = N * (T(π) / (grid[end] - grid[1]))
+        # the first-derivative matrix is only Float64 accurate for BigFloat grids
+        tol = 200 * max(eps(T), eps(Float64))
+        for d in (1, 2, 3, 4, 6)
+            D = MOL.spectral_diff_matrix(FourierCollocation(N), grid, d)
+            @test eltype(D) == T
+            exact = iseven(d) ? (-1)^(d ÷ 2) * k^d .* v : zero(v)
+            @test norm(D * v - exact, Inf) < tol * k^d
+            # the resolved modes are unchanged
+            ξ = 2 * T(π) / N .* (0:(N - 1))
+            κ = 2 * T(π) / (grid[end] - grid[1])
+            @test norm(D * cos.(ξ) - κ^d .* cos.(ξ .+ d * T(π) / 2), Inf) < tol * k^d
+        end
+    end
+end
+
 @testset "Array form: equation count is independent of resolution" begin
     @parameters t x y
     @variables u(..)
