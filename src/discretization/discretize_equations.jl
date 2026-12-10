@@ -3901,11 +3901,11 @@ e.g. `Dx(Dy(u))`. Only such stencils read the corner points of a grid, so only t
 the corners need values (see `array_corner_extrapolation`).
 """
 function has_mixed_derivative(interiormap, s)
-    for eq in keys(interiormap.var)
-        contains_mixed_derivative(eq.lhs, s.x̄) && return true
-        contains_mixed_derivative(eq.rhs, s.x̄) && return true
-    end
-    return false
+    return any(eq -> has_mixed_derivative(eq, s), keys(interiormap.var))
+end
+
+function has_mixed_derivative(eq::Equation, s)
+    return contains_mixed_derivative(eq.lhs, s.x̄) || contains_mixed_derivative(eq.rhs, s.x̄)
 end
 
 # Whether `op` differentiates in one of the spatial variables `xs`

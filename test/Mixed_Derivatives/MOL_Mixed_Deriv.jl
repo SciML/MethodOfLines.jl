@@ -174,6 +174,41 @@ end
     @test maximum(abs, (solu .- exact)[2:(end - 1), 2:(end - 1)]) < sqrt(eps(Float64))
 end
 
+# The pointwise path only builds mixed derivative rules for equations that contain one, so
+# every way of writing one has to be detected. Stationary systems are discretized pointwise.
+@testset "Mixed derivative detection" begin
+    @parameters x y
+    @variables u(..)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    U = u(x, y)
+
+    domain = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    bcs = [u(0, y) ~ 0, u(1, y) ~ y, u(x, 0) ~ 0, u(x, 1) ~ x]
+    disc = MOLFiniteDifference([x => 8, y => 8], approx_order = 2)
+    function discretized_derivatives(eq)
+        @named pdesys = PDESystem(eq, bcs, domain, [x, y], [U])
+        sys, _ = symbolic_discretize(pdesys, disc)
+        return count(e -> occursin("Differential", string(e)), equations(sys))
+    end
+
+    mixed = [
+        Dx(Dy(U)),
+        Dy(Dx(U)),
+        (Dx * Dy)(U),
+        (Dx^2 * Dy)(U),
+        (Dx * Dy^2)(U),
+        (Dx^2 * Dy^2)(U),
+        x * y * Dx(Dy(U)),
+        U * Dy(Dx(U)),
+        sin(1 + Dx(Dy(U))^2),
+    ]
+    @testset "$term" for term in mixed
+        @test discretized_derivatives((Dx^2)(U) + (Dy^2)(U) + term ~ 1) == 0
+        @test discretized_derivatives((Dx^2)(U) + (Dy^2)(U) ~ term) == 0
+    end
+end
+
 @testset "Wave Equation u_tt ~ u_xx" begin
     @parameters t x
     @variables u(..)
