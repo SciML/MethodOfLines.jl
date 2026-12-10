@@ -44,6 +44,11 @@ const MOL = MethodOfLines
     grid = MOL.spectral_grid(spec, 0.0f0, 8.0f-6)
     D = MOL.spectral_diff_matrix(spec, grid, 6)
     @test MOL.fast_spectral_operator(spec, grid, 6, D) === nothing
+    # likewise when only the unnormalized transform, `n` times larger, would overflow
+    grid = MOL.spectral_grid(spec, 0.0f0, 1.0f-5)
+    D = MOL.spectral_diff_matrix(spec, grid, 6)
+    @test all(isfinite, D * Float32.(v))
+    @test MOL.fast_spectral_operator(spec, grid, 6, D) === nothing
     # exact for a polynomial of the interpolant's degree
     spec = ChebyshevCollocation(12)
     grid = MOL.spectral_grid(spec, -1.0, 1.0)
