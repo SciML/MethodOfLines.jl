@@ -207,3 +207,10 @@ end
         @test sol[cumuSum(x)] ≈ trapezoid atol = 1.0e-10
     end
 end
+
+@testset "Test 04: Trapezoid weights on a narrow integer grid" begin
+    # adjacent gaps of 90 sum past `typemax(Int8)`
+    gaps = diff(Int8[-120, -100, -10, 80, 120])
+
+    @test MethodOfLines.trapezoid_node_weights(gaps, 5) == [10, 55, 90, 65, 20]
+end

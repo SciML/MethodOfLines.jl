@@ -90,7 +90,8 @@ function trapezoid_node_weights(dx::AbstractVector, n::Integer)
     w[1] = dx[1] / 2
     w[n] = dx[n - 1] / 2
     @inbounds for k in 2:(n - 1)
-        w[k] = (dx[k - 1] + dx[k]) / 2
+        # halve before adding: two gaps of a narrow integer grid can overflow
+        w[k] = dx[k - 1] / 2 + dx[k] / 2
     end
     return w
 end
