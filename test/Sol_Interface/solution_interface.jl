@@ -336,3 +336,32 @@ end
     solve!(full)
     @test SciMLBase.wrap_sol(full.sol)[u(t, x)] == solve(prob)[u(t, x)]
 end
+
+@testset "Test 15: saved states of unequal length are padded with zeros" begin
+    @parameters t x
+    @variables u(..)
+    Dt = Differential(t)
+    Dxx = Differential(x)^2
+    eq = Dt(u(t, x)) ~ Dxx(u(t, x))
+    bcs = [u(0, x) ~ sin(pi * x), u(t, 0) ~ 0.0, u(t, 1) ~ 0.0]
+    domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)]
+    @named pdesys = PDESystem(eq, bcs, domains, [t, x], [u(t, x)])
+    prob = discretize(pdesys, MOLFiniteDifference([x => 10], t))
+    sol = solve(prob; saveat = 0.5)
+    raw = sol.original_sol
+    n = length(prob.u0)
+    wrapped_field(states) = SciMLBase.wrap_sol(
+        SciMLBase.build_solution(
+            raw.prob, raw.alg, raw.t, states;
+            retcode = raw.retcode, calculate_error = false, wrap = Val(false)
+        ),
+        sol.disc_data
+    )[u(t, x)]
+
+    # Each state holds its own indices, so the point that reads state `n` is identifiable.
+    states = [collect(1.0:n) for _ in raw.t]
+    expected = wrapped_field(states)
+    replace!(view(expected, length(raw.t), :), n => 0.0)
+    pop!(states[end])
+    @test wrapped_field(states) == expected
+end

@@ -72,13 +72,17 @@ function SciMLBase.PDETimeSeriesSolution(
                     array_observed_solution(hostsol, discu, ModelingToolkitBase.observed(odesys)) :
                     nothing
                 # When every grid point is an unknown, `solu` stays `nothing` and `out` is
-                # filled straight from the saved states.
-                if solu === nothing && any(isnothing, idxs)
+                # filled straight from the saved states. States of unequal length need the
+                # zero padding of `hostsol[i, :]`.
+                if solu === nothing &&
+                        (any(isnothing, idxs) || !allequal(length(v) for v in hostsol.u))
                     solu = map(i -> i === nothing ? T[] : hostsol[i, :], idxs)
                     obs = findall(isnothing, idxs)
-                    obsvals = grid_observed_values(hostsol, discu, obs)
-                    for (k, I) in enumerate(obs)
-                        solu[I] = getindex.(obsvals, k)
+                    if !isempty(obs)
+                        obsvals = grid_observed_values(hostsol, discu, obs)
+                        for (k, I) in enumerate(obs)
+                            solu[I] = getindex.(obsvals, k)
+                        end
                     end
                 end
                 # Correct placement of time axis
