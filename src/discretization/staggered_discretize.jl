@@ -1,10 +1,15 @@
 function SciMLBase.discretize(
         pdesys::PDESystem,
-        discretization::MOLFiniteDifference{G},
-        analytic = nothing, kwargs...
+        discretization::MOLFiniteDifference{G};
+        analytic = nothing, checks = true, fallback = true, kwargs...
     ) where {G <: StaggeredGrid}
     reject_point_ports(pdesys, "discretize")
-    sys, tspan = SciMLBase.symbolic_discretize(pdesys, discretization)
+    sys, tspan = SciMLBase.symbolic_discretize(pdesys, discretization; checks)
+    # As in the generic method, `analytic` needs the compiled `ODEFunction`. `fallback` is
+    # accepted for the same signature: no `DAEProblem` is tried here to fall back from.
+    if analytic !== nothing && tspan !== nothing
+        return _ode_problem(sys, tspan, pdesys, discretization; analytic, kwargs...)
+    end
     return try
         simpsys = mtkcompile(sys)
         if tspan === nothing

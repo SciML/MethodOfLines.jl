@@ -485,6 +485,24 @@ counting_callback(n) = DiscreteCallback(
     @test sol[eq.lhs] == sol[eq.rhs]
 end
 
+@testset "Keywords to discretize reach the SplitODEProblem" begin
+    pdesys, disc = coarse_wave()
+    n = Ref(0)
+    prob = discretize(pdesys, disc; saveat = 0.1, callback = counting_callback(n))
+    @test prob.f isa SplitFunction
+    sol = solve(prob, SplitEuler(), dt = 0.01)
+    @test sol.t ≈ 0:0.1:1
+    @test n[] > 0
+
+    nref = Ref(0)
+    ref = solve(
+        discretize(pdesys, disc), SplitEuler(), dt = 0.01, saveat = 0.1,
+        callback = counting_callback(nref)
+    )
+    @test n[] == nref[]
+    @test sol.u == ref.u
+end
+
 @testset "Edge aligned points sit half a step past the grid points" begin
     pdesys, disc, vars = maxwell_drude(
         (E, H, J, t, x, L) -> [
