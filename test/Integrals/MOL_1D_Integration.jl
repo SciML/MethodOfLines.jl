@@ -1,4 +1,5 @@
 using MethodOfLines, ModelingToolkit, LinearAlgebra, Test, OrdinaryDiffEq, DomainSets
+import NonlinearSolve
 
 @testset "Test 00: Test simple integration case (0 .. x), no transformation" begin
     # test integrals
@@ -180,4 +181,29 @@ end
     # exact = [asf(t_, 3.0) - asf(t_, 0.5) for t_ in tdisc]
 
     # @test cumuSumsol ≈ exact atol = 0.36
+end
+
+# A stationary system takes the pointwise running sum, which must be the trapezoid rule.
+@testset "Test 03: Stationary running integral equals the cumulative trapezoid rule" begin
+    @parameters x
+    @variables integrand(..) cumuSum(..)
+    xmax = 2.0 * pi
+    Ix = Integral(x in DomainSets.ClosedInterval(0.0, x))
+
+    eqs = [cumuSum(x) ~ Ix(integrand(x)), integrand(x) ~ cos(x)]
+    bcs = [cumuSum(0.0) ~ 0.0, integrand(0.0) ~ 1.0]
+    domains = [x ∈ Interval(0.0, xmax)]
+    @named pde_system = PDESystem(eqs, bcs, domains, [x], [integrand(x), cumuSum(x)])
+
+    @testset "$name grid" for (name, dx) in (
+            ("uniform", xmax / 32), ("nonuniform", xmax .* range(0, 1, 33) .^ 1.7),
+        )
+        prob = discretize(pde_system, MOLFiniteDifference([x => dx], nothing))
+        sol = NonlinearSolve.solve(prob, NonlinearSolve.NewtonRaphson(); abstol = 1.0e-12)
+        xs = sol[x]
+        u = cos.(xs)
+        trapezoid = cumsum([0.0; diff(xs) .* (u[1:(end - 1)] .+ u[2:end]) ./ 2])
+
+        @test sol[cumuSum(x)] ≈ trapezoid atol = 1.0e-10
+    end
 end
