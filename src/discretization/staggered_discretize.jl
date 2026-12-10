@@ -34,6 +34,14 @@ function SciMLBase.discretize(
     end
 end
 
+# The positional form of an earlier signature, kept as it was: `analytic` is ignored, and
+# further arguments, `keyword => value` pairs, are passed on as keywords.
+function SciMLBase.discretize(
+        pdesys::PDESystem, discretization::MOLFiniteDifference{G}, analytic, args...
+    ) where {G <: StaggeredGrid}
+    return SciMLBase.discretize(pdesys, discretization; args...)
+end
+
 # `f1` and `f2` hold the time derivatives of two groups that 2-colour the coupling graph
 # of the variables, as `staggered_groups` does, so that every coupled pair straddles the
 # two halves. Of each connected component, `f1` takes the colour of the variables edge

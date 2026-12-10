@@ -501,6 +501,9 @@ end
     )
     @test n[] == nref[]
     @test sol.u == ref.u
+
+    # the positional form of the earlier signature, which ignores its third argument
+    @test discretize(pdesys, disc, nothing).f isa SplitFunction
 end
 
 @testset "Edge aligned points sit half a step past the grid points" begin
