@@ -36,6 +36,17 @@ function array_observed_solution(sol, discu, observed_equations)
     return nothing
 end
 
+# Write the time series of grid point `I` into `series`.
+fill_series!(series, solu, states, idxs, I) = series .= solu[I]
+
+function fill_series!(series, ::Nothing, states, idxs, I)
+    i = idxs[I]
+    for (k, state) in zip(eachindex(series), states)
+        series[k] = state[i]
+    end
+    return series
+end
+
 function SciMLBase.PDETimeSeriesSolution(
         sol::SciMLBase.AbstractODESolution{T}, metadata::MOLMetadata
     ) where {T}
@@ -60,26 +71,26 @@ function SciMLBase.PDETimeSeriesSolution(
                 solu = all(isnothing, idxs) ?
                     array_observed_solution(hostsol, discu, ModelingToolkitBase.observed(odesys)) :
                     nothing
-                if solu === nothing
+                # When every grid point is an unknown, `solu` stays `nothing` and `out` is
+                # filled straight from the saved states.
+                if solu === nothing && any(isnothing, idxs)
                     solu = map(i -> i === nothing ? T[] : hostsol[i, :], idxs)
                     obs = findall(isnothing, idxs)
-                    if !isempty(obs)
-                        obsvals = grid_observed_values(hostsol, discu, obs)
-                        for (k, I) in enumerate(obs)
-                            solu[I] = getindex.(obsvals, k)
-                        end
+                    obsvals = grid_observed_values(hostsol, discu, obs)
+                    for (k, I) in enumerate(obs)
+                        solu[I] = getindex.(obsvals, k)
                     end
                 end
                 # Correct placement of time axis
                 if isequal(arguments(u)[1], discretespace.time)
                     out = zeros(T, length(sol.t), size(discu)...)
                     for I in CartesianIndices(discu)
-                        out[:, I] .= solu[I]
+                        fill_series!(view(out, :, I), solu, hostsol.u, idxs, I)
                     end
                 elseif isequal(arguments(u)[end], discretespace.time)
                     out = zeros(T, size(discu)..., length(sol.t))
                     for I in CartesianIndices(discu)
-                        out[I, :] .= solu[I]
+                        fill_series!(view(out, I, :), solu, hostsol.u, idxs, I)
                     end
                 else
                     error("The time variable must be the first or last argument of the dependent variable $u.")
