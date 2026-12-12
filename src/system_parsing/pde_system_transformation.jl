@@ -220,7 +220,7 @@ function create_aux_variable!(eqs, bcs, boundarymap, v, term)
         if op isa Differential
             newvar = diff2term(term)
         else
-            newvar = ex2term(term, v)
+            newvar = unwrap(ex2term(term, v))
         end
     else
         throw(ArgumentError("Term is not a tree, got $(term), this should never happen!"))
@@ -235,7 +235,10 @@ function create_aux_variable!(eqs, bcs, boundarymap, v, term)
     rule = term => newvar
 
     # apply the replacement rule to the equations and boundary conditions
-    subs_alleqs!(eqs, bcs, rule)
+    ruledict = Dict(rule)
+    for list in (eqs, bcs)
+        map!(eq -> pde_substitute(eq.lhs, ruledict) ~ pde_substitute(eq.rhs, ruledict), list, list)
+    end
 
     # add the new equation
     neweq = newvar ~ term
