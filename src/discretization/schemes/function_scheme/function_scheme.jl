@@ -1,3 +1,6 @@
+# Time argument handed to functional schemes; `nothing` for stationary systems.
+scheme_time(s) = s.time === nothing ? nothing : Num(s.time)
+
 function get_f_taps_coords(F::FunctionalScheme, II, s, bs, jx, u)
     j, x = jx
     I1 = unitindex(ndims(u, s), j)
@@ -48,7 +51,7 @@ function function_scheme(F::FunctionalScheme, II, s, bs, jx, u, ufunc)
     end
     u_disc = ufunc(u, Itap, x)
     ps = vcat(F.ps, params(s))
-    t = Num(s.time)
+    t = scheme_time(s)
     dx = s.dxs[x]
     if isempty(bs)
         itap = map(I -> I[j], Itap)

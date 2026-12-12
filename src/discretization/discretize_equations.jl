@@ -2401,7 +2401,7 @@ function array_function_scheme_trace(F, s, x, periodic)
     if dx isa Number
         xsyms = array_scheme_syms("x", length(taps))
         expr = try
-            F.interior(usyms, vcat(F.ps, params(s)), Num(s.time), xsyms, dx)
+            F.interior(usyms, vcat(F.ps, params(s)), scheme_time(s), xsyms, dx)
         catch e
             e isa InterruptException && rethrow(e)
             throw(
@@ -2423,7 +2423,7 @@ function array_function_scheme_trace(F, s, x, periodic)
         throw(ArrayFormFallback("$(F.name) advection on a nonuniform grid"))
     csyms = array_scheme_syms("c", split.nslots)
     expr = try
-        split.apply(usyms, vcat(F.ps, params(s)), Num(s.time), csyms)
+        split.apply(usyms, vcat(F.ps, params(s)), scheme_time(s), csyms)
     catch e
         e isa InterruptException && rethrow(e)
         throw(
