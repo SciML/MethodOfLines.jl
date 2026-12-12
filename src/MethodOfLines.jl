@@ -2,7 +2,8 @@ module MethodOfLines
 import LinearAlgebra
 using LinearAlgebra: I, cond, dot, diag, diagind
 import SciMLBase
-using SciMLBase: DAEProblem, NonlinearProblem, ODEFunction, ODEProblem, SplitODEProblem
+using SciMLBase: DAEProblem, NonlinearProblem, ODEFunction, ODEProblem, SplitFunction,
+    SplitODEProblem
 import DiffEqBase
 import ModelingToolkit
 using ModelingToolkit: get_unknowns,
