@@ -27,10 +27,104 @@ PDEBase.get_eqvar(im::InteriorMap, pde) = im.var[pde]
 # then we assign v to it because u is already assigned somewhere else.
 # and use the interior based on the assignment
 
+function derivative_chains!(chains, ex)
+    iscall(ex) || return chains
+    op = operation(ex)
+    if op isa Differential
+        vars = Any[]
+        order = 0
+        operand = ex
+        while iscall(operand) && operation(operand) isa Differential
+            d = operation(operand)
+            push!(vars, d.x)
+            order += d.order
+            operand = arguments(operand)[1]
+        end
+        push!(chains, (; vars, order, operand))
+        derivative_chains!(chains, operand)
+    else
+        for arg in arguments(ex)
+            derivative_chains!(chains, arg)
+        end
+    end
+    return chains
+end
+
+function contains_differential(ex)
+    iscall(ex) || return false
+    operation(ex) isa Differential && return true
+    return any(contains_differential, arguments(ex))
+end
+
+function contains_depvar_op(ex, ops)
+    iscall(ex) || return false
+    any(isequal(operation(ex)), ops) && return true
+    return any(arg -> contains_depvar_op(arg, ops), arguments(ex))
+end
+
+# Whether `ex` differentiates a connected variable along a connected axis, as the inner
+# derivative of `Dx(a(u) * Dx(u))` does.
+function contains_axis_differential(ex, axes, ops)
+    iscall(ex) || return false
+    op = operation(ex)
+    op isa Differential && any(isequal(op.x), axes) && contains_depvar_op(ex, ops) &&
+        return true
+    return any(arg -> contains_axis_differential(arg, axes, ops), arguments(ex))
+end
+
+# Orders of the derivatives of the connected variables that are built from centered
+# stencils: order above one and mixed derivatives.
+function interface_centered_orders(pdes, b)
+    ops = [operation(unwrap(b.u)), operation(unwrap(b.u2))]
+    axes = [unwrap(b.x), unwrap(b.x2)]
+    orders = Int[]
+    for pde in pdes, ex in (pde.lhs, pde.rhs)
+        for chain in derivative_chains!([], unwrap(ex))
+            any(v -> any(isequal(v), axes), chain.vars) || continue
+            contains_depvar_op(chain.operand, ops) || continue
+            if contains_axis_differential(chain.operand, axes, ops)
+                push!(orders, chain.order + 1)
+            elseif !contains_differential(chain.operand) &&
+                    (chain.order > 1 || length(unique(chain.vars)) > 1)
+                push!(orders, chain.order)
+            end
+        end
+    end
+    return sort!(unique!(orders))
+end
+
+# A scalar step that does not divide its interval makes the axis nonuniform, and the
+# centered stencils cannot be built across an interface on it.
+function scalar_step_ends_short(dx, xdomain)
+    dx isa Number && !(dx isa Integer) || return false
+    return last(xdomain[1]:dx:xdomain[2]) != xdomain[2]
+end
+
+function validate_scalar_step_cells(pdes, b, intervals, discretization)
+    intervals === nothing && return
+    short = filter(
+        x -> scalar_step_ends_short(discretization.dxs[Num(x)], intervals[x]), unique([b.x, b.x2])
+    )
+    isempty(short) && return
+    higher = interface_centered_orders(pdes, b)
+    isempty(higher) && return
+    axes_steps = join(("$x (step $(discretization.dxs[Num(x)]))" for x in short), ", ")
+    throw(
+        ArgumentError(
+            "Interface $(b.eq) connects $(b.x) and $(b.x2), but the grid of $axes_steps " *
+                "does not divide its interval, so it ends in a shorter cell and is " *
+                "nonuniform. The derivatives of order $(higher) of the connected variables " *
+                "need centered stencils that are not available across an interface on a " *
+                "nonuniform grid. Use a step that divides the interval, or an integer point count."
+        )
+    )
+end
+
 # Mismatched-grid interfaces are only coordinate-aware on the first-order (advection)
 # path via bcoord; centered/half-offset paths are not. Reject orders > 1 up front.
-function validate_interface_orders(pdes, boundarymap, discretization)
+function validate_interface_orders(pdes, boundarymap, intervals, discretization)
     for b in filter_interfaces(flatten_vardict(boundarymap))
+        validate_scalar_step_cells(pdes, b, intervals, discretization)
         mismatched_interface_dxs(b, discretization) || continue
         orders = union(d_orders(b.x, pdes), d_orders(b.x2, pdes))
         higher = filter(>(1), orders)
@@ -55,7 +149,7 @@ function PDEBase.construct_var_equation_mapping(
         discretization::MOLDiscretization
     ) where {N, M}
     @assert length(pdes) == M "There must be the same number of equations and unknowns, got $(length(pdes)) equations and $(M) unknowns"
-    validate_interface_orders(pdes, boundarymap, discretization)
+    validate_interface_orders(pdes, boundarymap, s.vars.intervals, discretization)
     m = buildmatrix(pdes, s)
     varmap = Dict(build_variable_mapping(m, s.ū, pdes))
 

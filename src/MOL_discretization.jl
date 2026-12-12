@@ -14,6 +14,27 @@ function PDEBase.interface_errors(
     return
 end
 
+interval_count(n::Integer, ::CenterAlignedGrid) = n - 1
+interval_count(n::Integer, ::EdgeAlignedGrid) = n
+
+# Bound on how far the step `(hi - lo) / N` can sit from the step the user intended.
+# Each endpoint is the nearest float to the intended value, so it is off by at most half
+# an ULP in its own precision; the subtraction and the division each add half an ULP at
+# the scale of their result. The bound is divided by the interval count N.
+function derived_step_uncertainty(xdomain, N)
+    lo, hi = xdomain
+    span = hi - lo
+    return (eps(float(lo)) + eps(float(hi)) + eps(float(span))) / (2 * N) +
+        eps(float(span / N)) / 2
+end
+
+# Whether two axes spanning `N1` and `N2` intervals have steps that differ by more than
+# the rounding of their endpoints explains.
+function steps_differ(step1, domain1, N1, step2, domain2, N2)
+    tolerance = derived_step_uncertainty(domain1, N1) + derived_step_uncertainty(domain2, N2)
+    return abs(step1 - step2) > tolerance
+end
+
 # Single predicate shared by check_boundarymap and validate_interface_orders.
 function mismatched_interface_dxs(b, discretization::MOLFiniteDifference)
     return discretization.dxs[Num(b.x)] != discretization.dxs[Num(b.x2)]
@@ -118,6 +139,7 @@ function get_discrete(pdesys, discretization)
 
     pdeeqs = get_eqs(pdesys)
     bcs = get_bcs(pdesys)
+    validate_interface_orders(pdeeqs, boundarymap, v.intervals, discretization)
 
     ############################
     # Discretization of system
@@ -126,6 +148,12 @@ function get_discrete(pdesys, discretization)
 
     # Create discretized space and variables, this is called `s` throughout
     s = PDEBase.construct_discrete_space(v, discretization)
+
+    # Whether a stencil reads a grid with another spacing is only known once it is built.
+    interfaces = filter_interfaces(flatten_vardict(boundarymap))
+    if any(b -> interface_steps_differ(s, b), interfaces)
+        SciMLBase.symbolic_discretize(pdesys, discretization)
+    end
 
     return Dict(
         vcat(

@@ -4,7 +4,7 @@ ufunc is a function that returns the correct discretization indexed at Itap, it 
 """
 function central_difference_weights_and_stencil(
         D::DerivativeOperator{T, N, Wind, DX}, II, s,
-        bs, jx, u
+        bs, jx, u; check_spacing = false
     ) where {T, N, Wind, DX <: Number}
     j, x = jx
     ndims(u, s) == 0 && return 0
@@ -23,7 +23,9 @@ function central_difference_weights_and_stencil(
         Itap = [II + (i + offset) * I1 for i in (-D.boundary_stencil_length + 1):1:0]
     else
         weights = D.stencil_coefs
-        Itap = [bwrap(II + i * I1, bs, s, jx) for i in half_range(D.stencil_length)]
+        Iraw = [II + i * I1 for i in half_range(D.stencil_length)]
+        check_spacing && check_interface_spacing(Iraw, bs, s, jx)
+        Itap = [bwrap(I, bs, s, jx) for I in Iraw]
     end
     # Tap points of the stencil, this uses boundary_point_count as this is equal to half the stencil size, which is what we want.
     return weights, Itap
@@ -31,7 +33,7 @@ end
 
 function central_difference_weights_and_stencil(
         D::DerivativeOperator{T, N, Wind, DX}, II, s, bs,
-        jx, u
+        jx, u; check_spacing = false
     ) where {T, N, Wind, DX <: AbstractVector}
     j, x = jx
     @assert length(bs) == 0 "Interface boundary conditions are not yet supported for nonuniform dx dimensions, such as $x, please post an issue to https://github.com/SciML/MethodOfLines.jl if you need this functionality."
@@ -56,9 +58,11 @@ function central_difference_weights_and_stencil(
     return weights, Itap
 end
 
-function central_difference(D, II, s, bs, jx, u, ufunc)
+function central_difference(D, II, s, bs, jx, u, ufunc; check_spacing = false)
     j, x = jx
-    weights, Itap = central_difference_weights_and_stencil(D, II, s, bs, jx, u)
+    weights, Itap = central_difference_weights_and_stencil(
+        D, II, s, bs, jx, u; check_spacing
+    )
     return sym_dot(weights, ufunc(u, Itap, x))
 end
 
@@ -80,7 +84,8 @@ This is a catch all ruleset, as such it does not use @rule. Any even ordered der
                         (Differential(x)^d)(u) => central_difference(
                             derivweights.map[Differential(x)^d], Idx(II, s, u, indexmap),
                             s, filter_interfaces(bcmap[operation(u)][x]),
-                            (x2i(s, u, x), x), u, central_ufunc
+                            (x2i(s, u, x), x), u, central_ufunc;
+                            check_spacing = occurs_in_terms((Differential(x)^d)(u), terms)
                         )
                             for d in (
                                 let orders = derivweights.orders[x]

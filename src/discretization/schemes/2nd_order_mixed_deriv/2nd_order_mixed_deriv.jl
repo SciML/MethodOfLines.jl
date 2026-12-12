@@ -38,11 +38,17 @@ end
 Performs a mixed centered difference in `x` centered at index `II` of `u`
 ufunc is a function that returns the correct discretization indexed at Itap, it is designed this way to allow for central differences of arbitrary expressions which may be needed in some schemes
 """
-function mixed_central_difference((Dx, Dy), II, s, (xbs, ybs), (jx, ky), u, ufunc)
+function mixed_central_difference(
+        (Dx, Dy), II, s, (xbs, ybs), (jx, ky), u, ufunc; check_spacing = false
+    )
     j, x = jx
     k, y = ky
-    xweights, xItap = central_difference_weights_and_stencil(Dx, II, s, xbs, jx, u)
-    yweights, yItap = central_difference_weights_and_stencil(Dy, II, s, ybs, ky, u)
+    xweights, xItap = central_difference_weights_and_stencil(
+        Dx, II, s, xbs, jx, u; check_spacing
+    )
+    yweights, yItap = central_difference_weights_and_stencil(
+        Dy, II, s, ybs, ky, u; check_spacing
+    )
     # TODO: Fix interface bcs
 
     out = sum(zip(xweights, xItap)) do (wx, xI)
@@ -76,7 +82,8 @@ end
             ),
             ((x2i(s, u, x), x), (x2i(s, u, y), y)),
             u,
-            central_ufunc
+            central_ufunc;
+            check_spacing = occurs_in_terms(mixed_derivative_keys(u, x, mx, y, my), terms)
         )
     end
     rules = []
