@@ -64,6 +64,9 @@ run_tests(;
             @safetestset "WENO Interface Coordinates" begin
                 include(joinpath(@__DIR__, "Components", "weno_interface_coords.jl"))
             end
+            @safetestset "WENO Stationary System" begin
+                include(joinpath(@__DIR__, "Components", "weno_stationary.jl"))
+            end
             @safetestset "ODEFunction" begin
                 include(joinpath(@__DIR__, "Components", "ODEFunction_test.jl"))
             end
