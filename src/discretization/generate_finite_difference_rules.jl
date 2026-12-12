@@ -78,6 +78,9 @@ function generate_finite_difference_rules(
                     indexmap, terms; skip = [1]
                 )
             )
+        elseif derivweights.advection_scheme isa PPMScheme
+            # The pointwise equation builder supplies the PPM replacement.
+            advection_rules = []
         else
             error("Unsupported advection scheme $(derivweights.advection_scheme) encountered.")
         end

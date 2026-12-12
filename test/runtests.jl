@@ -138,7 +138,14 @@ run_tests(;
         "MOL_Interface1" => joinpath(@__DIR__, "MOL_Interface1", "MOLtest1.jl"),
         "2D_Diffusion" => joinpath(@__DIR__, "2D_Diffusion", "MOL_2D_Diffusion.jl"),
         "Burgers" => joinpath(@__DIR__, "Burgers", "burgers_eq.jl"),
-        "Convection" => joinpath(@__DIR__, "Convection", "MOL_1D_Linear_Convection.jl"),
+        "Convection" => function ()
+            @safetestset "1D Linear Convection" begin
+                include(joinpath(@__DIR__, "Convection", "MOL_1D_Linear_Convection.jl"))
+            end
+            return @safetestset "1D Linear Convection PPM" begin
+                include(joinpath(@__DIR__, "Convection", "MOL_1D_Linear_Convection_PPM.jl"))
+            end
+        end,
         "Convection_NU" => function ()
             @safetestset "Linear Convection, NonUniform" begin
                 include(joinpath(@__DIR__, "Convection_NU", "MOL_1D_Linear_Convection_NonUniform.jl"))
