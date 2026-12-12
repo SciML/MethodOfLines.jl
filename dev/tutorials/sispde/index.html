@@ -118,26 +118,26 @@ odeprob = ODEProblem(mtkcompile(sys), nothing, tspan)
 steadystateprob = SteadyStateProblem(odeprob)
 steadystate = solve(steadystateprob, DynamicSS(FBDF()))</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">retcode: Success
 u: 198-element Vector{Float64}:
- 0.33573429289876167
- 0.3357393550435468
- 0.33574723403813267
- 0.3357573868690258
- 0.33576928643419907
- 0.33578242253359525
- 0.33579630283218503
- 0.33581045378945434
- 0.3358244215494641
- 0.3358377727859197
+ 0.33573429290175
+ 0.3357393550465351
+ 0.335747234041121
+ 0.3357573868720142
+ 0.3357692864371876
+ 0.33578242253658386
+ 0.33579630283517375
+ 0.3358104537924432
+ 0.3358244215524531
+ 0.33583777278890886
  ⋮
- 0.6764808507305249
- 0.6764571776237848
- 0.6764313104628134
- 0.6764045765708291
- 0.6763783176149049
- 0.6763538845209366
- 0.6763326324173503
- 0.6763159156297142
- 0.6763050827479614</code></pre><h3 id="The-effect-of-human-mobility-on-endemic-size"><a class="docs-heading-anchor" href="#The-effect-of-human-mobility-on-endemic-size">The effect of human mobility on endemic size</a><a id="The-effect-of-human-mobility-on-endemic-size-1"></a><a class="docs-heading-anchor-permalink" href="#The-effect-of-human-mobility-on-endemic-size" title="Permalink"></a></h3><p>Set the endemic size <span>$f(d_{S},d_{I}) = \int_{0}^{1}I(x;d_{S},d_{I}).$</span></p><pre><code class="language-julia hljs"># Get the discretized I variables from the system
+ 0.676480850736684
+ 0.6764571776299444
+ 0.6764313104689734
+ 0.6764045765769897
+ 0.6763783176210659
+ 0.6763538845270979
+ 0.6763326324235117
+ 0.6763159156358758
+ 0.6763050827541232</code></pre><h3 id="The-effect-of-human-mobility-on-endemic-size"><a class="docs-heading-anchor" href="#The-effect-of-human-mobility-on-endemic-size">The effect of human mobility on endemic size</a><a id="The-effect-of-human-mobility-on-endemic-size-1"></a><a class="docs-heading-anchor-permalink" href="#The-effect-of-human-mobility-on-endemic-size" title="Permalink"></a></h3><p>Set the endemic size <span>$f(d_{S},d_{I}) = \int_{0}^{1}I(x;d_{S},d_{I}).$</span></p><pre><code class="language-julia hljs"># Get the discretized I variables from the system
 I_vars = filter(s -&gt; contains(string(s), &quot;I(&quot;), unknowns(odeprob.f.sys))
 
 function episize!(dS_val, dI_val)
@@ -147,4 +147,4 @@ function episize!(dS_val, dI_val)
     y = sum(steadystate[v] for v in I_vars) * dx
     return y
 end
-episize!(exp(1.0), exp(0.5))</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">0.6589652754980564</code></pre><p>References:</p><ul><li>Allen L J S, Bolker B M, Lou Y, et al. Asymptotic profiles of the steady states for an SIS epidemic reaction-diffusion model[J]. Discrete &amp; Continuous Dynamical Systems, 2008, 21(1): 1.</li></ul></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../heatss/">« Steady State Heat Equation - No Time Dependence - NonlinearProblem</a><a class="docs-footer-nextpage" href="../icbc_sampled/">Initial and Boundary Conditions with sampled/measured Data »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Saturday 12 December 2026 02:41">Saturday 12 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
+episize!(exp(1.0), exp(0.5))</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">0.6589652754982335</code></pre><p>References:</p><ul><li>Allen L J S, Bolker B M, Lou Y, et al. Asymptotic profiles of the steady states for an SIS epidemic reaction-diffusion model[J]. Discrete &amp; Continuous Dynamical Systems, 2008, 21(1): 1.</li></ul></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../heatss/">« Steady State Heat Equation - No Time Dependence - NonlinearProblem</a><a class="docs-footer-nextpage" href="../icbc_sampled/">Initial and Boundary Conditions with sampled/measured Data »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Saturday 12 December 2026 14:35">Saturday 12 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
