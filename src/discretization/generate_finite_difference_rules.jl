@@ -94,7 +94,7 @@ function generate_finite_difference_rules(
         # The running-integral rules cost O(index) symbolic terms each, so building them at
         # every point is quadratic in the grid size.
         integration_rules = has_integral(pde) ?
-            vec(generate_euler_integration_rules(II, s, stencilvars, indexmap, terms)) : []
+            vec(generate_euler_integration_rules(II, s, stencilvars, indexmap, pde)) : []
     else
         central_deriv_rules_cartesian = []
         advection_rules = []

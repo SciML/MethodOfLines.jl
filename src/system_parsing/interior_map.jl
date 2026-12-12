@@ -68,6 +68,9 @@ function PDEBase.construct_var_equation_mapping(
         u = varmap[pde]
         boundaries = mapreduce(x -> boundarymap[operation(u)][x], vcat, s.x̄)
         n = ndims(u, s)
+        if n == 0 && has_integral(pde, is_upper_running_integral)
+            throw(ArgumentError("Upper-bound running integrals require an equation with a spatial axis."))
+        end
         lower = zeros(Int, n)
         upper = zeros(Int, n)
         # Determine thec number of points to remove from each end of the domain for each dimension
@@ -182,8 +185,8 @@ function build_variable_mapping(m, vars, pdes)
     notzero(x) = x > 0 ? 1 : 0
     varpdemap = []
     N = length(pdes)
-    rows = sum(m, dims = 2)
-    cols = sum(m, dims = 1)
+    rows = sum(m; dims = 2)
+    cols = sum(m; dims = 1)
     i = findfirst(isequal(0), rows)
     j = findfirst(isequal(0), cols)
     @assert i === nothing "Equation $(pdes[i[1]]) is not an equation for any of the dependent variables."
@@ -191,7 +194,7 @@ function build_variable_mapping(m, vars, pdes)
     for k in 1:N
         # Check if any of the pdes only have one valid variable
         m_ones = notzero.(m)
-        cols = sum(m_ones, dims = 1)
+        cols = sum(m_ones; dims = 1)
         j = findfirst(isequal(1), cols)
         if j !== nothing
             j = j[2]
@@ -206,7 +209,7 @@ function build_variable_mapping(m, vars, pdes)
             continue
         end
         # Check if any of the variables only have one valid pde
-        rows = sum(m_ones, dims = 2)
+        rows = sum(m_ones; dims = 2)
         i = findfirst(isequal(1), rows)
         if i !== nothing
             i = i[1]
