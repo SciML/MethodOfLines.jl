@@ -1,10 +1,15 @@
 function SciMLBase.discretize(
         pdesys::PDESystem,
-        discretization::MOLFiniteDifference{G},
-        analytic = nothing, kwargs...
+        discretization::MOLFiniteDifference{G};
+        analytic = nothing, checks = true, fallback = true, kwargs...
     ) where {G <: StaggeredGrid}
     reject_point_ports(pdesys, "discretize")
-    sys, tspan = SciMLBase.symbolic_discretize(pdesys, discretization)
+    sys, tspan = SciMLBase.symbolic_discretize(pdesys, discretization; checks)
+    # As in the generic method, `analytic` needs the compiled `ODEFunction`. `fallback` is
+    # accepted for the same signature: no `DAEProblem` is tried here to fall back from.
+    if analytic !== nothing && tspan !== nothing
+        return _ode_problem(sys, tspan, pdesys, discretization; analytic, kwargs...)
+    end
     return try
         simpsys = mtkcompile(sys)
         if tspan === nothing
@@ -27,6 +32,14 @@ function SciMLBase.discretize(
     catch e
         error_analysis(sys, e)
     end
+end
+
+# The positional form of an earlier signature, kept as it was: `analytic` is ignored, and
+# further arguments, `keyword => value` pairs, are passed on as keywords.
+function SciMLBase.discretize(
+        pdesys::PDESystem, discretization::MOLFiniteDifference{G}, analytic, args...
+    ) where {G <: StaggeredGrid}
+    return SciMLBase.discretize(pdesys, discretization; args...)
 end
 
 # `f1` and `f2` hold the time derivatives of two groups that 2-colour the coupling graph
@@ -56,7 +69,8 @@ function staggered_split(prob, sys, edge_dims)
     g1, g2 = rhs(rows1), rhs(rows2)
     f1(du, u, p, t) = (g1(view(du, rows1), u, p, t); du[rows2] .= 0; nothing)
     f2(du, u, p, t) = (g2(view(du, rows2), u, p, t); du[rows1] .= 0; nothing)
-    return SplitODEProblem(f1, f2, prob.u0, prob.tspan, prob.p)
+    f = SplitFunction(f1, f2; sys = prob.f.sys, observed = prob.f.observed)
+    return SplitODEProblem(f, prob.u0, prob.tspan, prob.p; prob.kwargs...)
 end
 
 # Colour 1 or 2 for each of `owner`, the variables whose time derivatives `derivs` give, so
