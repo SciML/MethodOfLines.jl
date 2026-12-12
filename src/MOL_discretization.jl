@@ -309,7 +309,9 @@ function _ode_problem(
     f = ODEFunction(
         pdesys, discretization; analytic = analytic, discretization.kwargs..., kwargs...
     )
-    return ODEProblem(
-        f, prob.u0, prob.tspan, prob.p; discretization.kwargs..., kwargs...
-    )
+    # The kwargs above are code generation options (e.g. `jac`, `sparse`) consumed by
+    # the `ODEFunction` call. Passing them again would store them in `prob.kwargs` of
+    # the rebuilt problem, where `solve` forwards them as solve keywords and rejects
+    # them.
+    return ODEProblem(f, prob.u0, prob.tspan, prob.p)
 end
