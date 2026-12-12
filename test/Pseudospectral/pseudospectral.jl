@@ -505,6 +505,75 @@ end
         psys4, PseudospectralDiscretization([x => FourierCollocation(8)], t)
     )
 
+    # A derivative-only periodic match without a value condition must be rejected
+    @named psys_deriv_only = PDESystem(
+        [eq], [u(0, x) ~ 0.0, Dx(u(t, 0)) ~ Dx(u(t, 1))], domains, [t, x], [u(t, x)]
+    )
+    @test_throws ArgumentError symbolic_discretize(
+        psys_deriv_only, PseudospectralDiscretization([x => FourierCollocation(8)], t)
+    )
+    @named psys_with_val = PDESystem(
+        [eq], [u(0, x) ~ 0.0, u(t, 0) ~ u(t, 1), Dx(u(t, 0)) ~ Dx(u(t, 1))],
+        domains, [t, x], [u(t, x)]
+    )
+    sys_with_val, _ = symbolic_discretize(
+        psys_with_val, PseudospectralDiscretization([x => FourierCollocation(8)], t)
+    )
+    @test !isempty(get_eqs(sys_with_val))
+
+    # Cross-field interfaces on a Fourier axis must be rejected, while separate periodic seams work
+    @variables v(..)
+    eqs_2f = [Dt(u(t, x)) ~ (Dx^2)(u(t, x)), Dt(v(t, x)) ~ (Dx^2)(v(t, x))]
+    @named psys_cross = PDESystem(
+        eqs_2f,
+        [u(0, x) ~ 0.0, v(0, x) ~ 0.0, u(t, 0) ~ v(t, 1), v(t, 0) ~ u(t, 1)],
+        domains, [t, x], [u(t, x), v(t, x)]
+    )
+    @test_throws ArgumentError symbolic_discretize(
+        psys_cross, PseudospectralDiscretization([x => FourierCollocation(8)], t)
+    )
+    @named psys_sep = PDESystem(
+        eqs_2f,
+        [u(0, x) ~ 0.0, v(0, x) ~ 0.0, u(t, 0) ~ u(t, 1), v(t, 0) ~ v(t, 1)],
+        domains, [t, x], [u(t, x), v(t, x)]
+    )
+    sys_sep, _ = symbolic_discretize(
+        psys_sep, PseudospectralDiscretization([x => FourierCollocation(8)], t)
+    )
+    @test !isempty(get_eqs(sys_sep))
+
+    # A jump or scaling (e.g. antiperiodicity) in a value condition cannot be represented
+    for bad_bc in (
+            u(t, 0) ~ u(t, 1) + 1.0,
+            u(t, 0) ~ -u(t, 1),
+            u(t, 0) ~ 2 * u(t, 1),
+            2 * (u(t, 0) + 1) ~ 2 * u(t, 1) + 3,
+        )
+        @named psys_bad = PDESystem([eq], [u(0, x) ~ 0.0, bad_bc], domains, [t, x], [u(t, x)])
+        @test_throws ArgumentError symbolic_discretize(
+            psys_bad, PseudospectralDiscretization([x => FourierCollocation(8)], t)
+        )
+    end
+
+    # Equivalent plain periodic forms are accepted and match the control equations
+    @named psys_ctrl = PDESystem(
+        [eq], [u(0, x) ~ 0.0, u(t, 0) ~ u(t, 1)], domains, [t, x], [u(t, x)]
+    )
+    sys_ctrl, _ = symbolic_discretize(
+        psys_ctrl, PseudospectralDiscretization([x => FourierCollocation(8)], t)
+    )
+    for good_bc in (
+            u(t, 1) ~ u(t, 0),
+            u(t, 0) - u(t, 1) ~ 0.0,
+            2 * (u(t, 0) + 1) ~ 2 * u(t, 1) + 2,
+        )
+        @named psys_good = PDESystem([eq], [u(0, x) ~ 0.0, good_bc], domains, [t, x], [u(t, x)])
+        sys_good, _ = symbolic_discretize(
+            psys_good, PseudospectralDiscretization([x => FourierCollocation(8)], t)
+        )
+        @test string.(get_eqs(sys_good)) == string.(get_eqs(sys_ctrl))
+    end
+
     # Missing collocation specification
     @parameters y
     domains2 = [
@@ -519,6 +588,21 @@ end
     @test_throws AssertionError symbolic_discretize(
         psys3, PseudospectralDiscretization([x => 8], t)
     )
+
+    # Algebraically equivalent periodic condition on a 2D Fourier face
+    bcs2_ctrl = [
+        u(0, x, y) ~ 0.0, u(t, 0, y) ~ u(t, 1, y), u(t, x, 0) ~ 0.0, u(t, x, 1) ~ 0.0,
+    ]
+    bcs2_eq = [
+        u(0, x, y) ~ 0.0, (1 + y) * u(t, 0, y) ~ u(t, 1, y) + y * u(t, 1, y),
+        u(t, x, 0) ~ 0.0, u(t, x, 1) ~ 0.0,
+    ]
+    @named psys2_ctrl = PDESystem([eq2], bcs2_ctrl, domains2, [t, x, y], [u(t, x, y)])
+    @named psys2_eq = PDESystem([eq2], bcs2_eq, domains2, [t, x, y], [u(t, x, y)])
+    disc2 = PseudospectralDiscretization([x => FourierCollocation(8), y => 8], t)
+    sys2_ctrl, _ = symbolic_discretize(psys2_ctrl, disc2)
+    sys2_eq, _ = symbolic_discretize(psys2_eq, disc2)
+    @test string.(get_eqs(sys2_eq)) == string.(get_eqs(sys2_ctrl))
 
     @test_throws ArgumentError ChebyshevCollocation(1)
     @test_throws ArgumentError FourierCollocation(3)
