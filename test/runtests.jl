@@ -76,6 +76,9 @@ run_tests(;
             @safetestset "Missing dependent variable" begin
                 include(joinpath(@__DIR__, "Components", "missing_dependent_variable.jl"))
             end
+            @safetestset "Undiscretized derivative error" begin
+                include(joinpath(@__DIR__, "Components", "undiscretized_derivative.jl"))
+            end
             @safetestset "Zero-extent BC extrapolation on small grids" begin
                 include(joinpath(@__DIR__, "Components", "bc_extrap_zero_extent.jl"))
             end
@@ -89,7 +92,14 @@ run_tests(;
                 include(joinpath(@__DIR__, "Components", "callbacks.jl"))
             end
         end,
-        "Complex" => joinpath(@__DIR__, "Complex", "schroedinger.jl"),
+        "Complex" => function ()
+            @safetestset "Schroedinger" begin
+                include(joinpath(@__DIR__, "Complex", "schroedinger.jl"))
+            end
+            return @safetestset "Free Dirac tutorial" begin
+                include(joinpath(@__DIR__, "dirac_tutorial.jl"))
+            end
+        end,
         "Complex_Indexing" => function ()
             @safetestset "Complex-typed cubic NLS plane wave" begin
                 include(joinpath(@__DIR__, "Complex", "typed_nls.jl"))
