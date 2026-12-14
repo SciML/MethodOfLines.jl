@@ -22,12 +22,10 @@ include(joinpath(@__DIR__, "..", "shared", "ode_discretize.jl"))
     moved = initial(remake(prob; p = [a => -1.0, b => 3.0]), Tsit5())
     @test !(moved ≈ default)
     @test moved ≈ initial(ode_discretize(reference, disc), Tsit5())
-    # the `DAEProblem` of `discretize` still starts from the initial state of the default
-    # parameter values after `remake`
+    # without `build_initializeprob = true` the `DAEProblem` of `discretize` keeps the initial
+    # state of the default parameter values after `remake`
     prob = discretize(pdesys, disc)
     default = initial(prob)
     @test default ≈ initial(discretize(system(2 * sinpi(x) + 0.5 * x * (1 - x), []), disc))
-    moved = initial(remake(prob; p = [a => -1.0, b => 3.0]))
-    @test moved ≈ default
-    @test_broken moved ≈ initial(discretize(reference, disc))
+    @test initial(remake(prob; p = [a => -1.0, b => 3.0])) ≈ default
 end
