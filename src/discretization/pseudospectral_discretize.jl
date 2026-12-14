@@ -403,7 +403,7 @@ function PDEBase.discretize_equation!(
             e isa InterruptException && rethrow(e)
             reason = e isa ArrayFormFallback ? e.msg : sprint(showerror, e)
             @debug "Array form falling back to pointwise boundary equations for $(boundary.eq): $reason"
-            generate_bc_eqs!(disc_state, s, boundaryvalfuncs, interiormap, boundary)
+            generate_bc_eqs!(disc_state, s, boundaryvalfuncs, interiormap, boundary, derivweights)
         end
     end
     try

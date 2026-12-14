@@ -157,7 +157,7 @@ function PDEBase.discretize_equation!(
             # Each pointwise equation (every 1D boundary, for one) is still respelled as
             # a one-element slice equation.
             nbceqs = length(disc_state.bceqs)
-            generate_bc_eqs!(disc_state, s, boundaryvalfuncs, interiormap, boundary)
+            generate_bc_eqs!(disc_state, s, boundaryvalfuncs, interiormap, boundary, derivweights)
             array_lift_bceqs!(disc_state, nbceqs, s)
         end
     end
