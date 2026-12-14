@@ -63,6 +63,8 @@ function generate_bc_eqs!(
 end
 
 function generate_boundary_val_funcs(s, depvars, boundarymap, indexmap, derivweights)
+    hermite = derivweights isa DifferentialDiscretizer &&
+        derivweights.advection_scheme isa HermiteScheme
     return mapreduce(vcat, values(boundarymap)) do boundaries
         map(mapreduce(x -> boundaries[x], vcat, s.x̄)) do b
             # No interface values in equations
@@ -73,7 +75,12 @@ function generate_boundary_val_funcs(s, depvars, boundarymap, indexmap, derivwei
                     x -> haskey(indexmap, x),
                     filter(x -> !(unwrap_const(safe_unwrap(x)) isa Number), b.indvars)
                 )
-                II -> boundary_value_maps(II, s, b, derivweights, indexmap)
+                hermite ? (
+                        II -> vcat(
+                            boundary_value_maps(II, s, b, derivweights, indexmap),
+                            hermite_boundary_derivative_rules(derivweights, s, b, II, indexmap, boundarymap)
+                        )
+                    ) : (II -> boundary_value_maps(II, s, b, derivweights, indexmap))
             else
                 II -> []
             end
@@ -102,8 +109,10 @@ function boundary_value_maps(
 
     val = unwrap_const(first(filter(z -> unwrap_const(z) isa Number, arguments(u_))))
     r = x_ => val
+    # `substitute` does not descend into the arguments of a dependent-variable call,
+    # so rebuild the call to get the boundary trace, e.g. u(t, x) -> u(t, 0.0).
     othervars = map(boundary.depvars) do v
-        substitute(v, r)
+        operation(v)(substitute.(arguments(v), (r,))...)
     end
     othervars = filter(
         v -> (length(arguments(v)) != 1) && any(isequal(x_), arguments(depvar(v, s))),
@@ -185,8 +194,10 @@ function boundary_value_maps(
     II = newindex(u_, II, s, indexmap)
     val = unwrap_const(first(filter(z -> unwrap_const(z) isa Number, arguments(u_))))
     r = x_ => val
+    # `substitute` does not descend into the arguments of a dependent-variable call,
+    # so rebuild the call to get the boundary trace, e.g. u(t, x) -> u(t, 0.0).
     othervars = map(boundary.depvars) do v
-        substitute(v, r)
+        operation(v)(substitute.(arguments(v), (r,))...)
     end
     othervars = filter(
         v -> (length(arguments(v)) != 1) && any(isequal(x_), arguments(depvar(v, s))),
@@ -261,8 +272,10 @@ function boundary_value_maps(
     II = newindex(u_, II, s, indexmap)
     val = unwrap_const(first(filter(z -> unwrap_const(z) isa Number, arguments(u_))))
     r = x_ => val
+    # `substitute` does not descend into the arguments of a dependent-variable call,
+    # so rebuild the call to get the boundary trace, e.g. u(t, x) -> u(t, 0.0).
     othervars = map(boundary.depvars) do v
-        substitute(v, r)
+        operation(v)(substitute.(arguments(v), (r,))...)
     end
     othervars = filter(
         v -> (length(arguments(v)) != 1) && any(isequal(x_), arguments(depvar(v, s))),
@@ -276,6 +289,12 @@ function boundary_value_maps(
         )
             for d in derivweights.orders[x_]
     ]
+    hrule = hermite_partner_derivative_rule(derivweights, s, u_, II, x_)
+    if hrule !== nothing
+        depvarderivbcmaps = [
+            filter(r -> !isequal(r.first, hrule.first), depvarderivbcmaps); hrule
+        ]
+    end
     depvarbcmaps = [v_ => s.discvars[depvar(v_, s)][II] for v_ in [u_; othervars]]
 
     # Only make a map if the integral will actually come out to the same number of dimensions as the boundary value

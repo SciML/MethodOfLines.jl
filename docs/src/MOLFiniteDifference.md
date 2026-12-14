@@ -24,7 +24,7 @@ domain = [your domain, a vector of Intervals i.e. x ∈ Interval(x_min, x_max)]
 
 discretization = MOLFiniteDifference(dxs,
                                       <your choice of continuous variable, usually time>;
-                                      advection_scheme = <UpwindScheme() or WENOScheme()>,
+                                      advection_scheme = <UpwindScheme(), WENOScheme() or HermiteScheme()>,
                                       approx_order = <Order of derivative approximation, starting from 2>,
                                       grid_align = <your grid type choice>,
                                       should_transform = <Whether to automatically transform the PDESystem (see below)>)
@@ -36,7 +36,7 @@ For a non-uniform rectilinear grid, replace any or all of the step sizes with th
 
 Note that the second argument to `MOLFiniteDifference` is optional, all parameters can be discretized if all required boundary conditions are specified.
 
-Currently, implemented options for `advection_scheme` are `UpwindScheme()` and `WENOScheme()`, defaults to upwind. See [advection schemes](@ref adschemes) for more information, and the [WENO tutorial](@ref weno_tutorial) for a worked comparison of the two.
+Currently, implemented options for `advection_scheme` are `UpwindScheme()`, `WENOScheme()` and `HermiteScheme()`, defaults to upwind. See [advection schemes](@ref adschemes) for more information, the [WENO tutorial](@ref weno_tutorial) for a worked comparison of the first two, and [Hermite finite differences](@ref hermite_scheme) for `HermiteScheme()`.
 
 Currently supported options are `grid_align`: `center_align` and `edge_align`. Edge align will give better accuracy with Neumann boundary conditions. Defaults to `center_align`.
 
@@ -70,6 +70,24 @@ compile of `prob.f` grow with the resolution
 ([MethodOfLines.jl#691](https://github.com/SciML/MethodOfLines.jl/issues/691);
 [ModelingToolkit.jl#5139](https://github.com/SciML/ModelingToolkit.jl/issues/5139)).
 Calling `solve(prob)` lets OrdinaryDiffEq select its default DAE algorithm.
+
+`discretize` passes keyword arguments such as `fuse_broadcasts` through to ModelingToolkit's
+code generation. With a Symbolics release that supports it, `fuse_broadcasts = true` generates each array expression of the residual
+as one fused broadcast, which lowers the cost of every call of `prob.f` but makes the first
+call compile much longer. It is off by default, so that a short solve does not pay for it.
+On the two-dimensional Brusselator at `dx = 1/8` it measured as follows (Julia 1.12.1,
+ModelingToolkit 11.47.0, Symbolics 7.49.0, SymbolicUtils 4.56.4):
+
+| `fuse_broadcasts` | first `prob.f` call | `prob.f` per call | allocations per call |
+|:----------------- | -------------------:| -----------------:| --------------------:|
+| `false` (default) | 3.5 s               | 168 μs            | 1494                 |
+| `true`            | 12.9 s (7.9 GiB)    | 11 μs             | 81                   |
+
+The extra compile time was about the same, 10 to 13 s, at `dx = 1/4`, `1/8` and `1/16`, since
+it depends on the form of the equations and not the number of grid points. Pass
+`fuse_broadcasts = true` when the compiled residual is reused for many evaluations, more than
+about 60,000 in total for the Brusselator at `dx = 1/8` (the extra 9.4 s divided by the
+157 μs saved per call), and leave it off otherwise.
 
 `initializealg` defaults to `BrownFullBasicInit()`, chosen only when the discretized
 system's initialization equations are ones that algorithm preserves.

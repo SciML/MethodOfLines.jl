@@ -105,6 +105,34 @@ function discretize_equation_at_point(
     end
 end
 
+function find_spatial_differential(ex, x̄)
+    ex = safe_unwrap(ex)
+    _issym(ex) || return nothing
+    op = operation(ex)
+    op isa Differential && any(x -> isequal(op.x, safe_unwrap(x)), x̄) && return ex
+    for arg in arguments(ex)
+        found = find_spatial_differential(arg, x̄)
+        found === nothing || return found
+    end
+    return nothing
+end
+
+function check_no_spatial_differentials(eqs, pde, s)
+    for eq in eqs, side in (eq.lhs, eq.rhs)
+        term = find_spatial_differential(side, s.x̄)
+        term === nothing && continue
+        throw(
+            ArgumentError(
+                "The derivative $term in the equation $pde could not be discretized. " *
+                    "This happens with the default UpwindScheme when a first derivative " *
+                    "is multiplied by another derivative, such as Dy(ψ) * Dx(ω). " *
+                    "Try `advection_scheme = WENOScheme()` in `MOLFiniteDifference`."
+            )
+        )
+    end
+    return nothing
+end
+
 function PDEBase.discretize_equation!(
         disc_state::PDEBase.EquationState, pde::Equation, interiormap,
         eqvar, bcmap, depvars, s::DiscreteSpace, derivweights, indexmap,
@@ -136,10 +164,16 @@ function PDEBase.discretize_equation!(
     nbceqs = length(disc_state.bceqs)
     generate_extrap_eqs!(disc_state, pde, eqvar, s, derivweights, interiormap, bcmap)
     array_lift_bceqs!(disc_state, nbceqs, s)
+    # corner values are only read by mixed derivative stencils
+    cornerweights = derivweights.advection_scheme isa HermiteScheme ||
+        has_mixed_derivative(interiormap, s) ? derivweights : nothing
     try
         vcat!(
             disc_state.bceqs,
-            array_corner_eqs(s, interiormap, eqvar, ndims(s.discvars[eqvar]))
+            array_corner_eqs(
+                s, interiormap, eqvar, ndims(s.discvars[eqvar]);
+                bcmap, derivweights = cornerweights
+            )
         )
     catch e
         e isa InterruptException && rethrow(e)
@@ -183,10 +217,15 @@ function PDEBase.discretize_equation!(
             )
         end
     end
+    check_no_spatial_differentials(eqs, pde, s)
+    isempty(derivweights.ports) ||
+        (eqs = add_point_ports(eqs, pde, interiormap, eqvar, s, derivweights, bcmap))
 
     newbceqs = (nbceqs0 + 1):length(disc_state.bceqs)
-    disc_state.bceqs[newbceqs] = map(array_noinline_broadcasts, disc_state.bceqs[newbceqs])
-    return vcat!(disc_state.eqs, map(array_noinline_broadcasts, eqs))
+    finalize = derivweights.advection_scheme isa HermiteScheme ?
+        hermite_finalize_equation : array_noinline_broadcasts
+    disc_state.bceqs[newbceqs] = map(finalize, disc_state.bceqs[newbceqs])
+    return vcat!(disc_state.eqs, map(finalize, eqs))
 end
 
 """
@@ -213,7 +252,7 @@ function discretize_equation_array_form(
     )
     # The staggered path never consults the advection scheme (see the staggered
     # `generate_finite_difference_rules`), so the requirement only applies otherwise.
-    isstag || derivweights.advection_scheme isa Union{UpwindScheme, FunctionalScheme} ||
+    isstag || derivweights.advection_scheme isa Union{UpwindScheme, FunctionalScheme, HermiteScheme} ||
         throw(
         ArrayFormFallback(
             "unsupported advection scheme $(derivweights.advection_scheme)"
@@ -226,6 +265,8 @@ function discretize_equation_array_form(
         s, array_unique_depvars(array_pde_occurrences(pde, s), s), args
     )
     periodic = array_wrap_dims(s, slicevars, args, bcmap)
+    ishermite = !isstag && derivweights.advection_scheme isa HermiteScheme
+    ishermite && array_validate_hermite(s, args, periodic)
 
     pdeorders = Dict(x => d_orders(x, [pde]) for x in args)
     isstag && validate_staggered_array_form(s, depvars, pdeorders, args)
@@ -254,6 +295,7 @@ function discretize_equation_array_form(
     end
     mixedterms = isstag ? [] : array_mixed_terms(pde, slicevars, args, pdeorders, s)
     mixedorders = mixed_orders_by_direction(mixedterms)
+    ishermite && array_hermite_mixed_orders!(mixedorders, pde, s, slicevars, derivweights)
     bands, clean = array_bands(
         interior, s, args, pdeorders, derivweights, indexmap, periodic, nllap_orders,
         sph_orders, mixedorders
@@ -567,18 +609,26 @@ function array_core_equation(
         sphrules = Pair[]
         advrules = Pair[]
     else
-        derivrules = array_cartesian_rules(
-            s, depvars, pdeorders, derivweights, ranges, indexmap, periodic
-        )
         mixedrules = array_mixed_rules(
             mixedterms, s, derivweights, ranges, indexmap, periodic
         )
-        # Include bvalrules so `u(t, 1)*Dx(u)`, `Dx(u(t, 1))*Dx(u)`, and
-        # `u(0, x)*Dx(u)` substitute first.
-        windrules = array_winding_rules(
-            terms, s, depvars, pdeorders, derivweights, ranges, indexmap,
-            vcat(bvalrules, varrules, gridrules), periodic
-        )
+        if derivweights.advection_scheme isa HermiteScheme
+            hmixed, derivrules = array_hermite_rules(
+                pde, s, depvars, pdeorders, derivweights, ranges, indexmap, periodic
+            )
+            mixedrules = vcat(hmixed, mixedrules)
+            windrules = Pair[]
+        else
+            derivrules = array_cartesian_rules(
+                s, depvars, pdeorders, derivweights, ranges, indexmap, periodic
+            )
+            # Include bvalrules so `u(t, 1)*Dx(u)`, `Dx(u(t, 1))*Dx(u)`, and
+            # `u(0, x)*Dx(u)` substitute first.
+            windrules = array_winding_rules(
+                terms, s, depvars, pdeorders, derivweights, ranges, indexmap,
+                vcat(bvalrules, varrules, gridrules), periodic
+            )
+        end
         nllaprules = array_nonlinlap_rules(
             nllap_matches, s, depvars, derivweights, ranges, indexmap,
             vcat(bvalrules, varrules, gridrules), periodic
@@ -775,6 +825,10 @@ function array_tap_extents(x, pdeorders, derivweights, ::Type{G}, mixedorders) w
             taps = half_range(Dop.stencil_length)
             mintap = min(mintap, first(taps))
             maxtap = max(maxtap, last(taps))
+        elseif derivweights.advection_scheme isa HermiteScheme
+            taps = half_range(derivweights.map[Differential(x)^d].stencil_length)
+            mintap = min(mintap, first(taps))
+            maxtap = max(maxtap, last(taps))
         elseif array_functional_advection(derivweights, d)
             taps = half_range(derivweights.advection_scheme.interior_points)
             mintap = min(mintap, first(taps))
@@ -880,7 +934,7 @@ function array_bands(
                 bpc = derivweights.map[Differential(x)^d].boundary_point_count
                 wlower === nothing && (lo = max(lo, bpc + 1))
                 wupper === nothing && (hi = min(hi, n - bpc))
-            elseif iseven(d)
+            elseif iseven(d) || derivweights.advection_scheme isa HermiteScheme
                 bpc = derivweights.map[Differential(x)^d].boundary_point_count
                 wlower === nothing && (lo = max(lo, bpc + 1))
                 wupper === nothing && (hi = min(hi, n - bpc))
@@ -2271,7 +2325,7 @@ function array_upwind_difference(
     else
         # Mirrors `_upwind_difference` for nonuniform grids, where the interior weights
         # are indexed as stencil_coefs[II[j]] (negative) / stencil_coefs[II[j] - offside]
-        # (positive, with offside == 0 for nonuniform operators).
+        # (positive).
         [
             array_weight_vals(i -> Dop.stencil_coefs[i - Dop.offside], k, rng, j, N)
                 for k in eachindex(taps)
@@ -3189,6 +3243,10 @@ end
 function SymbolicUtils.scalarization_function(::typeof(mol_broadcast))
     return SymbolicUtils.scalarization_function(broadcast)
 end
+# Fused broadcast codegen (the `:fuse_broadcasts` rewrite) fuses it like `broadcast`.
+@static if isdefined(SymbolicUtils.Code, :is_elementwise_call)
+    SymbolicUtils.Code.is_elementwise_call(::typeof(mol_broadcast)) = true
+end
 
 """
     array_noinline_broadcasts(ex)
@@ -3446,6 +3504,16 @@ function array_bc_eqs(s, boundary, interiormap, derivweights, bcmap)
         end
         push!(derivrules, safe_unwrap((Differential(x_)^d)(u)) => expr)
     end
+    hexpr = array_hermite_partner_derivative(derivweights, s, u, x_, ranges, indexmap, II0)
+    if hexpr !== nothing
+        hkeys = [
+            safe_unwrap((Differential(x_)^1)(v)) for v in [bcdepvars..., u]
+                if isequal(depvar(v, s), u)
+        ]
+        filter!(r -> !any(k -> isequal(r.first, k), hkeys), derivrules)
+        append!(derivrules, [k => hexpr for k in hkeys])
+    end
+    hermite_bc_fallback(derivweights, s, boundary, u, x_)
 
     # Face slice, aligned to the face axes. Time-only variables are scalars.
     varrules = Pair[]
@@ -3777,7 +3845,7 @@ in 3D — a count that does not depend on the grid resolution.
 Without this the 3D edges stay pointwise and cost `12n - 10` equations, which is what
 keeps 3D at `O(n)` once the faces are sliced.
 """
-function array_corner_eqs(s, interiormap, u, N)
+function array_corner_eqs(s, interiormap, u, N; bcmap = nothing, derivweights = nothing)
     N >= 2 || throw(ArrayFormFallback("no corner region below 2 dimensions"))
     interior = interiormap.I[interiormap.pde[u]]
     length(interior) == 0 && throw(ArrayFormFallback("empty interior"))
@@ -3796,8 +3864,110 @@ function array_corner_eqs(s, interiormap, u, N)
         count(!=(2), combo) >= 2 || continue          # needs >= 2 non-interior bands
         ranges = ntuple(j -> bands[j][combo[j]], N)
         any(isempty, ranges) && continue
+        J = [j for j in 1:N if combo[j] != 2]
+        eq = array_corner_extrapolation(s, u, ranges, J, lo, hi, bcmap, derivweights)
         # a single point too: the scalar equation reads the state elementwise
-        push!(eqs, arr[ranges...] ~ zeros(map(length, ranges)))
+        push!(eqs, eq === nothing ? arr[ranges...] ~ zeros(map(length, ranges)) : eq)
     end
     return eqs
+end
+
+"""
+    array_corner_extrapolation(s, u, ranges, J, lo, hi, bcmap, derivweights)
+
+The corner region `ranges` (non-interior in the directions `J`) extrapolated along `J[1]`
+with the boundary extrapolation of `generate_extrap_eqs!`, as one slice equation, or
+`nothing` to keep the region at 0.
+
+No face covers these points, but stencils can read them: the centred stencil of a mixed
+derivative `Dx(Dy(u))` next to a 2D corner reads the corner. The taps along `J[1]` lie in
+the interior band of that direction, on fewer boundaries than the region itself (a vertex
+reads edge points, an edge reads face points), so the extrapolations do not form a cycle.
+The row is scaled to unit 1-norm: same solution, but the integer Lagrange weights
+(5, -10, 10, -5, 1) would otherwise enter ModelingToolkit's integer elimination in
+`mtkcompile`, which can overflow.
+
+The region stays at 0 where nothing needs it or the extrapolation does not apply: no
+`bcmap`/`derivweights` (callers other than the finite difference path, and systems without
+a mixed derivative, whose stencils never read these points), an adjacent periodic
+direction (periodic stencils wrap to interior images and do not read the corner), a
+boundary band wider than one point, or an interior too short for the stencil.
+"""
+function array_corner_extrapolation(s, u, ranges, J, lo, hi, bcmap, derivweights)
+    (bcmap === nothing || derivweights === nothing) && return nothing
+    args = ivs(u, s)
+    if derivweights.advection_scheme isa HermiteScheme
+        ce = array_hermite_corner_dirichlet(s, u, ranges, J, bcmap)
+        ce === nothing || return ce
+    end
+    for j in J
+        length(ranges[j]) == 1 || return nothing
+        isempty(filter_interfaces(get(bcmap[operation(u)], args[j], []))) || return nothing
+    end
+    j0 = J[1]
+    x0 = args[j0]
+    II0 = CartesianIndex(first.(ranges))
+    # as in `generate_extrap_eqs!`; no interface conditions here (checked above)
+    ws, Itap = central_difference_weights_and_stencil(
+        derivweights.boundary[x0], II0, s, [], (j0, x0), u
+    )
+    offsets = [I[j0] - II0[j0] for I in Itap]
+    keep = findall(!iszero, offsets)
+    all(in(lo[j0]:hi[j0]), II0[j0] .+ offsets[keep]) || return nothing
+    w = 1 + sum(abs, ws[keep])
+    indexmap = Dict(args[i] => i for i in 1:length(args))
+    rdict = Dict(i => ranges[i] for i in 1:length(args))
+    slices = [
+        array_slice(u, s, rdict, indexmap; shiftx = x0, offset = offsets[k])
+            for k in keep
+    ]
+    lhs = array_stencil([1 / w], [array_slice(u, s, rdict, indexmap)])
+    return lhs ~ array_stencil(collect(ws[keep]) ./ w, slices)
+end
+
+"""
+    has_mixed_derivative(interiormap, s)
+
+Whether any equation of the system differentiates in two different spatial directions,
+e.g. `Dx(Dy(u))`. Only such stencils read the corner points of a grid, so only then do
+the corners need values (see `array_corner_extrapolation`).
+"""
+function has_mixed_derivative(interiormap, s)
+    for eq in keys(interiormap.var)
+        contains_mixed_derivative(eq.lhs, s.x̄) && return true
+        contains_mixed_derivative(eq.rhs, s.x̄) && return true
+    end
+    return false
+end
+
+# Whether `op` differentiates in one of the spatial variables `xs`
+is_spatial_differential(op, xs) = op isa Differential && any(isequal(op.x), xs)
+
+# The spatial variables that `ex` is differentiated in, anywhere inside it
+function spatial_derivative_vars(ex, xs)
+    ex = safe_unwrap(ex)
+    iscall(ex) || return Any[]
+    vars = Any[]
+    for arg in arguments(ex)
+        append!(vars, spatial_derivative_vars(arg, xs))
+    end
+    op = operation(ex)
+    is_spatial_differential(op, xs) && push!(vars, op.x)
+    return vars
+end
+
+# Whether `ex` contains a spatial derivative of an expression that is differentiated in
+# another spatial direction, e.g. `Dx(Dy(u))`
+function contains_mixed_derivative(ex, xs)
+    ex = safe_unwrap(ex)
+    iscall(ex) || return false
+    op = operation(ex)
+    if is_spatial_differential(op, xs)
+        inner = spatial_derivative_vars(only(arguments(ex)), xs)
+        any(!isequal(op.x), inner) && return true
+    end
+    for arg in arguments(ex)
+        contains_mixed_derivative(arg, xs) && return true
+    end
+    return false
 end

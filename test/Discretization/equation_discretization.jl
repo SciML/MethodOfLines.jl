@@ -5219,6 +5219,138 @@ end
     @test narrayeqs_interior(sys_arr) == 4
 end
 
+# SymbolicUtils with fused broadcast codegen fuses `mol_broadcast` like `broadcast`.
+if isdefined(SymbolicUtils.Code, :is_elementwise_call)
+    struct MOLBroadcastReadVector{T} <: AbstractVector{T}
+        values::Vector{T}
+        reads::Vector{Int}
+    end
+    Base.size(v::MOLBroadcastReadVector) = size(v.values)
+    function Base.getindex(v::MOLBroadcastReadVector, i::Int)
+        push!(v.reads, i)
+        return v.values[i]
+    end
+
+    @testset "mol_broadcast terms fuse into one broadcast" begin
+        function ncalls(ex, f)
+            ex isa Expr || return 0
+            n = Meta.isexpr(ex, :call) && ex.args[1] === f ? 1 : 0
+            return n + sum(a -> ncalls(a, f), ex.args; init = 0)
+        end
+        @variables a[1:20] b[1:20]
+        ex = MethodOfLines.array_noinline_broadcasts(Symbolics.unwrap(a .+ 2 .* b))
+        @test SymbolicUtils.operation(ex) === MethodOfLines.mol_broadcast
+        av, bv = collect(1.0:20.0), collect(0.5:0.5:10.0)
+        evaluate(code, a = av, b = bv) = eval(
+            :(
+                let a = $a, b = $b
+                    $code
+                end
+            )
+        )
+        eager = SymbolicUtils.Code.fast_toexpr(ex, Dict{Any, Any}())
+        fused = SymbolicUtils.Code.fast_toexpr(ex, Dict{Any, Any}(:fuse_broadcasts => true))
+        @test ncalls(eager, MethodOfLines.mol_broadcast) == 2
+        @test ncalls(fused, MethodOfLines.mol_broadcast) == 0
+        @test ncalls(fused, SymbolicUtils.Code.fused_materialize) == 1
+        @test evaluate(fused) == evaluate(eager) == av .+ 2 .* bv
+        # Both operands log to one list, so the expected order does not depend on
+        # which operand is read first: eager makes two passes, fused makes one.
+        reads = Int[]
+        traced_av, traced_bv = MOLBroadcastReadVector(av, reads), MOLBroadcastReadVector(bv, reads)
+        indices = collect(eachindex(av))
+        for (code, expected_reads) in (
+                (eager, repeat(indices, 2)), (fused, repeat(indices; inner = 2)),
+            )
+            empty!(reads)
+            @test evaluate(code, traced_av, traced_bv) == av .+ 2 .* bv
+            @test reads == expected_reads
+        end
+    end
+end
+
+if isdefined(SymbolicUtils.Code, :is_elementwise_call) &&
+        hasfield(Symbolics.CodegenFunctionOptions, :fuse_broadcasts)
+    @testset "Fused codegen matches eager residuals on non-staggered systems" begin
+        function nfused(ex)
+            ex isa Expr || return 0
+            f = Meta.isexpr(ex, :call) ? ex.args[1] : nothing
+            n = f isa Function && startswith(string(nameof(f)), "fused_materialize") ? 1 : 0
+            return n + sum(nfused, ex.args; init = 0)
+        end
+        @parameters t x y
+        @variables u(..)
+        Dt = Differential(t)
+        Dx = Differential(x)
+        Dy = Differential(y)
+        Dxx = Differential(x)^2
+        Dyy = Differential(y)^2
+        tx = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+        txy = [tx; y ∈ Interval(0.0, 1.0)]
+        ux, uxy = u(t, x), u(t, x, y)
+        pde(eq, bcs, doms, ivs, dv) = PDESystem(eq, bcs, doms, ivs, [dv]; name = :pdesys)
+        cases = [
+            "2D heat, Neumann and Dirichlet faces" => (
+                pde(
+                    Dt(uxy) ~ Dxx(uxy) + Dyy(uxy),
+                    [
+                        u(0, x, y) ~ 0.0, u(t, 0, y) ~ 0.0, Dx(u(t, 1, y)) ~ 0.0,
+                        u(t, x, 0) ~ 0.0, u(t, x, 1) ~ 0.0,
+                    ], txy, [t, x, y], uxy
+                ),
+                MOLFiniteDifference([x => 0.2, y => 0.2], t),
+            ),
+            "1D periodic upwind advection" => (
+                pde(
+                    Dt(ux) ~ -1.5 * Dx(ux), [u(0, x) ~ sinpi(2x), u(t, 0) ~ u(t, 1)],
+                    tx, [t, x], ux
+                ),
+                MOLFiniteDifference([x => 0.1], t),
+            ),
+            "WENO advection" => (
+                pde(Dt(ux) ~ -Dx(ux), [u(0, x) ~ sinpi(x), u(t, 0) ~ 0.0], tx, [t, x], ux),
+                MOLFiniteDifference([x => 0.1], t; advection_scheme = WENOScheme()),
+            ),
+            "Nonlinear laplacian" => (
+                pde(
+                    Dt(ux) ~ Dx(ux^2 * Dx(ux)),
+                    [u(0, x) ~ 1 + sinpi(x), u(t, 0) ~ 1.0, Dx(u(t, 1)) ~ 0.0],
+                    tx, [t, x], ux
+                ),
+                MOLFiniteDifference([x => 0.1], t),
+            ),
+            "2D mixed derivative" => (
+                pde(
+                    Dt(uxy) ~ Dxx(uxy) + Dyy(uxy) + 0.1 * Dx(Dy(uxy)),
+                    [
+                        u(0, x, y) ~ 0.0, u(t, 0, y) ~ 0.0, u(t, 1, y) ~ 0.0,
+                        u(t, x, 0) ~ 0.0, u(t, x, 1) ~ 0.0,
+                    ], txy, [t, x, y], uxy
+                ),
+                MOLFiniteDifference([x => 0.2, y => 0.2], t),
+            ),
+            "Boundary value in the interior equation" => (
+                pde(
+                    Dt(ux) ~ Dxx(ux) + u(t, 0) - u(t, 1),
+                    [u(0, x) ~ sinpi(x), u(t, 0) ~ 0.5, u(t, 1) ~ 0.0], tx, [t, x], ux
+                ),
+                MOLFiniteDifference([x => 0.1], t),
+            ),
+        ]
+        @testset "$name" for (name, (pdesys, disc)) in cases
+            eager = DAEProblem(pdesys, disc)
+            fused = DAEProblem(pdesys, disc; fuse_broadcasts = true)
+            @test nfused(rgf_body(eager.f.f.f_iip)) == 0
+            @test nfused(rgf_body(fused.f.f.f_iip)) > 0
+            u0, du0 = rand(length(eager.u0)), rand(length(eager.u0))
+            res_eager, res_fused = similar(u0), similar(u0)
+            eager.f(res_eager, du0, u0, eager.p, 0.05)
+            fused.f(res_fused, du0, u0, fused.p, 0.05)
+            @test res_fused == res_eager
+        end
+    end
+end
+
 @testset "Edge-aligned faces interpolate to the domain edge" begin
     @parameters t x y
     @variables u(..)
@@ -5255,4 +5387,161 @@ end
         )
     end
     @test log2(errs[1] / errs[2]) > 1.8
+end
+
+@testset "Boundary condition referencing another variable's trace" begin
+    # v(t, 1) ~ u(t, 1) is owned by v, and u has no condition at x = 1 (outflow).
+    # The trace u(t, 1.0) must become the grid value of u at x = 1.
+    @parameters t x
+    @variables u(..) v(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    Dxx = Differential(x)^2
+    eqs = [Dt(u(t, x)) ~ -Dx(u(t, x)), Dt(v(t, x)) ~ Dxx(v(t, x))]
+    bcs = [
+        u(0, x) ~ sin(2π * x), u(t, 0) ~ sin(-2π * t),
+        v(0, x) ~ x * sin(2π), v(t, 0) ~ 0.0, v(t, 1) ~ u(t, 1),
+    ]
+    domains = [t ∈ Interval(0.0, 0.2), x ∈ Interval(0.0, 1.0)]
+    @named pdesys = PDESystem(eqs, bcs, domains, [t, x], [u(t, x), v(t, x)])
+    disc = MOLFiniteDifference([x => 0.05], t)
+
+    sys, tspan = symbolic_discretize(pdesys, disc)
+    # no continuous trace such as u(t, 1) or u(t, 1.0) is left in the equations
+    @test !any(eq -> occursin(r"u\(t, [0-9.]+\)", string(eq)), equations(sys))
+
+    prob = ODEProblem(mtkcompile(sys), nothing, tspan)
+    sol = solve(prob, Tsit5(); saveat = 0.1, abstol = 1.0e-10, reltol = 1.0e-10)
+    @test SciMLBase.successful_retcode(sol)
+    @test sol[v(t, x)][end, end] ≈ sol[u(t, x)][end, end] atol = 1.0e-8
+end
+
+@testset "Corner points read by a mixed derivative" begin
+    # No face covers a corner, and the centred stencil of u_xy at (2, 2) reads the corner
+    # (1, 1), so the corner must hold the solution for the scheme to converge. The source
+    # makes u = cos(πx) cos(πy) (1 + sin(t)/2) exact, with Neumann conditions; it is
+    # ±1.42 at the corners at t = 1.
+    @parameters t x y
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    T = 1.0
+    g(t) = 1 + sin(t) / 2
+    uexact(x, y, t) = cos(π * x) * cos(π * y) * g(t)
+    source(x, y, t, c) = cos(π * x) * cos(π * y) * cos(t) / 2 + 2π^2 * uexact(x, y, t) -
+        c * π^2 * sin(π * x) * sin(π * y) * g(t)
+    bcs = [
+        u(0, x, y) ~ uexact(x, y, 0.0),
+        Dx(u(t, 0.0, y)) ~ 0.0, Dx(u(t, 1.0, y)) ~ 0.0,
+        Dy(u(t, x, 0.0)) ~ 0.0, Dy(u(t, x, 1.0)) ~ 0.0,
+    ]
+    domains = [t ∈ Interval(0.0, T), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    function corner_run(rhs, N)
+        @named pdesys = PDESystem(
+            [Dt(u(t, x, y)) ~ rhs], bcs, domains, [t, x, y], [u(t, x, y)]
+        )
+        disc = MOLFiniteDifference([x => 1 / (N - 1), y => 1 / (N - 1)], t)
+        sys, tspan = symbolic_discretize(pdesys, disc)
+        prob = ODEProblem(mtkcompile(sys), nothing, tspan)
+        sol = solve(prob, Tsit5(); saveat = [0.0, T], abstol = 1.0e-10, reltol = 1.0e-10)
+        @test SciMLBase.successful_retcode(sol)
+        U, xs, ys = sol[u(t, x, y)][end, :, :], sol[x], sol[y]
+        err = maximum(
+            abs(U[i, j] - uexact(xs[i], ys[j], T))
+                for i in 1:N, j in 1:N if !(i in (1, N) && j in (1, N))
+        )
+        return err, U[1, 1]
+    end
+    laplacian = Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y)))
+    mixed = laplacian + Dx(Dy(u(t, x, y))) + source(x, y, t, 1)
+    plain = laplacian + source(x, y, t, 0)
+
+    # With u_xy: second order, and the corner holds the solution
+    e17, c17 = corner_run(mixed, 17)
+    e33, c33 = corner_run(mixed, 33)
+    @test e17 < 0.1
+    @test log2(e17 / e33) > 1.8
+    @test c33 ≈ uexact(0.0, 0.0, T) atol = 3.0e-2
+
+    # Without a mixed derivative nothing reads the corners, and they stay 0
+    _, c0 = corner_run(plain, 17)
+    @test c0 == 0
+
+    # 3D: corners, edges and vertices keep their array form, so the number of equations
+    # does not depend on the grid (1 interior, 6 faces, 12 edges, 8 vertices)
+    @parameters z
+    Dz = Differential(z)
+    U3 = u(t, x, y, z)
+    @named pdesys3 = PDESystem(
+        [Dt(U3) ~ Dx(Dx(U3)) + Dy(Dy(U3)) + Dz(Dz(U3)) + Dx(Dy(U3))],
+        [
+            u(0, x, y, z) ~ 0.0,
+            u(t, 0.0, y, z) ~ 0.0, u(t, 1.0, y, z) ~ 0.0, u(t, x, 0.0, z) ~ 0.0,
+            u(t, x, 1.0, z) ~ 0.0, u(t, x, y, 0.0) ~ 0.0, u(t, x, y, 1.0) ~ 0.0,
+        ],
+        [
+            t ∈ Interval(0.0, T), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0),
+            z ∈ Interval(0.0, 1.0),
+        ],
+        [t, x, y, z], [U3]
+    )
+    for N in (9, 13)
+        dx = 1 / (N - 1)
+        disc3 = MOLFiniteDifference([x => dx, y => dx, z => dx], t)
+        sys3, _ = symbolic_discretize(pdesys3, disc3)
+        @test length(equations(sys3)) == 27
+    end
+end
+
+bc_closure_allocations(f::F, II) where {F} = @allocated f(II)
+
+@testset "Boundary value closures add no Hermite work to other schemes" begin
+    PB = MethodOfLines.PDEBase
+    function closures(pdesys, disc, xs)
+        pb = PB.parsed_boundary_map(pdesys, disc)
+        tsys = PB.transform_pde_system!(pb.v, pb.boundarymap, pb.pdesys, disc)
+        s = PB.construct_discrete_space(pb.v, disc)
+        ivs = PB.indvars(pb.v)
+        orders = Dict(
+            y => collect(union(PB.d_orders(y, getfield(tsys, :eqs)), PB.d_orders(y, getfield(tsys, :bcs))))
+                for y in ivs
+        )
+        derivweights = PB.construct_differential_discretizer(tsys, s, disc, orders)
+        _, bcmap = PB.split_ics_bcs(pb.boundarymap, pb.v, disc)
+        indexmap = Dict(xs[i] => i for i in eachindex(xs))
+        funcs = MethodOfLines.generate_boundary_val_funcs(s, [], bcmap, indexmap, derivweights)
+        bs = mapreduce(byx -> mapreduce(y -> byx[y], vcat, s.x̄), vcat, values(bcmap))
+        k = findfirst(b -> !(b isa MethodOfLines.InterfaceBoundary), bs)
+        wall = bs[k]
+        direct(II) = MethodOfLines.boundary_value_maps(II, s, wall, derivweights, indexmap)
+        rule(II) = MethodOfLines.hermite_partner_derivative_rule(derivweights, s, wall.u, II, wall.x)
+        return funcs[k], direct, rule
+    end
+    @parameters t x y
+    @variables u(..)
+    Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
+    @named heat = PDESystem(
+        Dt(u(t, x)) ~ Dx(Dx(u(t, x))), [u(0, x) ~ sin(π * x), u(t, 0) ~ 0.0, u(t, 1) ~ 0.0],
+        [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)], [t, x], [u(t, x)]
+    )
+    f, direct, rule = closures(heat, MOLFiniteDifference([x => 1 / 16], t), [x])
+    II = CartesianIndex(2)
+    @test isequal(f(II), direct(II))
+    alloc(g) = minimum(bc_closure_allocations(g, II) for _ in 1:5)
+    @test alloc(f) <= alloc(direct)
+    @test rule(II) === nothing
+    @test alloc(rule) == 0
+    @named heat2 = PDESystem(
+        Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y))),
+        [
+            u(0, x, y) ~ sin(π * x) * sin(π * y), u(t, 0, y) ~ 0.0, u(t, 1, y) ~ 0.0,
+            u(t, x, 0) ~ 0.0, u(t, x, 1) ~ 0.0,
+        ],
+        [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)],
+        [t, x, y], [u(t, x, y)]
+    )
+    hdisc = MOLFiniteDifference([x => 1 / 8, y => 1 / 8], t; advection_scheme = HermiteScheme())
+    f2, direct2, _ = closures(heat2, hdisc, [x, y])
+    @test length(f2(CartesianIndex(3, 3))) > length(direct2(CartesianIndex(3, 3)))
 end
