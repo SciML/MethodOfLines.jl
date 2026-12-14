@@ -173,7 +173,8 @@ function boundary_value_maps(
 
         j = x2i(s, otheru, x__)
         # Layout validation guarantees the partner uses the same axis position.
-        II = CartesianIndex(Base.setindex(Tuple(II), 1, j))
+        coords = Tuple(II)
+        II = CartesianIndex(ntuple(k -> k == j ? 1 : coords[k], length(coords)))
 
         otherderivmaps = [
             (Differential(x__)^d)(u__) => half_offset_centered_difference(
