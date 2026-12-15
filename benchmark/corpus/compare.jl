@@ -1,6 +1,6 @@
 # Compare two aggregated result files: ratios new/old, flagging changes beyond THRESHOLD.
 #
-#   forge julia --project=benchmark/corpus benchmark/corpus/compare.jl OLD.json NEW.json [THRESHOLD=0.05]
+#   julia --project=benchmark/corpus benchmark/corpus/compare.jl OLD.json NEW.json [THRESHOLD=0.05]
 #
 # Ratio > 1 means NEW is slower or allocates more. Exit status 1 if any metric regressed, if a
 # metric or system measured in OLD is missing from NEW, or if NEW recorded errors.

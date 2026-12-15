@@ -1,6 +1,6 @@
 # Combine per-system JSON files into one result file and a markdown table.
 #
-#   forge julia --project=benchmark/corpus benchmark/corpus/aggregate.jl RESULT_DIR OUT.json [OUT.md]
+#   julia --project=benchmark/corpus benchmark/corpus/aggregate.jl RESULT_DIR OUT.json [OUT.md]
 
 using JSON
 

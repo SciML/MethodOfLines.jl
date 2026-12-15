@@ -1,7 +1,7 @@
 # Rank functions by total warm wall across the corpus, from the profile JSONs written by
 # `run_system.jl ... PROFILE_DIR`. Frames are merged by (owning package, function name) wherever they live.
 #
-#   forge julia --project=benchmark/corpus benchmark/corpus/hotspots.jl PROFILE_DIR OUT.md [TOP=40]
+#   julia --project=benchmark/corpus benchmark/corpus/hotspots.jl PROFILE_DIR OUT.md [TOP=40]
 #
 # Seconds are per-call wall of the warm phases (discretize, dae_problem, mtkcompile,
 # ode_problem, solve), summed over systems. discretize contains dae_problem, so inclusive

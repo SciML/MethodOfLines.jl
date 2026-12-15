@@ -1,6 +1,6 @@
 # Measure one corpus system in this (fresh) process and write one JSON file.
 #
-#   forge julia --project=benchmark/corpus benchmark/corpus/run_system.jl NAME OUT.json [PROFILE_DIR]
+#   julia --project=benchmark/corpus benchmark/corpus/run_system.jl NAME OUT.json [PROFILE_DIR]
 #
 # Every phase runs twice: the first call ("cold") includes compilation of whatever that
 # phase has not yet compiled in this process, the second ("warm") is steady state. Phases
@@ -17,7 +17,7 @@ using OrdinaryDiffEqSSPRK: SSPRK33
 const CHECKOUT = dirname(dirname(@__DIR__))
 startswith(abspath(pathof(MethodOfLines)), CHECKOUT * "/") || error(
     "MethodOfLines is loaded from $(pathof(MethodOfLines)), not from this checkout ($CHECKOUT). ",
-    "Run `Pkg.develop(path = \"../..\")` in benchmark/corpus first."
+    "Run `Pkg.develop(path = \".\")` in the benchmark/corpus project from the repository root first."
 )
 const CHECKOUT_SHA = try
     readchomp(`git -C $CHECKOUT rev-parse HEAD`)
@@ -37,7 +37,10 @@ function peak_rss_mb()
     end
     return NaN
 end
-reset_peak_rss() = try write("/proc/self/clear_refs", "5") catch; end
+reset_peak_rss() = try
+    write("/proc/self/clear_refs", "5")
+catch
+end
 
 stats(t) = (;
     wall_s = t.time, bytes = t.bytes, gc_s = t.gctime,
