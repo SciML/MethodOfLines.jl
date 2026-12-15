@@ -81,6 +81,16 @@ end
         # the FFT of the largest input would overflow where the dense product does not
         amplitude <= 1.0f36 && @test near(MOL.apply_along(fast, v, Val(1)), want)
     end
+    # integer, unsigned and Bool inputs are summed in the float type, not wrapped
+    spec = FourierCollocation(8)
+    grid = MOL.spectral_grid(spec, 0.0, 2π)
+    mat, fast = MOL.spectral_operators(spec, grid, 2)
+    for T in (UInt, Int8, Int, Bool)
+        x = T.(T === Bool ? [1, 0, 1, 0, 1, 0, 1, 0] : [100, 0, 100, 0, 100, 0, 100, 0])
+        @test MOL.apply_along(mat, x, Val(1)) ≈ Matrix(mat) * x
+        @test MOL.apply_along(mat, [x x], Val(1)) ≈ Matrix(mat) * [x x]
+        @test MOL.apply_along(fast, x, Val(1)) ≈ Matrix(mat) * x
+    end
     # the pointwise rows of the symbolic form are those without the term
     base, base_fast, mat, fast = operators(8, 100.0f0, 2)
     @test isequal(MOL.pointwise_matrix(mat), base)

@@ -127,18 +127,20 @@ function add_nyquist_term!(Y, X, coefficient, rowsigns, ::Val{J}) where {J}
     na = prod(sz[(J + 1):end])
     Xr = reshape(X, nb, n, na)
     Yr = reshape(Y, nb, length(rowsigns), na)
+    # summed in the element type of `Y`, so that integer and unsigned inputs do not wrap
+    R = eltype(Y)
     for a in 1:na, b in 1:nb
-        mode = zero(eltype(X))
+        mode = zero(R)
         for j in 1:n
-            mode += nyquist_sign(j) * Xr[b, j, a]
+            mode += nyquist_sign(j) * R(Xr[b, j, a])
         end
         term = coefficient * mode
         if !iszero(mode - mode)
             # the sum overflowed, which the derivative may not: sum a power of two smaller
             scale = nextpow(2, n)
-            mode = zero(eltype(X))
+            mode = zero(R)
             for j in 1:n
-                mode += nyquist_sign(j) * (Xr[b, j, a] / scale)
+                mode += nyquist_sign(j) * (R(Xr[b, j, a]) / scale)
             end
             term = (scale * coefficient) * mode
         end
