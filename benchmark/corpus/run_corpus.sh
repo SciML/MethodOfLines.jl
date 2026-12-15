@@ -35,14 +35,19 @@ for n in "${names[@]}"; do
 done
 dir="$prefix.d"
 mkdir -p "$dir"
+for n in "${names[@]}"; do rm -f "$dir/$n.failed"; done
 # Without CORPUS_RETRY (resume mode) no result or profile of an earlier run may survive into this
 # one, including those of systems not requested now: aggregate.jl and hotspots.jl read them all.
-for n in "${known[@]}"; do
-  rm -f "$dir/$n.failed"
-  [ -n "${CORPUS_RETRY:-}" ] && continue
-  rm -f "$dir/$n.json"
-  [ -z "$profile" ] || rm -f "${profile:?}/${n:?}"-*
-done
+# Only the exact names the harness writes are removed (phases as PROFILED in profiling.jl).
+if [ -z "${CORPUS_RETRY:-}" ]; then
+  for n in "${known[@]}"; do
+    rm -f "$dir/$n.failed" "$dir/$n.json"
+    [ -z "$profile" ] && continue
+    for ph in discretize dae_problem mtkcompile ode_problem solve; do
+      rm -f "${profile:?}/$n-$ph"{.txt,.json,-allocs.txt,-rss.json,.inprogress}
+    done
+  done
+fi
 export here project dir profile
 
 run_one() {
@@ -68,7 +73,11 @@ if [ ${#light[@]} -gt 0 ]; then
 fi
 for n in "${heavy[@]}"; do run_one "$n" || fail=1; done
 for n in "${names[@]}"; do
-  [ -f "$dir/$n.json" ] && [ ! -f "$dir/$n.failed" ] || { echo "missing result for $n" >&2; fail=1; }
+  [ -f "$dir/$n.json" ] || { echo "missing result for $n" >&2; fail=1; }
+done
+# Includes failures an earlier run left for systems not resumed now: their results are in $dir.
+for n in "${known[@]}"; do
+  [ ! -f "$dir/$n.failed" ] || { echo "failed result for $n" >&2; fail=1; }
 done
 if [ $fail -ne 0 ]; then echo "corpus incomplete; not aggregating" >&2; exit 1; fi
 julia --project="$project" "$here/aggregate.jl" "$dir" "$prefix.json" "$prefix.md"

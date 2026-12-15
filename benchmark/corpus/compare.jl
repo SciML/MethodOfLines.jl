@@ -3,7 +3,8 @@
 #   julia --project=benchmark/corpus benchmark/corpus/compare.jl OLD.json NEW.json [THRESHOLD=0.05]
 #
 # Ratio > 1 means NEW is slower or allocates more. Exit status 1 if any metric regressed, if a
-# metric or system measured in OLD is missing from NEW, or if NEW recorded errors.
+# metric or system measured in OLD is missing from NEW, if a system's number of unknowns differs
+# (it is then not compared), or if NEW recorded errors.
 
 using JSON
 
@@ -50,6 +51,12 @@ function main(old_file, new_file, threshold = 0.05)
         missing_count += 1
     end
     for name in sort(collect(intersect(keys(old), keys(new))))
+        a, b = old[name]["meta"]["n_unknowns"], new[name]["meta"]["n_unknowns"]
+        if a !== nothing && b !== nothing && a != b
+            println(rpad(name, 28), rpad("DIFFERENT SIZE", 28), lpad(string(a), 14), lpad(string(b), 14), "  unknowns, not compared")
+            missing_count += 1
+            continue
+        end
         mo, mn = metrics(old[name]), metrics(new[name])
         for k in sort(collect(setdiff(keys(mo), keys(mn))))
             println(rpad(name, 28), rpad(k, 28), lpad(string(round(mo[k]; sigdigits = 4)), 14), lpad("MISSING", 14), "  MISSING in NEW")

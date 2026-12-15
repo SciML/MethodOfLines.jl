@@ -6,6 +6,7 @@
 
 using Profile
 
+const MOL_SRC = joinpath(pkgdir(MethodOfLines), "src", "")
 const PROFILE_PEAK_RSS = Ref(0.0)   # max VmHWM over all profiling intervals of this process
 const PROFILED = ("discretize", "dae_problem", "mtkcompile", "ode_problem", "solve")
 const PROFILE_SECONDS = 2.0      # sample for at least this long per phase
@@ -77,12 +78,12 @@ function profile_phases(system, dir, calls, phases)
 end
 
 # Owning package of a source file: the `packages/<Name>/<slug>` depot component, the
-# in-repo MethodOfLines checkout, or Base/stdlib/Julia.
+# loaded MethodOfLines source directory, or Base/stdlib/Julia.
 function owner(file)
     f = string(file)
     m = match(r"/packages/([^/]+)/", f)
     m !== nothing && return m.captures[1]
-    occursin("MethodOfLines", f) && return "MethodOfLines"
+    startswith(f, MOL_SRC) && return "MethodOfLines"
     return (occursin("/julia/", f) || startswith(f, "./") || occursin("/base/", f)) ? "Base" : "other"
 end
 
@@ -146,7 +147,7 @@ function alloc_profile(path, f, bytes)
         for fr in a.stacktrace
             fr.from_c && continue
             file = string(fr.file)
-            if occursin("MethodOfLines", file) || occursin("Symbolics", file) || occursin("SymbolicUtils", file) || occursin("ModelingToolkit", file)
+            if startswith(file, MOL_SRC) || occursin("Symbolics", file) || occursin("SymbolicUtils", file) || occursin("ModelingToolkit", file)
                 site = string(fr.func, " ", basename(file), ":", fr.line)
                 break
             end

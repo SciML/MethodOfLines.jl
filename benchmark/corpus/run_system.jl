@@ -57,11 +57,12 @@ function phase!(name, f)
     try
         GC.gc()
         reset_peak_rss()
-        t1 = @timed f()
+        # The barrier keeps inference of `f` from running before the timer starts.
+        t1 = @timed Base.inferencebarrier(f)()
         entry = Dict{String, Any}("cold" => stats(t1), "warm" => nothing)
         if t1.time < SKIP_WARM_AFTER_S
             GC.gc()
-            entry["warm"] = stats(@timed f())
+            entry["warm"] = stats(@timed Base.inferencebarrier(f)())
         end
         entry["peak_rss_mb"] = peak_rss_mb()
         PHASES[name] = entry
@@ -72,7 +73,7 @@ function phase!(name, f)
         )
         return t1.value
     catch e
-        ERRORS[name] = sprint(showerror, e)[1:min(end, 2000)]
+        ERRORS[name] = first(sprint(showerror, e), 2000)
         println(stderr, "  $name FAILED: ", first(ERRORS[name], 300))
         return nothing
     end
@@ -102,7 +103,7 @@ function rhs_phase!(name, prob)
         WARM_CALLS[name] = call
         println(stderr, "  $name: median $(round(median(b).time / 1.0e3; digits = 2)) us, allocs $(b.allocs)")
     catch e
-        ERRORS[name] = sprint(showerror, e)[1:min(end, 2000)]
+        ERRORS[name] = first(sprint(showerror, e), 2000)
         println(stderr, "  $name FAILED: ", first(ERRORS[name], 300))
     end
     return
