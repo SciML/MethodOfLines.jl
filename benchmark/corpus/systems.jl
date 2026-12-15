@@ -142,7 +142,7 @@ SYSTEMS["mixed_derivs2d"] = function ()
     domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
     @named pdesys = PDESystem(eq, bcs, domains, [t, x, y], [u(t, x, y)])
     dx = 1 / 20
-    return (; pdesys, disc = MOLFiniteDifference([x => dx, y => dx], t), dt = 1.0e-4)
+    return (; pdesys, disc = MOLFiniteDifference([x => dx, y => dx], t), dt = 5.0e-5)
 end
 
 # 3D linear diffusion, Dirichlet on all six faces.

@@ -43,14 +43,17 @@ function profile_phases(system, dir, calls, phases)
         end
         write(marker, string(crashes + 1))
         f = calls[ph]
-        wall = something(phases[ph]["warm"], phases[ph]["cold"]).wall_s
+        warm = phases[ph]["warm"]
+        wall = something(warm, phases[ph]["cold"]).wall_s
         reps = clamp(ceil(Int, PROFILE_SECONDS / wall), 1, PROFILE_MAX_REPS)
         GC.gc()
         Profile.clear()
         reset_peak_rss()
-        Profile.@profile for _ in 1:reps
+        elapsed = @elapsed Profile.@profile for _ in 1:reps
             f()
         end
+        # Without a warm timing, scale by the profiled (warm) calls, not by the cold one.
+        warm === nothing && (wall = elapsed / reps)
         base = joinpath(dir, "$system-$ph")
         open(base * ".txt", "w") do io
             println(io, "# $system $ph: $reps calls, warm wall $(round(wall; digits = 4)) s per call")

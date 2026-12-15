@@ -44,7 +44,8 @@ end
 
 stats(t) = (;
     wall_s = t.time, bytes = t.bytes, gc_s = t.gctime,
-    compile_s = t.compile_time, recompile_s = t.recompile_time,
+    # @timed reports compilation time from Julia 1.11 on.
+    compile_s = get(t, :compile_time, nothing), recompile_s = get(t, :recompile_time, nothing),
 )
 
 const PHASES = Dict{String, Any}()
@@ -82,14 +83,13 @@ function rhs_phase!(name, prob)
     try
         u0 = copy(prob.u0)
         p = prob.p
+        f = prob.f   # assigned once: a second assignment would box it in the closure
         if prob isa SciMLBase.DAEProblem
             du0 = copy(prob.du0)
             res = similar(u0)
-            f = prob.f
             call = () -> f(res, du0, u0, p, 0.0)
         else
             du = similar(u0)
-            f = prob.f
             call = () -> f(du, u0, p, 0.0)
         end
         reset_peak_rss()
@@ -140,7 +140,13 @@ function main(name, out, profile_dir)
         du = similar(u0)
         phase!("rhs_first_call", () -> odeprob.f(du, u0, p, tspan[1]))
         short = remake(odeprob; tspan = (tspan[1], tspan[1] + 5dt))
-        phase!("solve", () -> solve(short, SSPRK33(); dt, adaptive = false, save_everystep = false))
+        phase!(
+            "solve", () -> begin
+                sol = solve(short, SSPRK33(); dt, adaptive = false, save_everystep = false)
+                SciMLBase.successful_retcode(sol) || error("solve returned $(sol.retcode)")
+                sol
+            end
+        )
     end
     rhs_phase!("rhs_discretize", prob)
     rhs_phase!("rhs_ode", odeprob)

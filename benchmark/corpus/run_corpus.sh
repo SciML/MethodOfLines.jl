@@ -35,10 +35,13 @@ for n in "${names[@]}"; do
 done
 dir="$prefix.d"
 mkdir -p "$dir"
-# Without CORPUS_RETRY (resume mode) a stale result or failure marker must not survive into this run.
-for n in "${names[@]}"; do
+# Without CORPUS_RETRY (resume mode) no result or profile of an earlier run may survive into this
+# one, including those of systems not requested now: aggregate.jl and hotspots.jl read them all.
+for n in "${known[@]}"; do
   rm -f "$dir/$n.failed"
-  [ -n "${CORPUS_RETRY:-}" ] || rm -f "$dir/$n.json"
+  [ -n "${CORPUS_RETRY:-}" ] && continue
+  rm -f "$dir/$n.json"
+  [ -z "$profile" ] || rm -f "${profile:?}/${n:?}"-*
 done
 export here project dir profile
 
