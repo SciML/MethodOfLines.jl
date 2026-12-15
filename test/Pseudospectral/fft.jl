@@ -50,40 +50,57 @@ end
 end
 
 @testset "Fourier Nyquist term near floatmax" begin
-    # Wherever the operators without the Nyquist term are finite, those with it are too.
-    for (N, len, d, amplitude) in (
-            (8, 1.4f-5, 6, 2), (8, 1.5f-5, 6, 2), (4, 1.9f-9, 4, 1), (8, 2.0f0, 2, 1.0f36),
-        )
+    keeps_finite(op, ref, X, J) = all(isfinite, MOL.apply_along(op, X, J)) ||
+        !all(isfinite, MOL.apply_along(ref, X, J))
+    function operators(N, len, d)
         spec = FourierCollocation(N)
         grid = MOL.spectral_grid(spec, 0.0f0, len)
-        mat, fast = fft_operators(spec, grid, d)
         base = MOL.spectral_base_matrix(spec, grid, d)
         base_fast = MOL.fast_spectral_operator(spec, grid, d, base)
+        return base, base_fast, fft_operators(spec, grid, d)...
+    end
+
+    # a coefficient above sqrt(floatmax) leaves both operators exactly as without it
+    for (N, len, d) in ((8, 1.5f-5, 6), (4, 1.9f-9, 4), (4, 2.1f-9, 4))
+        base, base_fast, mat, fast = operators(N, len, d)
+        for v in (fill(0.01f0, N), Float32[0.01f0 * (-1)^i for i in 1:N])
+            @test isequal(MOL.apply_along(mat, v, Val(1)), MOL.apply_along(base, v, Val(1)))
+            @test isequal(MOL.apply_along(fast, v, Val(1)), MOL.apply_along(base_fast, v, Val(1)))
+            @test isequal(Matrix(mat) * v, base * v)
+        end
+    end
+
+    # the term is applied to values whose alternating sum overflows
+    base, base_fast, mat, fast = operators(8, 100.0f0, 2)
+    v = Float32[1.0f38 * (-1)^i for i in 1:8]
+    exact = -(8 * (Float32(π) / 100))^2 .* v
+    for X in (v, [v v])
+        @test MOL.apply_along(mat, X, Val(1)) ≈ (X === v ? exact : [exact exact])
+    end
+    @test MOL.apply_along(mat[2:3, :], v, Val(1)) ≈ exact[2:3]
+    @test MOL.apply_along(mat, permutedims([v v]), Val(2)) ≈ permutedims([exact exact])
+    @test MOL.apply_along(fast, v ./ 10, Val(1)) ≈ exact ./ 10
+
+    # nothing that is finite without the term is lost with it
+    for (N, len, d, amplitude) in (
+            (8, 100.0f0, 2, 1.0f38), (8, 2.0f0, 2, 1.0f36), (8, 2.0f-2, 6, 3.0f19),
+        )
+        base, base_fast, mat, fast = operators(N, len, d)
         nyquist = Float32[amplitude * (-1)^i for i in 1:N]
         resolved = Float32[amplitude * cospi(2.0f0 * i / N) for i in 1:N]
-        keeps_finite(op, ref, X, J) = all(isfinite, MOL.apply_along(op, X, J)) ||
-            !all(isfinite, MOL.apply_along(ref, X, J))
-        for v in (nyquist, resolved)
+        for v in (nyquist, resolved, fill(amplitude, N))
             @test keeps_finite(mat, base, v, Val(1))
             @test keeps_finite(fast, base_fast, v, Val(1))
             @test keeps_finite(mat[2:3, :], base[2:3, :], v, Val(1))
-            @test keeps_finite(mat, base, [v v], Val(1))
-            @test keeps_finite(fast, base_fast, [v v], Val(1))
             @test keeps_finite(mat, base, permutedims([v v]), Val(2))
             @test keeps_finite(fast, base_fast, permutedims([v v]), Val(2))
         end
         @test all(isfinite, mat)
     end
-    # the term is added whenever it fits: here the derivative is 3.3e37 per unit amplitude
-    spec = FourierCollocation(8)
-    grid = MOL.spectral_grid(spec, 0.0f0, 1.4f-5)
-    mat, fast = fft_operators(spec, grid, 6)
-    v = Float32[(-1)^i for i in 1:8]
-    exact = -(8 * (Float32(π) / (grid[end] - grid[1])))^6 .* v
-    for amplitude in (1, 2)
-        @test MOL.apply_along(mat, amplitude .* v, Val(1)) ≈ amplitude .* exact
-        @test MOL.apply_along(fast, amplitude .* v, Val(1)) ≈ amplitude .* exact
-    end
+    # a constant has no derivative, with or without the term
+    base, base_fast, mat, fast = operators(8, 100.0f0, 2)
+    c = fill(0.01f0, 8)
+    @test isequal(MOL.apply_along(mat, c, Val(1)), MOL.apply_along(base, c, Val(1)))
 end
 
 @testset "Fourier diffusion damps the Nyquist mode" begin

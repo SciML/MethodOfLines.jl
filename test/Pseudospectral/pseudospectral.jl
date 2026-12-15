@@ -93,18 +93,13 @@ end
 @testset "Fourier Nyquist term at order zero and near overflow" begin
     grid = MOL.spectral_grid(FourierCollocation(8), 0.0, 1.0)
     @test MOL.spectral_diff_matrix(FourierCollocation(8), grid, 0) == I
-    # (πN/L)^6 overflows Float32, but the matrix entries, a factor N smaller, do not
-    grid32 = MOL.spectral_grid(FourierCollocation(8), 0.0f0, 8.0f-6)
-    D = MOL.spectral_diff_matrix(FourierCollocation(8), grid32, 6)
-    ref = MOL.spectral_diff_matrix(FourierCollocation(8), Float64.(grid32), 6)
-    @test all(isfinite, D)
-    @test maximum(abs, D - ref) < 1.0e-5 * maximum(abs, ref)
-    # k^31 alone overflows Float32 here, while the entries of order 32 do not
-    grid32 = MOL.spectral_grid(FourierCollocation(36), 0.0f0, 6.45f0)
-    D = MOL.spectral_diff_matrix(FourierCollocation(36), grid32, 32)
-    ref = MOL.spectral_diff_matrix(FourierCollocation(36), Float64.(grid32), 32)
-    @test all(isfinite, D)
-    @test maximum(abs, D - ref) < 1.0e-3 * maximum(abs, ref)
+    # a coefficient above sqrt(floatmax) is left out, so the matrix is D1^order itself
+    for (N, len, d) in ((8, 8.0f-6, 6), (36, 6.45f0, 32), (4, 1.9f-9, 4), (4, 2.1f-9, 4))
+        spec = FourierCollocation(N)
+        grid32 = MOL.spectral_grid(spec, 0.0f0, len)
+        D = MOL.spectral_diff_matrix(spec, grid32, d)
+        @test isequal(D, MOL.spectral_base_matrix(spec, grid32, d))
+    end
 end
 
 @testset "Array form: equation count is independent of resolution" begin

@@ -71,9 +71,10 @@ end
 
 # For even `N` the first-derivative matrix annihilates the Nyquist mode
 # `v = [(-1)^i for i in 1:N]`, so the even derivatives of that mode, the rank-one term
-# `coefficient * v * v'`, are added to `D1^order` and to its FFT form. The term can
-# exceed `floatmax` where `D1^order` does not, so it is only added where the sum is
-# finite, and `D1^order` alone is kept elsewhere.
+# `coefficient * v * v'`, are added to `D1^order` and to its FFT form. An operator takes
+# the term as a whole or not at all: only with `coefficient <= sqrt(floatmax(T))`, so
+# that its matrix entries cannot overflow. Applying it to very large values still can,
+# and then the result without the term is kept.
 
 nyquist_sign(i) = isodd(i) ? -1 : 1
 
@@ -87,7 +88,7 @@ end
     NyquistMatrix(base, coefficient, rowsigns)
 
 The rows `base` of a Fourier differentiation matrix with the Nyquist term
-`coefficient * rowsigns[i] * (-1)^j` added wherever the result is finite.
+`coefficient * rowsigns[i] * (-1)^j` added.
 """
 struct NyquistMatrix{T, M <: AbstractMatrix{T}} <: AbstractMatrix{T}
     base::M
@@ -97,7 +98,7 @@ end
 
 Base.size(A::NyquistMatrix) = size(A.base)
 Base.getindex(A::NyquistMatrix, i::Int, j::Int) =
-    finite_add(A.base[i, j], A.rowsigns[i] * nyquist_sign(j) * A.coefficient)
+    A.base[i, j] + A.rowsigns[i] * nyquist_sign(j) * A.coefficient
 # keeps the term apart from the rows, so that applying them can leave it out
 Base.getindex(A::NyquistMatrix, rows::AbstractVector{<:Integer}, ::Colon) =
     NyquistMatrix(A.base[rows, :], A.coefficient, A.rowsigns[rows])
@@ -117,16 +118,18 @@ end
 # Adds the term to `Y`, the result of applying the operator without it to `X` along `J`.
 function add_nyquist_term!(Y, X, coefficient, rowsigns, ::Val{J}) where {J}
     sz = size(X)
+    n = sz[J]
     nb = prod(sz[1:(J - 1)])
     na = prod(sz[(J + 1):end])
-    Xr = reshape(X, nb, sz[J], na)
+    Xr = reshape(X, nb, n, na)
     Yr = reshape(Y, nb, length(rowsigns), na)
     for a in 1:na, b in 1:nb
-        mode = zero(eltype(X))
-        for j in 1:sz[J]
-            mode += nyquist_sign(j) * Xr[b, j, a]
+        # the mean rather than the sum, which can overflow where the derivative does not
+        mode = zero(eltype(X)) / n
+        for j in 1:n
+            mode += nyquist_sign(j) * (Xr[b, j, a] / n)
         end
-        term = coefficient * mode
+        term = (n * coefficient) * mode
         for i in eachindex(rowsigns)
             Yr[b, i, a] = finite_add(Yr[b, i, a], rowsigns[i] * term)
         end
@@ -166,6 +169,8 @@ function add_nyquist_mode(spec::FourierCollocation, grid, order, mat, fast)
     # intermediate overflows before the result does
     h = order ÷ 2
     coefficient = T((-1)^h * ((k^(h - 1) * (π / L)) * k^h))
+    # false for `Inf` and `NaN` too
+    abs(coefficient) <= sqrt(floatmax(T)) || return mat, fast
     rowsigns = nyquist_sign.(1:N)
     fast === nothing || (fast = NyquistOperator(fast, coefficient, rowsigns))
     return NyquistMatrix(mat, coefficient, rowsigns), fast

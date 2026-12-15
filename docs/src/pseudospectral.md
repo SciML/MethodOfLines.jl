@@ -186,8 +186,9 @@ axis, at `O(n log n)` instead of `O(n^2)` per application:
 
 - `FourierCollocation`: `irfft((ik)^d .* rfft(u))`, with the Nyquist mode of an even
   `n` zeroed for odd `d` only. This equals the dense differentiation matrix to
-  roundoff. For even `d` the Nyquist mode is left out of values that would otherwise
-  overflow the element type.
+  roundoff. For even `d` the Nyquist mode is left out if its coefficient `k^d / n`,
+  `k = πn/L`, exceeds `sqrt(floatmax(T))` for the element type `T`, and from any value
+  that including it would make non-finite.
 - `ChebyshevCollocation`: the Chebyshev transform. The DCT-I of each line is the
   real FFT of its even extension, the derivative's Chebyshev coefficients follow
   from the backward recurrence `b[k-1] = b[k+1] + 2k a[k]` applied `d` times, and
