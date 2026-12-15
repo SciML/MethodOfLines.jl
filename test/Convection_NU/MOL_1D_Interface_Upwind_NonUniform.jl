@@ -900,3 +900,95 @@ end
         end
     end
 end
+
+# u_t = c u_x on x1 ∈ d1 and x2 ∈ d2, whose upper end of d1 is joined to the lower end of d2 (`ring`
+# also joins the other two ends). `p` is the profile in the arclength along the joined segments.
+# Every state is compared with the difference of `p` over its `order` upwind neighbours.
+function check_joined_upwind(
+        d1, d2, dx1, dx2, p; c = 1.0, ring = false, order = 1, rtol = 1.0e-9
+    )
+    Dt, Dx1, Dx2 = Differential(t), Differential(x1), Differential(x2)
+    L1, L = d1[2] - d1[1], (d1[2] - d1[1]) + (d2[2] - d2[1])
+    f1(x) = p(x - d1[1])
+    f2(x) = p(L1 + (x - d2[1]))
+    eqs = [Dt(u1(t, x1)) ~ c * Dx1(u1(t, x1)), Dt(u2(t, x2)) ~ c * Dx2(u2(t, x2))]
+    bcs = [u1(0.0, x1) ~ f1(x1), u2(0.0, x2) ~ f2(x2), u1(t, d1[2]) ~ u2(t, d2[1])]
+    append!(bcs, ring ? [u1(t, d1[1]) ~ u2(t, d2[2])] : [u1(t, d1[1]) ~ p(0.0), u2(t, d2[2]) ~ p(L)])
+    domains = [t ∈ Interval(0.0, 0.2), x1 ∈ Interval(d1...), x2 ∈ Interval(d2...)]
+    @named joined = PDESystem(eqs, bcs, domains, [t, x1, x2], [u1(t, x1), u2(t, x2)])
+    disc = MOLFiniteDifference([x1 => dx1, x2 => dx2], t; advection_scheme = UpwindScheme(order))
+    grids = get_discrete(joined, disc)
+    sys, tspan = symbolic_discretize(joined, disc)
+    simp = mtkcompile(sys)
+    prob = ODEProblem(simp, nothing, tspan)
+    du = similar(prob.u0)
+    prob.f(du, prob.u0, prob.p, 0.0)
+    nodes = vcat(grids[x1] .- d1[1], L1 .+ (grids[x2][2:end] .- d2[1]))
+    vars = vcat(grids[u1(t, x1)], grids[u2(t, x2)][2:end])
+    # On a ring the last node is the first one, so the period is `length(nodes) - 1` nodes.
+    m = length(nodes) - 1
+    node(i) = ring ? nodes[mod1(i, m)] + L * fld(i - 1, m) : nodes[i]
+    @test length(du) == (ring ? m : m - 1)
+    for (k, v) in enumerate(unknowns(simp))
+        i = findfirst(isequal(v), vars)
+        taps = [node(i + Int(sign(c)) * j) for j in 0:order]
+        weights = MethodOfLines.calculate_weights(1, taps[1], taps)
+        @test du[k] ≈ c * sum(weights .* p.(taps)) rtol = rtol atol = rtol
+    end
+    return
+end
+
+@testset "First-order upwind translates the partner's coordinate across a jump" begin
+    wave(L) = s -> sinpi(2s / L)
+    ramp(L) = s -> sinpi(2s / L) + s
+    nodes = [0.0, 0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 0.9, 1.0]
+    short = [0.0, 0.1, 0.3, 0.35, 0.5]
+
+    check_joined_upwind((0.0, 1.0), (0.0, 1.0), nodes, nodes, ramp(2.0))
+    check_joined_upwind((0.0, 0.5), (2.0, 2.5), 0.06, 0.06, ramp(1.0))
+    check_joined_upwind((0.0, 0.5), (2.0, 2.5), 0.06, 0.06, wave(1.0); ring = true)
+    check_joined_upwind((0.0, 0.5), (0.5, 1.0), 0.06, 0.06, wave(1.0); ring = true)
+    # 12 points end in a rounded short cell on [0, 0.09] and are uniform on [1, 1.6875].
+    check_joined_upwind((0.0, 0.09), (1.0, 1.6875), 12, 12, ramp(0.7775))
+    check_joined_upwind((0.0, 0.09), (1.0, 1.6875), 12, 12, wave(0.7775); ring = true)
+    unit = range(0.0, 1.0; length = 9)
+    check_joined_upwind((0.0, 1.0), (0.0, 1.0), unit, unit, ramp(2.0))
+    # Wider stencils reach across the closing seam from either end.
+    for c in (1.0, -1.0)
+        check_joined_upwind(
+            (0.0, 0.5), (2.0, 2.5), 0.06, 0.06, wave(1.0); c = c, ring = true, order = 2
+        )
+    end
+end
+
+@testset "First-order upwind across a coordinate jump at large coordinate offsets" begin
+    a = 2.0^53
+    # Integers are representable up to 2^53 and only even ones above it, so a tap three past a seam
+    # at 2^53 has no translated coordinate. Step 3 leaves a short cell on a length of 17.
+    for ring in (false, true)
+        p = ring ? s -> sinpi(s / 17) : identity
+        check_joined_upwind((a - 17, a), (0.0, 17.0), 3.0, 3.0, p; ring = ring)
+        check_joined_upwind((0.0, 17.0), (a - 17, a), 3.0, 3.0, p; ring = ring)
+    end
+end
+
+@testset "First-order upwind across a coordinate jump in two dimensions" begin
+    @parameters y
+    @variables v1(..) v2(..)
+    Dt, Dx1, Dx2 = Differential(t), Differential(x1), Differential(x2)
+    nodes = [0.0, 0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 0.9, 1.0]
+    eqs = [Dt(v1(t, x1, y)) ~ Dx1(v1(t, x1, y)), Dt(v2(t, x2, y)) ~ Dx2(v2(t, x2, y))]
+    bcs = [
+        v1(0.0, x1, y) ~ x1, v2(0.0, x2, y) ~ 1 + x2, v1(t, 1.0, y) ~ v2(t, 0.0, y),
+        v1(t, 0.0, y) ~ 0.0, v2(t, 1.0, y) ~ 2.0,
+        v1(t, x1, 0.0) ~ x1, v1(t, x1, 1.0) ~ x1, v2(t, x2, 0.0) ~ 1 + x2, v2(t, x2, 1.0) ~ 1 + x2,
+    ]
+    domains = [
+        t ∈ Interval(0.0, 0.2), x1 ∈ Interval(0.0, 1.0), x2 ∈ Interval(0.0, 1.0),
+        y ∈ Interval(0.0, 1.0),
+    ]
+    @named plane = PDESystem(eqs, bcs, domains, [t, x1, x2, y], [v1(t, x1, y), v2(t, x2, y)])
+    du, = seam_rhs(plane, MOLFiniteDifference([x1 => nodes, x2 => nodes, y => 5], t))
+    @test length(du) == 45
+    @test all(≈(1.0; atol = 1.0e-12), du)
+end

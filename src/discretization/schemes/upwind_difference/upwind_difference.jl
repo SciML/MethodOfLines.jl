@@ -155,6 +155,23 @@ end
     return is_crossing || is_boundary_blindspot
 end
 
+# For a raw tap index `i` that wraps along `x`: the axis it lands on, the seam node on this grid and on
+# that axis, and the node tapped. `nothing` for a tap on this grid.
+@inline function _upwind_wrapped_tap(i, s, bs, x)
+    n = length(s, x)
+    1 < i <= n && return nothing
+    for b in bs
+        isupper(b) == (i > n) || continue
+        g2 = s.grid[b.x2]
+        isupper(b) && return b.x2, s.grid[x][n], g2[1], g2[i - n + 1]
+        return b.x2, s.grid[x][1], g2[end], g2[i + length(g2) - 1]
+    end
+    return nothing
+end
+
+# Whether a wrapped tap lands on another axis whose seam node has a different coordinate.
+_upwind_tap_jumps(tap, x) = tap !== nothing && !isequal(tap[1], x) && tap[2] != tap[3]
+
 # Build (weights, Itap) for nonuniform upwind differencing at interfaces via
 # bwrap and coordinate-based calculate_weights. Weights are calculated
 # dynamically here, as this is the point where the specific variable's
@@ -175,6 +192,16 @@ end
         end
     end
     x0 = _upwind_stencil_coord(II, s, bs, j, x)
+    wrapped = [_upwind_wrapped_tap(i, s, bs, x) for i in raw_js]
+    if any(tap -> _upwind_tap_jumps(tap, x), wrapped)
+        # Offsets from the gaps within each grid: a translated coordinate can round onto the seam.
+        offsets = map(raw_js, wrapped) do i, tap
+            tap === nothing && return s.grid[x][i] - x0
+            _, seam, seam2, node = tap
+            return (seam - x0) + (node - seam2)
+        end
+        return calculate_weights(D.derivative_order, zero(x0), offsets), Itap
+    end
     coords = [
         _upwind_stencil_coord(Itap[k], s, bs, j, x; raw_j = raw_js[k]) for k in eachindex(Itap)
     ]
