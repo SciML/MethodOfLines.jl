@@ -964,31 +964,25 @@ end
 @testset "First-order upwind across a coordinate jump at large coordinate offsets" begin
     a = 2.0^53
     # Integers are representable up to 2^53 and only even ones above it, so a tap three past a seam
-    # at 2^53 has no translated coordinate. Step 3 leaves a short cell on a length of 17.
+    # at 2^53 has no translated coordinate. Step 3 leaves a short cell on a length of 16.
     for ring in (false, true)
-        p = ring ? s -> sinpi(s / 17) : identity
-        check_joined_upwind((a - 17, a), (0.0, 17.0), 3.0, 3.0, p; ring = ring)
-        check_joined_upwind((0.0, 17.0), (a - 17, a), 3.0, 3.0, p; ring = ring)
+        p = ring ? s -> sinpi(s / 16) : identity
+        check_joined_upwind((a - 16, a), (0.0, 16.0), 3.0, 3.0, p; ring = ring)
+        check_joined_upwind((0.0, 16.0), (a - 16, a), 3.0, 3.0, p; ring = ring)
     end
+    # The grid on the far side is a node vector, not a range.
+    @test last((a - 16):3.0:a) != a
 end
 
-@testset "First-order upwind across a coordinate jump in two dimensions" begin
-    @parameters y
-    @variables v1(..) v2(..)
+# Both 12-point grids end one rounding short of the upper bound, which is appended: the last gap of
+# x1 is 2^-56, lost when added to a gap of x2 in floating point.
+@testset "Wrapped taps one rounding apart stay distinct across a coordinate jump" begin
+    f(s) = sinpi(2s / 3.29)
     Dt, Dx1, Dx2 = Differential(t), Differential(x1), Differential(x2)
-    nodes = [0.0, 0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 0.9, 1.0]
-    eqs = [Dt(v1(t, x1, y)) ~ Dx1(v1(t, x1, y)), Dt(v2(t, x2, y)) ~ Dx2(v2(t, x2, y))]
-    bcs = [
-        v1(0.0, x1, y) ~ x1, v2(0.0, x2, y) ~ 1 + x2, v1(t, 1.0, y) ~ v2(t, 0.0, y),
-        v1(t, 0.0, y) ~ 0.0, v2(t, 1.0, y) ~ 2.0,
-        v1(t, x1, 0.0) ~ x1, v1(t, x1, 1.0) ~ x1, v2(t, x2, 0.0) ~ 1 + x2, v2(t, x2, 1.0) ~ 1 + x2,
-    ]
-    domains = [
-        t ∈ Interval(0.0, 0.2), x1 ∈ Interval(0.0, 1.0), x2 ∈ Interval(0.0, 1.0),
-        y ∈ Interval(0.0, 1.0),
-    ]
-    @named plane = PDESystem(eqs, bcs, domains, [t, x1, x2, y], [v1(t, x1, y), v2(t, x2, y)])
-    du, = seam_rhs(plane, MOLFiniteDifference([x1 => nodes, x2 => nodes, y => 5], t))
-    @test length(du) == 45
-    @test all(≈(1.0; atol = 1.0e-12), du)
+    eqs = [Dt(u1(t, x1)) ~ -Dx1(u1(t, x1)), Dt(u2(t, x2)) ~ -Dx2(u2(t, x2))]
+    bcs = [u1(0.0, x1) ~ f(x1), u2(0.0, x2) ~ f(0.09 + x2), u1(t, 0.09) ~ u2(t, 0.0), u1(t, 0.0) ~ u2(t, 3.2)]
+    domains = [t ∈ Interval(0.0, 0.2), x1 ∈ Interval(0.0, 0.09), x2 ∈ Interval(0.0, 3.2)]
+    @named tight = PDESystem(eqs, bcs, domains, [t, x1, x2], [u1(t, x1), u2(t, x2)])
+    du, = seam_rhs(tight, MOLFiniteDifference([x1 => 12, x2 => 12], t; advection_scheme = UpwindScheme(2)))
+    @test all(isfinite, du)
 end

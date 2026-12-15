@@ -41,11 +41,18 @@ function _upper_seam_weights(order, s, x, x2, i0, taps, uniform)
         i0 + k <= n ? q(g[i0 + k]) - q(g[i0]) : q(g[n]) - q(g[i0]) + q(g2[i0 + k - n + 1]) - q(g2[1])
             for k in taps
     ]
-    allunique(offsets) || return uniform
     T = float(promote_type(eltype(g), eltype(g2)))
-    weights = T.(calculate_weights(order, zero(q), offsets))
+    return something(_exact_offset_weights(order, T, offsets), uniform)
+end
+
+# Weights at offset zero from exact tap offsets, rounded once to `T`, the middle weight taking up the
+# rounding of the sum as in `calculate_weights`. `nothing` where two taps share a node coordinate or a
+# weight is not representable.
+function _exact_offset_weights(order, ::Type{T}, offsets) where {T}
+    allunique(offsets) || return nothing
+    weights = T.(calculate_weights(order, zero(eltype(offsets)), offsets))
     weights[div(end, 2) + 1] -= sum(weights)
-    return all(isfinite, weights) ? weights : uniform
+    return all(isfinite, weights) ? weights : nothing
 end
 
 @inline function _upwind_difference(
@@ -194,13 +201,16 @@ _upwind_tap_jumps(tap, x) = tap !== nothing && !isequal(tap[1], x) && tap[2] != 
     x0 = _upwind_stencil_coord(II, s, bs, j, x)
     wrapped = [_upwind_wrapped_tap(i, s, bs, x) for i in raw_js]
     if any(tap -> _upwind_tap_jumps(tap, x), wrapped)
-        # Offsets from the gaps within each grid: a translated coordinate can round onto the seam.
+        # Exact offsets from the gaps within each grid: in floating point a translated tap can round
+        # onto the seam node or onto its neighbour.
+        q = Rational{BigInt}
         offsets = map(raw_js, wrapped) do i, tap
-            tap === nothing && return s.grid[x][i] - x0
+            tap === nothing && return q(s.grid[x][i]) - q(x0)
             _, seam, seam2, node = tap
-            return (seam - x0) + (node - seam2)
+            return q(seam) - q(x0) + q(node) - q(seam2)
         end
-        return calculate_weights(D.derivative_order, zero(x0), offsets), Itap
+        weights = _exact_offset_weights(D.derivative_order, float(typeof(x0)), offsets)
+        weights === nothing || return weights, Itap
     end
     coords = [
         _upwind_stencil_coord(Itap[k], s, bs, j, x; raw_j = raw_js[k]) for k in eachindex(Itap)
