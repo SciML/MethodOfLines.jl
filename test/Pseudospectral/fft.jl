@@ -8,13 +8,6 @@ using ModelingToolkit: get_eqs
 
 const MOL = MethodOfLines
 
-# the dense and FFT operators a discretization uses
-function fft_operators(spec, grid, d)
-    D = MOL.spectral_base_matrix(spec, grid, d)
-    fast = MOL.fast_spectral_operator(spec, grid, d, D)
-    return MOL.add_nyquist_mode(spec, grid, d, D, fast)
-end
-
 @testset "FFT operators match the dense matrices" begin
     for spec in (
                 FourierCollocation(16), FourierCollocation(15), ChebyshevCollocation(17),
@@ -23,7 +16,7 @@ end
         N = spec.n
         grid = MOL.spectral_grid(spec, -3.0, 5.0)
         D = MOL.spectral_diff_matrix(spec, grid, d)
-        op = fft_operators(spec, grid, d)[2]
+        op = MOL.spectral_operators(spec, grid, d)[2]
         @test op !== nothing
         tol = 1.0e-9 * norm(D, Inf)
         v = randn(N)
@@ -57,11 +50,11 @@ end
         grid = MOL.spectral_grid(spec, 0.0f0, len)
         base = MOL.spectral_base_matrix(spec, grid, d)
         base_fast = MOL.fast_spectral_operator(spec, grid, d, base)
-        return base, base_fast, fft_operators(spec, grid, d)...
+        return base, base_fast, MOL.spectral_operators(spec, grid, d)...
     end
 
-    # a coefficient above sqrt(floatmax) leaves both operators exactly as without it
-    for (N, len, d) in ((8, 1.5f-5, 6), (4, 1.9f-9, 4), (4, 2.1f-9, 4))
+    # a coefficient above floatmax / 2N leaves both operators exactly as without it
+    for (N, len, d) in ((4, 1.9f-9, 4), (4, 2.1f-9, 4), (8, 8.0f-6, 6))
         base, base_fast, mat, fast = operators(N, len, d)
         for v in (fill(0.01f0, N), Float32[0.01f0 * (-1)^i for i in 1:N])
             @test isequal(MOL.apply_along(mat, v, Val(1)), MOL.apply_along(base, v, Val(1)))
@@ -70,16 +63,28 @@ end
         end
     end
 
-    # the term is applied to values whose alternating sum overflows
-    base, base_fast, mat, fast = operators(8, 100.0f0, 2)
-    v = Float32[1.0f38 * (-1)^i for i in 1:8]
-    exact = -(8 * (Float32(π) / 100))^2 .* v
-    for X in (v, [v v])
-        @test MOL.apply_along(mat, X, Val(1)) ≈ (X === v ? exact : [exact exact])
+    # the derivative of the alternating input `amplitude * (-1)^i`, which only the term gives
+    exact(N, len, d, v) = (-1)^(d ÷ 2) * (N * (π / Float64(len)))^d .* Float64.(v)
+    near(x, y) = isapprox(Float64.(x), y; rtol = 1.0e-3)
+    # the term is applied where it fits, and for values whose alternating sum overflows
+    for (N, len, d, amplitude) in (
+            (8, 100.0f0, 2, 1.0f38), (10, 100.0f0, 2, floatmax(Float32)), (8, 1.5f-5, 6, 2.0f0),
+            (256, 1.0f0, 8, 1.0f0), (8, 1.0f-2, 4, nextfloat(0.0f0)),
+        )
+        base, base_fast, mat, fast = operators(N, len, d)
+        v = Float32[amplitude * (-1)^i for i in 1:N]
+        want = exact(N, len, d, v)
+        @test near(MOL.apply_along(mat, v, Val(1)), want)
+        @test near(MOL.apply_along(mat, [v v], Val(1)), [want want])
+        @test near(MOL.apply_along(mat, permutedims([v v]), Val(2)), permutedims([want want]))
+        @test near(MOL.apply_along(mat[2:3, :], v, Val(1)), want[2:3])
+        # the FFT of the largest input would overflow where the dense product does not
+        amplitude <= 1.0f36 && @test near(MOL.apply_along(fast, v, Val(1)), want)
     end
-    @test MOL.apply_along(mat[2:3, :], v, Val(1)) ≈ exact[2:3]
-    @test MOL.apply_along(mat, permutedims([v v]), Val(2)) ≈ permutedims([exact exact])
-    @test MOL.apply_along(fast, v ./ 10, Val(1)) ≈ exact ./ 10
+    # the pointwise rows of the symbolic form are those without the term
+    base, base_fast, mat, fast = operators(8, 100.0f0, 2)
+    @test isequal(MOL.pointwise_matrix(mat), base)
+    @test MOL.pointwise_matrix(base) === base
 
     # nothing that is finite without the term is lost with it
     for (N, len, d, amplitude) in (

@@ -37,7 +37,8 @@ end
 
 An operator applying the order-`d` derivative over the whole direction with FFTs,
 equivalent to the dense matrix `mat`, or `nothing` when no FFT backend is
-available. Defined by the `AbstractFFTs` extension for `FourierCollocation` and
+available. `mat` is `D1^d` without the Nyquist term of a Fourier direction, which
+[`spectral_operators`](@ref) adds to both. Defined by the `AbstractFFTs` extension for `FourierCollocation` and
 `ChebyshevCollocation`; the default is `nothing`.
 """
 fast_spectral_operator(spec, grid, d, mat) = nothing
@@ -71,10 +72,13 @@ end
 
 # For even `N` the first-derivative matrix annihilates the Nyquist mode
 # `v = [(-1)^i for i in 1:N]`, so the even derivatives of that mode, the rank-one term
-# `coefficient * v * v'`, are added to `D1^order` and to its FFT form. An operator takes
-# the term as a whole or not at all: only with `coefficient <= sqrt(floatmax(T))`, so
-# that its matrix entries cannot overflow. Applying it to very large values still can,
-# and then the result without the term is kept.
+# `coefficient * v * v'`, are added to `D1^order` and to its FFT form, wherever they are
+# applied to whole arrays. An operator takes the term as a whole or not at all: only with
+# `coefficient <= floatmax(T) / 2N`, so that the entries of its matrix, which are at most
+# `N * coefficient` without the term, cannot overflow. Applying it to very large values
+# still can, and then the result without the term is kept. The pointwise rows of the
+# symbolic form do not get the term (`pointwise_matrix`): a sum over symbolic taps cannot
+# fall back at run time.
 
 nyquist_sign(i) = isodd(i) ? -1 : 1
 
@@ -124,12 +128,20 @@ function add_nyquist_term!(Y, X, coefficient, rowsigns, ::Val{J}) where {J}
     Xr = reshape(X, nb, n, na)
     Yr = reshape(Y, nb, length(rowsigns), na)
     for a in 1:na, b in 1:nb
-        # the mean rather than the sum, which can overflow where the derivative does not
-        mode = zero(eltype(X)) / n
+        mode = zero(eltype(X))
         for j in 1:n
-            mode += nyquist_sign(j) * (Xr[b, j, a] / n)
+            mode += nyquist_sign(j) * Xr[b, j, a]
         end
-        term = (n * coefficient) * mode
+        term = coefficient * mode
+        if !iszero(mode - mode)
+            # the sum overflowed, which the derivative may not: sum a power of two smaller
+            scale = nextpow(2, n)
+            mode = zero(eltype(X))
+            for j in 1:n
+                mode += nyquist_sign(j) * (Xr[b, j, a] / scale)
+            end
+            term = (scale * coefficient) * mode
+        end
         for i in eachindex(rowsigns)
             Yr[b, i, a] = finite_add(Yr[b, i, a], rowsigns[i] * term)
         end
@@ -170,7 +182,7 @@ function add_nyquist_mode(spec::FourierCollocation, grid, order, mat, fast)
     h = order ÷ 2
     coefficient = T((-1)^h * ((k^(h - 1) * (π / L)) * k^h))
     # false for `Inf` and `NaN` too
-    abs(coefficient) <= sqrt(floatmax(T)) || return mat, fast
+    abs(coefficient) <= floatmax(T) / (2N) || return mat, fast
     rowsigns = nyquist_sign.(1:N)
     fast === nothing || (fast = NyquistOperator(fast, coefficient, rowsigns))
     return NyquistMatrix(mat, coefficient, rowsigns), fast
@@ -178,6 +190,23 @@ end
 
 # `spectral_diff_matrix` without the Nyquist mode, which `add_nyquist_mode` adds
 spectral_base_matrix(spec, grid, order) = spectral_diff_matrix(spec, grid, order)
+
+"""
+    spectral_operators(spec, grid, order)
+
+The dense matrix and the FFT operator (or `nothing`) of the order-`order` derivative that
+a discretization of `spec` on `grid` applies to whole arrays.
+"""
+function spectral_operators(spec, grid, order)
+    D = spectral_base_matrix(spec, grid, order)
+    fast = spec isa AbstractSpectralScheme && spec.fft ?
+        fast_spectral_operator(spec, grid, order, D) : nothing
+    return add_nyquist_mode(spec, grid, order, D, fast)
+end
+
+# the rows of the pointwise (symbolic) form, which leave the Nyquist term out
+pointwise_matrix(mat) = mat
+pointwise_matrix(mat::NyquistMatrix) = mat.base
 
 """
 The `DifferentialDiscretizer` analogue for `PseudospectralDiscretization`: maps
@@ -311,10 +340,7 @@ function PDEBase.construct_differential_discretizer(
         n = length(grid)
         taps, rowmap = spectral_taps_rowmap(spec, n)
         for d in union(orders[x], [1])
-            D = spectral_base_matrix(spec, grid, d)
-            fast = spec isa AbstractSpectralScheme && spec.fft ?
-                fast_spectral_operator(spec, grid, d, D) : nothing
-            D, fast = add_nyquist_mode(spec, grid, d, D, fast)
+            D, fast = spectral_operators(spec, grid, d)
             differentialmap[Differential(x)^d] = SpectralDerivativeOperator(
                 d, D, taps, rowmap, fast
             )
@@ -336,7 +362,7 @@ function central_difference_weights_and_stencil(
     j, x = jx
     ndims(u, s) == 0 && return 0
     I1 = unitindex(ndims(u, s), j)
-    weights = D.mat[D.rowmap[II[j]], :]
+    weights = pointwise_matrix(D.mat)[D.rowmap[II[j]], :]
     Itap = [II + (k - II[j]) * I1 for k in D.taps]
     return weights, Itap
 end
@@ -398,7 +424,7 @@ function spectral_apply(D, inner, II, s, derivweights, indexmap, x)
         # `inner` does not depend on `x`: its derivative vanishes
         p === nothing && return 0
         base = Tuple(newindex(inner, II, s, indexmap))
-        row = D.mat[D.rowmap[base[p]], :]
+        row = pointwise_matrix(D.mat)[D.rowmap[base[p]], :]
         vals = map(D.taps) do k
             idx = CartesianIndex(base[1:(p - 1)]..., k, base[(p + 1):end]...)
             s.discvars[u][idx]
@@ -407,7 +433,7 @@ function spectral_apply(D, inner, II, s, derivweights, indexmap, x)
     else
         j = indexmap[x]
         I1 = unitindex(length(II), j)
-        row = D.mat[D.rowmap[II[j]], :]
+        row = pointwise_matrix(D.mat)[D.rowmap[II[j]], :]
         vals = map(D.taps) do k
             spectral_eval(inner, II + (k - II[j]) * I1, s, derivweights, indexmap)
         end
