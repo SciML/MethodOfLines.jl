@@ -174,8 +174,10 @@ function spectral_diff_matrix(spec::FourierCollocation, grid, order)
     if iseven(N) && iseven(order) && order > 0
         v = [(-1)^i for i in 1:N]
         k = N * (π / L)
-        # k^order / N, written so that it cannot overflow before the division
-        Dn .+= (-1)^(order ÷ 2) * (k^(order - 1) * (π / L)) .* v .* v'
+        # k^order / N = k^(order - 1) * (π / L), multiplied in halves so that no
+        # intermediate overflows before the result does
+        h = order ÷ 2
+        Dn .+= (-1)^h * ((k^(h - 1) * (π / L)) * k^h) .* v .* v'
     end
     return Dn
 end

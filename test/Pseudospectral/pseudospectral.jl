@@ -99,6 +99,12 @@ end
     ref = MOL.spectral_diff_matrix(FourierCollocation(8), Float64.(grid32), 6)
     @test all(isfinite, D)
     @test maximum(abs, D - ref) < 1.0e-5 * maximum(abs, ref)
+    # k^31 alone overflows Float32 here, while the entries of order 32 do not
+    grid32 = MOL.spectral_grid(FourierCollocation(36), 0.0f0, 6.45f0)
+    D = MOL.spectral_diff_matrix(FourierCollocation(36), grid32, 32)
+    ref = MOL.spectral_diff_matrix(FourierCollocation(36), Float64.(grid32), 32)
+    @test all(isfinite, D)
+    @test maximum(abs, D - ref) < 1.0e-3 * maximum(abs, ref)
 end
 
 @testset "Array form: equation count is independent of resolution" begin
