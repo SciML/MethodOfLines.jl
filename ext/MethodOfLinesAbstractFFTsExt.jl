@@ -20,9 +20,10 @@ end
 
 Whole-direction Fourier derivative applied with real FFTs: `irfft(mult .* rfft(X))`
 along one axis, with `mult = (i k)^d` over the `rfft` modes and the Nyquist mode
-zeroed for odd `d`, which is the mode-space form of the dense differentiation matrix.
-`mat` is that matrix, used for element types the FFT plans do not cover (dual numbers
-during Jacobian evaluation). Plans are cached per array size and axis.
+zeroed, which is the mode-space form of the dense matrix `D1^d`. `mat` is that
+matrix, used for element types the FFT plans do not cover (dual numbers during
+Jacobian evaluation). Plans are cached per array size and axis. The Nyquist mode of
+even orders is added by [`MethodOfLines.NyquistOperator`](@ref).
 """
 struct FourierFFTDerivative{T, M <: AbstractMatrix{T}}
     n::Int
@@ -38,10 +39,7 @@ function MethodOfLines.fast_spectral_operator(spec::FourierCollocation, grid, d,
     L = T(grid[end] - grid[1])
     k = (2 * T(π) / L) .* (0:(n ÷ 2))
     mult = (im .* k) .^ d
-    iseven(n) && isodd(d) && (mult[end] = 0)
-    # the unnormalized transform carries `n * mult`, which can overflow where the dense
-    # entries, a factor `n` smaller than `mult`, do not
-    all(m -> isfinite(n * m), mult) || return nothing
+    iseven(n) && (mult[end] = 0)
     return FourierFFTDerivative{T, typeof(mat)}(n, mult, mat, Dict{Any, Any}())
 end
 

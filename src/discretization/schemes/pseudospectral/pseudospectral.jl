@@ -69,6 +69,111 @@ function apply_along(mat::AbstractMatrix, X::AbstractArray{T, N}, ::Val{J}) wher
     return Y
 end
 
+# For even `N` the first-derivative matrix annihilates the Nyquist mode
+# `v = [(-1)^i for i in 1:N]`, so the even derivatives of that mode, the rank-one term
+# `coefficient * v * v'`, are added to `D1^order` and to its FFT form. The term can
+# exceed `floatmax` where `D1^order` does not, so it is only added where the sum is
+# finite, and `D1^order` alone is kept elsewhere.
+
+nyquist_sign(i) = isodd(i) ? -1 : 1
+
+# `z - z` is not zero for `Inf` and `NaN`, including in the partials of a dual number
+function finite_add(y, c)
+    z = y + c
+    return iszero(z - z) ? z : y
+end
+
+"""
+    NyquistMatrix(base, coefficient, rowsigns)
+
+The rows `base` of a Fourier differentiation matrix with the Nyquist term
+`coefficient * rowsigns[i] * (-1)^j` added wherever the result is finite.
+"""
+struct NyquistMatrix{T, M <: AbstractMatrix{T}} <: AbstractMatrix{T}
+    base::M
+    coefficient::T
+    rowsigns::Vector{Int}
+end
+
+Base.size(A::NyquistMatrix) = size(A.base)
+Base.getindex(A::NyquistMatrix, i::Int, j::Int) =
+    finite_add(A.base[i, j], A.rowsigns[i] * nyquist_sign(j) * A.coefficient)
+# keeps the term apart from the rows, so that applying them can leave it out
+Base.getindex(A::NyquistMatrix, rows::AbstractVector{<:Integer}, ::Colon) =
+    NyquistMatrix(A.base[rows, :], A.coefficient, A.rowsigns[rows])
+
+"""
+    NyquistOperator(op, coefficient, rowsigns)
+
+The whole-direction operator `op` with the Nyquist term added to its result wherever
+that is finite.
+"""
+struct NyquistOperator{F, T}
+    op::F
+    coefficient::T
+    rowsigns::Vector{Int}
+end
+
+# Adds the term to `Y`, the result of applying the operator without it to `X` along `J`.
+function add_nyquist_term!(Y, X, coefficient, rowsigns, ::Val{J}) where {J}
+    sz = size(X)
+    nb = prod(sz[1:(J - 1)])
+    na = prod(sz[(J + 1):end])
+    Xr = reshape(X, nb, sz[J], na)
+    Yr = reshape(Y, nb, length(rowsigns), na)
+    for a in 1:na, b in 1:nb
+        mode = zero(eltype(X))
+        for j in 1:sz[J]
+            mode += nyquist_sign(j) * Xr[b, j, a]
+        end
+        term = coefficient * mode
+        for i in eachindex(rowsigns)
+            Yr[b, i, a] = finite_add(Yr[b, i, a], rowsigns[i] * term)
+        end
+    end
+    return Y
+end
+
+function apply_along(A::NyquistMatrix, X::AbstractVector, ::Val{1})
+    return add_nyquist_term!(A.base * X, X, A.coefficient, A.rowsigns, Val(1))
+end
+
+function apply_along(A::NyquistMatrix, X::AbstractArray{T, N}, ::Val{J}) where {T, N, J}
+    Y = apply_along(A.base, X, Val(J))
+    return add_nyquist_term!(Y, X, A.coefficient, A.rowsigns, Val(J))
+end
+
+function apply_along(A::NyquistOperator, X::AbstractArray, ::Val{J}) where {J}
+    Y = apply_along(A.op, X, Val(J))
+    return add_nyquist_term!(Y, X, A.coefficient, A.rowsigns, Val(J))
+end
+
+"""
+    add_nyquist_mode(spec, grid, order, mat, fast)
+
+`mat` and `fast` (or `nothing`), the order-`order` operators built from the
+first-derivative matrix, completed with the Nyquist mode where `spec` needs it.
+"""
+add_nyquist_mode(spec, grid, order, mat, fast) = mat, fast
+
+function add_nyquist_mode(spec::FourierCollocation, grid, order, mat, fast)
+    N = spec.n
+    (iseven(N) && iseven(order) && order > 0) || return mat, fast
+    T = eltype(mat)
+    L = grid[end] - grid[1]
+    k = N * (π / L)
+    # k^order / N = k^(order - 1) * (π / L), multiplied in halves so that no
+    # intermediate overflows before the result does
+    h = order ÷ 2
+    coefficient = T((-1)^h * ((k^(h - 1) * (π / L)) * k^h))
+    rowsigns = nyquist_sign.(1:N)
+    fast === nothing || (fast = NyquistOperator(fast, coefficient, rowsigns))
+    return NyquistMatrix(mat, coefficient, rowsigns), fast
+end
+
+# `spectral_diff_matrix` without the Nyquist mode, which `add_nyquist_mode` adds
+spectral_base_matrix(spec, grid, order) = spectral_diff_matrix(spec, grid, order)
+
 """
 The `DifferentialDiscretizer` analogue for `PseudospectralDiscretization`: maps
 `Differential(x)^d` to the corresponding `SpectralDerivativeOperator`.
@@ -158,6 +263,11 @@ function spectral_diff_matrix(spec::ChebyshevCollocation, grid, order)
 end
 
 function spectral_diff_matrix(spec::FourierCollocation, grid, order)
+    D = spectral_base_matrix(spec, grid, order)
+    return Matrix(first(add_nyquist_mode(spec, grid, order, D, nothing)))
+end
+
+function spectral_base_matrix(spec::FourierCollocation, grid, order)
     N = spec.n
     L = grid[end] - grid[1]
     D = zeros(eltype(grid), N, N)
@@ -170,16 +280,7 @@ function spectral_diff_matrix(spec::FourierCollocation, grid, order)
             D[i, j] = (π / L) * (-1)^k * csc(π * k / N)
         end
     end
-    Dn = D^order
-    if iseven(N) && iseven(order) && order > 0
-        v = [(-1)^i for i in 1:N]
-        k = N * (π / L)
-        # k^order / N = k^(order - 1) * (π / L), multiplied in halves so that no
-        # intermediate overflows before the result does
-        h = order ÷ 2
-        Dn .+= (-1)^h * ((k^(h - 1) * (π / L)) * k^h) .* v .* v'
-    end
-    return Dn
+    return D^order
 end
 
 """
@@ -205,9 +306,10 @@ function PDEBase.construct_differential_discretizer(
         n = length(grid)
         taps, rowmap = spectral_taps_rowmap(spec, n)
         for d in union(orders[x], [1])
-            D = spectral_diff_matrix(spec, grid, d)
+            D = spectral_base_matrix(spec, grid, d)
             fast = spec isa AbstractSpectralScheme && spec.fft ?
                 fast_spectral_operator(spec, grid, d, D) : nothing
+            D, fast = add_nyquist_mode(spec, grid, d, D, fast)
             differentialmap[Differential(x)^d] = SpectralDerivativeOperator(
                 d, D, taps, rowmap, fast
             )

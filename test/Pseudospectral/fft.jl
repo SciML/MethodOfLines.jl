@@ -8,6 +8,13 @@ using ModelingToolkit: get_eqs
 
 const MOL = MethodOfLines
 
+# the dense and FFT operators a discretization uses
+function fft_operators(spec, grid, d)
+    D = MOL.spectral_base_matrix(spec, grid, d)
+    fast = MOL.fast_spectral_operator(spec, grid, d, D)
+    return MOL.add_nyquist_mode(spec, grid, d, D, fast)
+end
+
 @testset "FFT operators match the dense matrices" begin
     for spec in (
                 FourierCollocation(16), FourierCollocation(15), ChebyshevCollocation(17),
@@ -16,7 +23,7 @@ const MOL = MethodOfLines
         N = spec.n
         grid = MOL.spectral_grid(spec, -3.0, 5.0)
         D = MOL.spectral_diff_matrix(spec, grid, d)
-        op = MOL.fast_spectral_operator(spec, grid, d, D)
+        op = fft_operators(spec, grid, d)[2]
         @test op !== nothing
         tol = 1.0e-9 * norm(D, Inf)
         v = randn(N)
@@ -34,27 +41,49 @@ const MOL = MethodOfLines
         # element types without a plan (dual numbers) go through the matrix
         @test norm(MOL.apply_along(op, big.(v), Val(1)) - D * v, Inf) < tol
     end
-    # order zero is the identity, Nyquist mode included
-    spec = FourierCollocation(8)
-    grid = MOL.spectral_grid(spec, 0.0, 1.0)
-    op = MOL.fast_spectral_operator(spec, grid, 0, MOL.spectral_diff_matrix(spec, grid, 0))
-    v = [(-1.0)^i for i in 1:8]
-    @test MOL.apply_along(op, v, Val(1)) ≈ v
-    # a multiplier that overflows the element type leaves the dense matrix in charge
-    grid = MOL.spectral_grid(spec, 0.0f0, 8.0f-6)
-    D = MOL.spectral_diff_matrix(spec, grid, 6)
-    @test MOL.fast_spectral_operator(spec, grid, 6, D) === nothing
-    # likewise when only the unnormalized transform, `n` times larger, would overflow
-    grid = MOL.spectral_grid(spec, 0.0f0, 1.0f-5)
-    D = MOL.spectral_diff_matrix(spec, grid, 6)
-    @test all(isfinite, D * Float32.(v))
-    @test MOL.fast_spectral_operator(spec, grid, 6, D) === nothing
     # exact for a polynomial of the interpolant's degree
     spec = ChebyshevCollocation(12)
     grid = MOL.spectral_grid(spec, -1.0, 1.0)
     D = MOL.spectral_diff_matrix(spec, grid, 2)
     op = MOL.fast_spectral_operator(spec, grid, 2, D)
     @test MOL.apply_along(op, grid .^ 11, Val(1)) ≈ 110 .* grid .^ 9 atol = 1.0e-9
+end
+
+@testset "Fourier Nyquist term near floatmax" begin
+    # Wherever the operators without the Nyquist term are finite, those with it are too.
+    for (N, len, d, amplitude) in (
+            (8, 1.4f-5, 6, 2), (8, 1.5f-5, 6, 2), (4, 1.9f-9, 4, 1), (8, 2.0f0, 2, 1.0f36),
+        )
+        spec = FourierCollocation(N)
+        grid = MOL.spectral_grid(spec, 0.0f0, len)
+        mat, fast = fft_operators(spec, grid, d)
+        base = MOL.spectral_base_matrix(spec, grid, d)
+        base_fast = MOL.fast_spectral_operator(spec, grid, d, base)
+        nyquist = Float32[amplitude * (-1)^i for i in 1:N]
+        resolved = Float32[amplitude * cospi(2.0f0 * i / N) for i in 1:N]
+        keeps_finite(op, ref, X, J) = all(isfinite, MOL.apply_along(op, X, J)) ||
+            !all(isfinite, MOL.apply_along(ref, X, J))
+        for v in (nyquist, resolved)
+            @test keeps_finite(mat, base, v, Val(1))
+            @test keeps_finite(fast, base_fast, v, Val(1))
+            @test keeps_finite(mat[2:3, :], base[2:3, :], v, Val(1))
+            @test keeps_finite(mat, base, [v v], Val(1))
+            @test keeps_finite(fast, base_fast, [v v], Val(1))
+            @test keeps_finite(mat, base, permutedims([v v]), Val(2))
+            @test keeps_finite(fast, base_fast, permutedims([v v]), Val(2))
+        end
+        @test all(isfinite, mat)
+    end
+    # the term is added whenever it fits: here the derivative is 3.3e37 per unit amplitude
+    spec = FourierCollocation(8)
+    grid = MOL.spectral_grid(spec, 0.0f0, 1.4f-5)
+    mat, fast = fft_operators(spec, grid, 6)
+    v = Float32[(-1)^i for i in 1:8]
+    exact = -(8 * (Float32(π) / (grid[end] - grid[1])))^6 .* v
+    for amplitude in (1, 2)
+        @test MOL.apply_along(mat, amplitude .* v, Val(1)) ≈ amplitude .* exact
+        @test MOL.apply_along(fast, amplitude .* v, Val(1)) ≈ amplitude .* exact
+    end
 end
 
 @testset "Fourier diffusion damps the Nyquist mode" begin
