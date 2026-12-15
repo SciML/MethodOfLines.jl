@@ -290,13 +290,12 @@ function _euler_integral(II, s, jx, u, ufunc, dx)
     # unit index in direction of the integral
     I1 = unitindex(ndims(u, s), j)
     Itap = [II - (m - k) * I1 for k in 1:m]
-    # halve each gap before adding two: integer gaps can overflow, and the type that
-    # `/` gives (BigFloat for BigInt) must be kept
     h = trapezoid_gap_weights(dx, m)
-    weights = [h[1]; h[1:(end - 1)] .+ h[2:end]; h[end]]
-    terms = weights .* ufunc(u, Itap, x)
+    v = ufunc(u, Itap, x)
+    # one term per interval, not one combined weight per node: the two round differently
+    terms = [safe_unwrap(h[k] * v[k] + h[k] * v[k + 1]) for k in 1:(m - 1)]
     # one n-ary add: a chain of binary `+` copies the partial sum at every node
-    return Num(SymbolicUtils.add_worker(SymbolicUtils.SymReal, map(safe_unwrap, terms)))
+    return Num(SymbolicUtils.add_worker(SymbolicUtils.SymReal, terms))
 end
 
 function euler_integral(II, s, jx, u, ufunc)

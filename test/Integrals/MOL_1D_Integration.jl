@@ -233,4 +233,6 @@ end
     @test integral(Int8[-120, -100, -10, 80], [1, 1, 1, 1]) == 200
     # the weights 2^53 and 2^53 + 1 are the same `Float64`
     @test integral(BigInt[0, big(2)^54, big(2)^54 + 2], [1, -1, 0]) == -1
+    # the long interval's terms cancel only if each interval is weighted on its own
+    @test integral([-2.0, 0.0, 2.0^54], [0.0, 1.0, -1.0]) == 1.0
 end
