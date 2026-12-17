@@ -835,6 +835,17 @@ end
         @test all(≈(1.0; atol = 1.0e-12), du)
     end
 
+    # Steps 2^54 and 1 with UpwindScheme(3): the rounded weights of the node at -h give 4 for u = x,
+    # further from 1 than the 11/6 of the uniform weights, which that row keeps. The rest stay exact.
+    let h = 2.0^54
+        du, = seam_rhs(
+            wind_seam_system(1.0, x -> x; lo = -4h, mid = 0.0, hi = 4.0),
+            MOLFiniteDifference([x1 => 5, x2 => 5], t; advection_scheme = UpwindScheme(3))
+        )
+        @test count(≈(1.0; atol = 1.0e-12), du) == 6
+        @test maximum(abs, du .- 1) ≈ 5 / 6
+    end
+
     # Steps 2 and 1 at 2^53, where the first two nodes past the seam are both stored at 2^53: the
     # coincident taps keep the uniform weights, as on master, instead of dividing by a zero offset.
     let a = 2.0^53

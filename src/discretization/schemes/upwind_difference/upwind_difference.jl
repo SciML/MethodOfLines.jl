@@ -28,11 +28,28 @@ end
     return nothing
 end
 
+# Whether `weights` differentiate some power of `x - x_seam`, up to the degree of the stencil, worse
+# than `uniform` do. A miss within sqrt(eps) of the derivative's scale over the finest gap is rounding.
+function _misses_moments_more(order, offsets, seam, weights, uniform)
+    q = Rational{BigInt}
+    w, u = q.(weights), q.(uniform)
+    nodes = offsets .- seam
+    tol = q(sqrt(eps(eltype(weights)))) * factorial(order)
+    gap = minimum(diff(offsets))
+    return any(0:(length(nodes) - 1)) do k
+        exact = k < order ? zero(q) : factorial(k) // factorial(k - order) * (-seam)^(k - order)
+        powers = nodes .^ k
+        miss = abs(sum(w .* powers) - exact)
+        miss > abs(sum(u .* powers) - exact) && miss > tol * gap^(k - order)
+    end
+end
+
 # Weights at node `i0` of `x` for the taps `i0 + k`, those past the last node continuing onto `x2`.
 # Offsets and weights are exact from the grid samples, so gaps of any sizes neither round taps together
 # nor under- or overflow in the recurrence, and are rounded once. As in `calculate_weights`, the middle
-# weight takes up the rounding of the sum. Nodes stored at one coordinate, and weights that are not
-# representable, fall back to `uniform`, the weights of the step of `x`.
+# weight takes up the rounding of the sum. Nodes stored at one coordinate, weights that are not
+# representable, and rounded weights that are less accurate than `uniform`, the weights of the step of
+# `x`, fall back to `uniform`.
 function _upper_seam_weights(order, s, x, x2, i0, taps, uniform)
     g, g2 = s.grid[x], s.grid[x2]
     n = length(g)
@@ -45,7 +62,10 @@ function _upper_seam_weights(order, s, x, x2, i0, taps, uniform)
     T = float(promote_type(eltype(g), eltype(g2)))
     weights = T.(calculate_weights(order, zero(q), offsets))
     weights[div(end, 2) + 1] -= sum(weights)
-    return all(isfinite, weights) ? weights : uniform
+    all(isfinite, weights) || return uniform
+    all(isfinite, uniform) || return weights
+    seam = q(g[n]) - q(g[i0])
+    return _misses_moments_more(order, offsets, seam, weights, uniform) ? uniform : weights
 end
 
 @inline function _upwind_difference(
