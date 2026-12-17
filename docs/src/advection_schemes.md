@@ -12,6 +12,8 @@ UpwindScheme(approx_order = 1)
 
 Changes the direction of the stencil based on the sign of the coefficient of the odd order derivative to be discretized. Scheme order can be increased by changing the `approx_order` argument. For more information, see [Wikipedia](https://en.wikipedia.org/wiki/Upwind_scheme).
 
+When uniform grids with different spacings are joined by an interface (for example, equal point counts on domains of different length), use `UpwindScheme(1)` for first derivatives. At higher `approx_order`, stencils that reach across the lower end of a domain into the connected domain use the current domain's spacing and are inaccurate there (see [issue #758](https://github.com/SciML/MethodOfLines.jl/issues/758)).
+
 ## WENO Scheme of Jiang and Shu
 
 ```julia
