@@ -88,6 +88,9 @@ run_tests(;
             @safetestset "PointPort node selection" begin
                 include(joinpath(@__DIR__, "Components", "point_ports.jl"))
             end
+            @safetestset "Parameters in initial conditions" begin
+                include(joinpath(@__DIR__, "Components", "parameter_initial_conditions.jl"))
+            end
             return @safetestset "Discrete Callbacks" begin
                 include(joinpath(@__DIR__, "Components", "callbacks.jl"))
             end
