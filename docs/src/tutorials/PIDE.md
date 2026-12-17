@@ -59,6 +59,33 @@ solu = sol[u(t, x)]
 plot(sol[x], transpose(solu))
 ```
 
+## Integrating from a point to the upper boundary
+
+For a spatial domain `[0, 1]`, the following equation uses an upper running integral.
+With the initial condition `u(0, x) ~ 1`, its exact solution is `u(t, x) = 1`.
+
+```julia
+Ix_to_upper = Integral(x in DomainSets.ClosedInterval(x, 1.0))
+eq = Differential(t)(u(t, x)) + Ix_to_upper(u(t, x)) ~ 1 - x
+```
+
+Use `ClosedInterval(x, xmax)` with the bare spatial variable `x` and the constant
+physical upper boundary `xmax`. The integrand must be a single dependent field
+called with every independent variable in the order declared in the PDE, as in
+`u(t, x)`. This form is supported in one-dimensional transient PDE equations
+on center- and edge-aligned grids. Open or half-open intervals, compound
+integrands, fixed arguments, time-only fields, staggered grids, and upper running
+integrals in boundary or initial conditions are rejected.
+Use the domain's own upper endpoint as written. For a rational upper endpoint, use
+exact endpoints in the domain, for example `Interval(0, 1//3)`.
+An equation with an upper running integral cannot also refer to a field at a fixed
+time or spatial coordinate, such as `u(0, x)` or `u(t, xmax)`.
+
+To take a spatial derivative of an upper running integral, define it in a separate
+equation such as `I(t, x) ~ Ix_to_upper(u(t, x))` and differentiate `I(t, x)`.
+Upper-integral assembly grows quadratically with grid size, so for large grids use
+a lower running integral in the reflected coordinate `y = xmax - x`.
+
 A whole-domain integral binds to a variable that does not carry the integration axis.
 `I(t, x) ~ Ix(u(t, x))` is not substituted.
 
