@@ -63,10 +63,12 @@ function generate_finite_difference_rules(
                 II, s, stencilvars, derivweights, bmap, indexmap, terms
             )
         end
-        # Mixed derivative rules
-        mixed_deriv_rules_cartesian = generate_mixed_rules(
-            II, s, stencilvars, derivweights, bmap, indexmap, terms
-        )
+        # Mixed derivative rules, a tensor-product stencil for every ordered pair of
+        # directions, so only built when the equation can match one
+        mixed_deriv_rules_cartesian = has_mixed_derivative(pde, s) ?
+            generate_mixed_rules(
+                II, s, stencilvars, derivweights, bmap, indexmap, terms
+            ) : []
         # Advection rules
         if derivweights.advection_scheme isa UpwindScheme
             advection_rules = generate_winding_rules(
