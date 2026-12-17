@@ -29,6 +29,7 @@ struct FourierFFTDerivative{T, M <: AbstractMatrix{T}}
     mult::Vector{Complex{T}}
     mat::M
     plans::Dict{Any, Any}
+    lock::ReentrantLock
 end
 
 function MethodOfLines.fast_spectral_operator(spec::FourierCollocation, grid, d, mat)
@@ -39,7 +40,7 @@ function MethodOfLines.fast_spectral_operator(spec::FourierCollocation, grid, d,
     k = (2 * T(π) / L) .* (0:(n ÷ 2))
     mult = (im .* k) .^ d
     iseven(n) && (mult[end] = 0)
-    return FourierFFTDerivative{T, typeof(mat)}(n, mult, mat, Dict{Any, Any}())
+    return FourierFFTDerivative{T, typeof(mat)}(n, mult, mat, Dict{Any, Any}(), ReentrantLock())
 end
 
 # Plans and buffers for one array size and axis: the forward plan, the inverse plan and
@@ -77,6 +78,7 @@ struct ChebyshevFFTDerivative{T, M <: AbstractMatrix{T}}
     scale::T
     mat::M
     plans::Dict{Any, Any}
+    lock::ReentrantLock
 end
 
 function MethodOfLines.fast_spectral_operator(spec::ChebyshevCollocation, grid, d, mat)
@@ -85,7 +87,7 @@ function MethodOfLines.fast_spectral_operator(spec::ChebyshevCollocation, grid, 
     T = float(eltype(grid))
     has_fft_backend(T, 2 * (n - 1)) || return nothing
     scale = (-2 / T(grid[end] - grid[1]))^d
-    return ChebyshevFFTDerivative{T, typeof(mat)}(n, d, scale, mat, Dict{Any, Any}())
+    return ChebyshevFFTDerivative{T, typeof(mat)}(n, d, scale, mat, Dict{Any, Any}(), ReentrantLock())
 end
 
 # Writes the even (mirror) extension of `X` along axis `J` into `V`: `n` nodes become
@@ -165,20 +167,23 @@ end
 
 # Workspaces (plans and buffers) are pooled in `op.plans` per array size and axis. A call
 # checks one out and returns it when done, so concurrent calls, on any thread, never share
-# one; a call that throws drops its workspace. The lock also serializes plan creation,
+# one; a call that throws drops its workspace. `op.lock` guards only the pool, so calls on
+# different operators do not contend; `PLAN_LOCK` serializes plan creation on a pool miss,
 # which not every backend makes thread-safe.
-const POOL_LOCK = ReentrantLock()
+const PLAN_LOCK = ReentrantLock()
 
 function checkout_workspace!(op, X, J)
-    return Base.@lock POOL_LOCK begin
+    workspace = Base.@lock op.lock begin
         pool = get!(Vector{Any}, op.plans, (size(X), J))
-        isempty(pool) ? fft_workspace(op, X, J) : pop!(pool)
+        isempty(pool) ? nothing : pop!(pool)
     end
+    workspace === nothing || return workspace
+    return Base.@lock PLAN_LOCK fft_workspace(op, X, J)
 end
 
 # `@nospecialize` keeps the workspace in the box it came out of the pool in.
 function return_workspace!(op, X, J, @nospecialize(workspace))
-    Base.@lock POOL_LOCK push!(op.plans[(size(X), J)], workspace)
+    Base.@lock op.lock push!(op.plans[(size(X), J)], workspace)
     return nothing
 end
 

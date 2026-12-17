@@ -155,3 +155,27 @@ end
         @test sum(fetch, tasks) == 0
     end
 end
+
+@testset "FFT operators do not contend with each other" begin
+    for spec in (FourierCollocation(16), ChebyshevCollocation(17))
+        N = spec.n
+        ops = map((4.0, 6.0)) do L
+            grid = MOL.spectral_grid(spec, -L / 2, L / 2)
+            dense = MOL.spectral_diff_matrix(spec, grid, 2)
+            MOL.fast_spectral_operator(spec, grid, 2, dense), dense
+        end
+        X = randn(N, 3)
+        for (op, _) in ops
+            MOL.apply_along(op, X, Val(1))
+        end
+        (op1, _), (op2, dense2) = ops
+        lock(op1.lock)
+        try
+            task = Threads.@spawn MOL.apply_along(op2, X, Val(1))
+            @test timedwait(() -> istaskdone(task), 30.0) === :ok
+            istaskdone(task) && @test fetch(task) ≈ dense2 * X rtol = 1.0e-10
+        finally
+            unlock(op1.lock)
+        end
+    end
+end
