@@ -107,3 +107,29 @@ when a boundary band is wider than one point, when the interior is too short for
 extrapolation stencil, and for array-valued dependent variables such as `u(..)[1:n]`.
 For HermiteScheme, corners and edges shared by Dirichlet faces take the prescribed values
 where the boundary data can be evaluated.
+
+## Why does a steady solve return `Stalled` although the answer is exact?
+
+MethodOfLines does not set a tolerance for stationary problems, so `solve` uses NonlinearSolve's default `abstol` (and `reltol`) of about `3e-13` in `Float64`. The residual of a second-order stencil scales like `1/h^2`, so in floating point it can be limited by roundoff to a typical scale of `4 * eps / h^2` (`eps` being machine epsilon, `h` the grid spacing). This is an estimate, not a guaranteed floor: it depends on the size of the solution and on cancellation (for `u(x) = x` on a uniform grid the central second difference can be exactly zero). For solutions of order one, such as the steady 2D Laplace case `u = x*y`, the residual floor was measured at `6e-13` to `1e-12` on 31 points per side and at `3.6e-12` to `5.5e-12` on 61 points per side, so the default tolerance can be unreachable from about 31 points per side on.
+
+For a linear system like this one Newton's method reaches the discrete answer in one step in exact arithmetic, but in floating point the iterates can keep settling at the roundoff scale over several updates, and the residual never satisfies the tolerance. NonlinearSolve's step-stagnation rule ends the solve with `ReturnCode.Stalled` once there have been more than 32 iterations and the largest Euclidean norm among the latest 32 updates is at most `abstol`. In the example below that takes 33 steps and 32 Jacobian factorisations, where `abstol = 1e-9` needs one of each. Pass your own `abstol` instead:
+
+```julia
+using ModelingToolkit, MethodOfLines, NonlinearSolve, DomainSets
+
+@parameters x
+@variables u(..)
+Dxx = Differential(x)^2
+
+pdesys = PDESystem(
+    [Dxx(u(x)) ~ -pi^2 * sin(pi * x)], [u(0.0) ~ 0.0, u(1.0) ~ 0.0],
+    [x ∈ Interval(0.0, 1.0)], [x], [u(x)]; name = :poisson)
+prob = discretize(pdesys, MOLFiniteDifference([x => 0.01], nothing, approx_order = 2))
+
+solve(prob, NewtonRaphson())                 # Stalled after 33 steps, about 3 ms
+solve(prob, NewtonRaphson(); abstol = 1e-9)  # Success after 1 step, about 0.2 ms, same solution
+```
+
+These figures are for 101 grid points with ModelingToolkit 11.48.0, NonlinearSolve 4.32.0, NonlinearSolveBase 2.56.0 and Julia 1.12.1 (median of 11 timed solves after compilation); both solves have a maximum error against `sin(pi * x)` of `8.2251e-5`, the discretization error.
+
+Choose `abstol` well above the floor. On the 2D Laplace problem with the same versions, `1e-9` and `1e-10` succeeded in one step on both 31 and 61 points per side, `1e-11` took one or two, while `1e-12` and `3e-12` still stalled on 61 points per side. A rule of thumb is `abstol ≈ 1e3 * eps * h^-2 * norm(u, Inf)`, which gives about `2e-10`, `8e-10` and `2e-9` for 31, 61 and 101 points per side. The size of a residual depends on how the equation is scaled and on conditioning (multiplying the equation by `1e-12` would let a badly wrong iterate pass `abstol = 1e-9`), so choose `abstol` relative to the size of the residual terms of your problem, for example by comparing with the norm of the terms of the equation at the initial guess, and check the solution and residual at the returned `u` rather than relying on the retcode alone. Loosening `reltol` alone has no effect, and switching the termination mode (`Rel`, `Abs` or `Norm`) at the default tolerances runs to `MaxIters` instead.
