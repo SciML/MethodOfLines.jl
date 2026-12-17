@@ -846,6 +846,31 @@ end
         @test maximum(abs, du .- 1) ≈ 5 / 6
     end
 
+    # Ordinary grids at high order keep the exact weights (the uniform ones give 0.5 at the seam row), and
+    # order 21 builds, as the moment check needs factorials beyond Int64.
+    let Dt = Differential(t), Dx1 = Differential(x1), Dx2 = Differential(x2)
+        eqs = [Dt(u1(t, x1)) ~ Dx1(u1(t, x1)), Dt(u2(t, x2)) ~ Dx2(u2(t, x2))]
+        for (T, order, atol) in ((Float32, 6, 1.0e-5), (Float64, 9, 1.0e-10))
+            lo, hi = T(-32), T(16)
+            bcs = [u1(0.0, x1) ~ x1, u2(0.0, x2) ~ x2, u1(t, zero(T)) ~ u2(t, zero(T)), u1(t, lo) ~ lo, u2(t, hi) ~ hi]
+            domains = [t ∈ Interval(0.0, 0.2), x1 ∈ Interval(lo, zero(T)), x2 ∈ Interval(zero(T), hi)]
+            @named ordinary = PDESystem(eqs, bcs, domains, [t, x1, x2], [u1(t, x1), u2(t, x2)])
+            du, = seam_rhs(
+                ordinary, MOLFiniteDifference([x1 => 33, x2 => 33], t; advection_scheme = UpwindScheme(order))
+            )
+            @test all(≈(1.0; atol), du)
+        end
+        du, = seam_rhs(
+            wind_seam_system(1.0, x -> x; lo = 0.0, mid = 32.0, hi = 96.0),
+            MOLFiniteDifference([x1 => 33, x2 => 33], t; advection_scheme = UpwindScheme(21))
+        )
+        # Order 21 conditions the interior rows poorly; every row is at most as far from 1 as on master,
+        # where 21 of the 63 are off and the largest error is 2.9e5.
+        @test all(isfinite, du)
+        @test count(≈(1.0; atol = 1.0e-8), du) >= 57
+        @test maximum(abs, du .- 1) < 1.0e5
+    end
+
     # Steps 2 and 1 at 2^53, where the first two nodes past the seam are both stored at 2^53: the
     # coincident taps keep the uniform weights, as on master, instead of dividing by a zero offset.
     let a = 2.0^53

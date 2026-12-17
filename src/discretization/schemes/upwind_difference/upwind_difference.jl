@@ -29,18 +29,19 @@ end
 end
 
 # Whether `weights` differentiate some power of `x - x_seam`, up to the degree of the stencil, worse
-# than `uniform` do. A miss within sqrt(eps) of the derivative's scale over the finest gap is rounding.
+# than `uniform` do. A miss within sqrt(eps) of the derivative's scale is rounding, the scale being the
+# finest gap for powers below the derivative order and the widest offset for the others.
 function _misses_moments_more(order, offsets, seam, weights, uniform)
     q = Rational{BigInt}
     w, u = q.(weights), q.(uniform)
     nodes = offsets .- seam
-    tol = q(sqrt(eps(eltype(weights)))) * factorial(order)
-    gap = minimum(diff(offsets))
+    tol = q(sqrt(eps(eltype(weights)))) * factorial(big(order))
+    gap, span = minimum(diff(offsets)), maximum(abs, offsets)
     return any(0:(length(nodes) - 1)) do k
-        exact = k < order ? zero(q) : factorial(k) // factorial(k - order) * (-seam)^(k - order)
+        exact = k < order ? zero(q) : factorial(big(k)) // factorial(big(k - order)) * (-seam)^(k - order)
         powers = nodes .^ k
         miss = abs(sum(w .* powers) - exact)
-        miss > abs(sum(u .* powers) - exact) && miss > tol * gap^(k - order)
+        miss > abs(sum(u .* powers) - exact) && miss > tol * (k < order ? gap : span)^(k - order)
     end
 end
 
