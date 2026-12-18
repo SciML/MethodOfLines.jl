@@ -33,7 +33,7 @@ MethodOfLinesModelingToolkitNeuralNetsExt = "ModelingToolkitNeuralNets"
 
 [compat]
 AbstractFFTs = "1.5"
-Combinatorics = "1.1"
+Combinatorics = "1"
 DiffEqBase = "7.18.1"
 DomainSets = "0.7.18, 0.8"
 FFTW = "1"
