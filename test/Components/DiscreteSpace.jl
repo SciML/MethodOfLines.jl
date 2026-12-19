@@ -95,3 +95,23 @@ end
     #@test all([all(I[i] .∈ (collect(s.Igrid),)) for I in values(s.Iedges), i in [1,2]])
 
 end
+
+@testset "Test 03: integer point counts give axes that span both end points" begin
+    @parameters x, t
+    @variables u(..)
+    domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.09, 0.18)]
+    @named pdesys = PDESystem(
+        [Differential(t)(u(t, x)) ~ Differential(x)(Differential(x)(u(t, x)))],
+        [u(0.0, x) ~ x, u(t, 0.09) ~ 0.0, u(t, 0.18) ~ 0.0], domains, [t, x], [u(t, x)]
+    )
+    for (align, axis_length, grid_length) in (
+            (center_align, 12, 12), (edge_align, 13, 14),
+        )
+        disc = MOLFiniteDifference([x => 12], t; grid_align = align)
+        v = MethodOfLines.VariableMap(pdesys, disc)
+        s = MethodOfLines.construct_discrete_space(v, disc)
+        @test length(s.axies[x]) == axis_length
+        @test (s.axies[x][1], s.axies[x][end]) == (0.09, 0.18)
+        @test length(s.grid[x]) == grid_length
+    end
+end

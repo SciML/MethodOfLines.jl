@@ -50,6 +50,16 @@ using ModelingToolkit, MethodOfLines, DomainSets, Test, Symbolics, SymbolicUtils
     @test MethodOfLines.staggered_alignment(disc_space, Symbolics.unwrap(ϕ(t, x)), xs) ==
         MethodOfLines.EdgeAlignedVar
 
+    # On a staggered grid an integer is a step size, not a point count.
+    int_disc = MOLFiniteDifference(
+        [x => 1], t, grid_align = MethodOfLines.StaggeredGrid(), edge_aligned_var = ϕ(t, x)
+    )
+    int_space = MethodOfLines.construct_discrete_space(
+        MethodOfLines.VariableMap(pdesys, int_disc), int_disc
+    )
+    @test int_space.grid[xs] == disc_space.grid[xs]
+    @test int_space.dxs[xs] == 1
+
     orders = Dict(map(xx -> xx => [1; 2], v.x̄))
     diff_disc = MethodOfLines.construct_differential_discretizer(
         pdesys, disc_space, discretization, orders

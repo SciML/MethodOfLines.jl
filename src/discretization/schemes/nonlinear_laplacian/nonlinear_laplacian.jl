@@ -48,7 +48,10 @@ function cartesian_nonlinear_laplacian(
         D_outer, II - unitindex(N, j), s, bs, u, jx, cliplen
     )
 
-    interface_wrap(stencil) = bwrap.(stencil, (bs,), (s,), (jx,))
+    function interface_wrap(stencil)
+        check_interface_spacing(stencil, bs, s, jx)
+        return bwrap.(stencil, (bs,), (s,), (jx,))
+    end
 
     # Get the correct weights and stencils for this II
     interp_weights_and_stencil = [
@@ -85,7 +88,7 @@ function cartesian_nonlinear_laplacian(
     # Go ham and try to discretize anything that appears inside the nonlinear laplacian
     drules = generate_deriv_rules(
         II, s, depvars, derivweights, indexmap, bcmap, jx,
-        outerstencil, deriv_weights_and_stencil, interface_wrap
+        outerstencil, deriv_weights_and_stencil, interface_wrap, [expr]
     )
 
     # Symbolically interpolate the expression
@@ -113,7 +116,7 @@ end
 
 function generate_deriv_rules(
         II, s::DiscreteSpace, depvars, derivweights, indexmap, bmap,
-        jx, outerstencil, deriv_weights_and_stencil, interface_wrap
+        jx, outerstencil, deriv_weights_and_stencil, interface_wrap, terms
     )
     # Generate rules for the derivatives of the variables
     j, x = jx
@@ -138,7 +141,7 @@ function generate_deriv_rules(
                         (i) -> begin
                             let II = outerstencil[i]
                                 central_deriv_rules_cartesian = generate_cartesian_rules(
-                                    II, s, depvars, derivweights, bmap, indexmap, nothing
+                                    II, s, depvars, derivweights, bmap, indexmap, terms
                                 )
                                 central_deriv_rules_cartesian
                             end
