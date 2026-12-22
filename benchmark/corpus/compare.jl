@@ -4,12 +4,14 @@
 #
 # Ratio > 1 means NEW is slower or allocates more. Exit status 1 if any metric regressed, if a
 # metric or system measured in OLD is missing from NEW, if a system's number of unknowns differs
-# (it is then not compared), or if NEW recorded errors.
+# (it is then not compared), or if NEW recorded errors. END-TO-END is the measured `pipeline`
+# phase and is shown as MISSING, never summed, for files without it.
 
 using JSON
 
 const WALL_PHASES = ["discretize", "symbolic_discretize", "dae_problem", "mtkcompile", "ode_problem", "rhs_first_call", "solve"]
-const E2E_PHASES = ["discretize", "mtkcompile", "ode_problem", "rhs_first_call", "solve"]
+# End-to-end is the measured `pipeline` phase; files that predate it have no such number.
+const E2E_METRICS = ["END-TO-END cold s", "END-TO-END warm s"]
 const RHS_PHASES = ["rhs_discretize", "rhs_ode"]
 
 function metrics(sys)
@@ -23,11 +25,9 @@ function metrics(sys)
             m["$ph warm bytes"] = p["warm"]["bytes"]
         end
     end
-    for which in ("cold", "warm")
-        ps = [get(sys["phases"], ph, nothing) for ph in E2E_PHASES if ph != "rhs_first_call" || haskey(sys["phases"], ph)]
-        if all(p -> p !== nothing && p[which] !== nothing, ps)
-            m["END-TO-END $which s"] = sum(p[which]["wall_s"] for p in ps)
-        end
+    pipeline = get(sys["phases"], "pipeline", nothing)
+    for (which, k) in zip(("cold", "warm"), E2E_METRICS)
+        pipeline === nothing || pipeline[which] === nothing || (m[k] = pipeline[which]["wall_s"])
     end
     for ph in RHS_PHASES
         p = get(sys["phases"], ph, nothing)
@@ -45,6 +45,7 @@ function main(old_file, new_file, threshold = 0.05)
     missing_count = 0
     totals_old = Dict{String, Float64}()
     totals_new = Dict{String, Float64}()
+    unmeasured = Set{String}()   # end-to-end metrics some compared system lacks
     println(rpad("system", 28), rpad("metric", 28), lpad("old", 14), lpad("new", 14), lpad("ratio", 9), "  flag")
     for name in sort(collect(keys(new))), (ph, msg) in get(new[name], "errors", Dict())
         println(rpad(name, 28), rpad("ERROR in NEW: $ph", 28), "  ", first(replace(string(msg), "\n" => " "), 100))
@@ -58,6 +59,13 @@ function main(old_file, new_file, threshold = 0.05)
             continue
         end
         mo, mn = metrics(old[name]), metrics(new[name])
+        for k in E2E_METRICS
+            haskey(mo, k) && haskey(mn, k) && continue
+            push!(unmeasured, k)
+            # lacking only in NEW is reported (and counted) below
+            haskey(mo, k) && continue
+            println(rpad(name, 28), rpad(k, 28), lpad("MISSING", 14), "  MISSING in OLD", haskey(mn, k) ? "" : " and NEW")
+        end
         for k in sort(collect(setdiff(keys(mo), keys(mn))))
             println(rpad(name, 28), rpad(k, 28), lpad(string(round(mo[k]; sigdigits = 4)), 14), lpad("MISSING", 14), "  MISSING in NEW")
             missing_count += 1
@@ -76,6 +84,10 @@ function main(old_file, new_file, threshold = 0.05)
     end
     println("\nTotals over systems present in both files (sum of each metric):")
     for k in sort(collect(keys(totals_old)))
+        if k in unmeasured
+            println(rpad("TOTAL", 28), rpad(k, 28), lpad("MISSING", 14))
+            continue
+        end
         a, b = totals_old[k], totals_new[k]
         ratio = a == 0 ? (b == 0 ? 1.0 : Inf) : b / a
         flag = ratio > 1 + threshold ? "REGRESSION" : ratio < 1 - threshold ? "improved" : ""

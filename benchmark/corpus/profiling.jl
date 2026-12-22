@@ -4,11 +4,13 @@
 #                              seconds per call by the phase's warm wall time
 #   DIR/<system>-<phase>-allocs.txt  allocation profile (types and call sites by bytes)
 
+#   DIR/<system>-<phase>-skipped.txt why the phase has no (complete) profile
+# Needs state.jl; the caller clears files of a different run (`claim_profiles!`) first.
+
 using Profile
 
-const MOL_SRC = joinpath(pkgdir(MethodOfLines), "src", "")
+const MOL_SRC = joinpath(dirname(dirname(@__DIR__)), "src", "")   # the checkout run_system.jl requires
 const PROFILE_PEAK_RSS = Ref(0.0)   # max VmHWM over all profiling intervals of this process
-const PROFILED = ("discretize", "dae_problem", "mtkcompile", "ode_problem", "solve")
 const PROFILE_SECONDS = 2.0      # sample for at least this long per phase
 const PROFILE_MAX_REPS = 50
 # Profile.Allocs keeps a stack trace per sampled allocation, so its memory grows with the
@@ -16,6 +18,18 @@ const PROFILE_MAX_REPS = 50
 # call and size the sample rate so about ALLOC_TARGET_SAMPLES allocations are recorded.
 const ALLOC_MAX_BYTES = 8 * 2^30
 const ALLOC_TARGET_SAMPLES = 50_000
+
+# Peak resident set since the last reset (clear_refs "5" resets VmHWM), in MiB.
+function peak_rss_mb()
+    for l in eachline("/proc/self/status")
+        startswith(l, "VmHWM:") && return parse(Int, split(l)[2]) / 1024
+    end
+    return NaN
+end
+reset_peak_rss() = try
+    write("/proc/self/clear_refs", "5")
+catch
+end
 
 function profile_phases(system, dir, calls, phases)
     mkpath(dir)
@@ -39,7 +53,10 @@ function profile_phases(system, dir, calls, phases)
         marker = joinpath(dir, "$system-$ph.inprogress")
         crashes = resume && isfile(marker) ? parse(Int, read(marker, String)) : 0
         if crashes >= 2
-            write(joinpath(dir, "$system-$ph-allocs.txt"), "# skipped: profiler crashed on this phase $crashes times\n")
+            left = isfile(joinpath(dir, "$system-$ph.json")) ? "no allocation profile" : "no CPU or allocation profile"
+            reason = "profiler crashed on this phase $crashes times; $left"
+            write(joinpath(dir, "$system-$ph-skipped.txt"), reason)
+            write(joinpath(dir, "$system-$ph-allocs.txt"), "# skipped: $reason\n")
             continue
         end
         write(marker, string(crashes + 1))

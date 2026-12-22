@@ -4,16 +4,12 @@
 
 using JSON
 
+include("state.jl")
+
 const WALL_PHASES = ["discretize", "symbolic_discretize", "dae_problem", "mtkcompile", "ode_problem", "rhs_first_call", "solve"]
-# Full stack, fresh process: PDESystem -> discretize -> mtkcompile -> ODEProblem -> solve.
-# symbolic_discretize and dae_problem are parts of discretize and are not added again.
-const E2E_PHASES = ["discretize", "mtkcompile", "ode_problem", "rhs_first_call", "solve"]
-function e2e(d, which)
-    # rhs_first_call is absent from results that predate it; treat it as optional.
-    vals = [cell(d, ph, which) for ph in E2E_PHASES if ph != "rhs_first_call" || haskey(d["phases"], ph)]
-    any(isnothing, vals) && return nothing
-    return sum(v["wall_s"] for v in vals)
-end
+# End-to-end is the measured `pipeline` phase (symbolic_discretize through the explicit ODE
+# solve, in its own fresh process), not a sum of the separately timed phases.
+e2e(d, which) = (c = cell(d, "pipeline", which); c === nothing ? nothing : c["wall_s"])
 const RHS_PHASES = ["rhs_discretize", "rhs_ode"]
 
 function load_dir(dir)
@@ -42,7 +38,7 @@ function markdown(systems)
         println(io, "| system | unknowns | **end-to-end** | ", join(WALL_PHASES, " | "), " |")
         println(io, "|", join(fill("---", length(WALL_PHASES) + 3), "|"), "|")
         totals = zeros(length(WALL_PHASES))
-        e2e_total = 0.0
+        e2e_total = 0.0   # `nothing` once a system lacks it
         for n in names
             d = systems[n]
             vals = [(c = cell(d, ph, which); c === nothing ? nothing : c["wall_s"]) for ph in WALL_PHASES]
@@ -50,7 +46,7 @@ function markdown(systems)
                 v === nothing || (totals[i] += v)
             end
             e = e2e(d, which)
-            e === nothing || (e2e_total += e)
+            e2e_total = e === nothing || e2e_total === nothing ? nothing : e2e_total + e
             println(io, "| $n | $(d["meta"]["n_unknowns"]) | **$(fmt(e))** | ", join(fmt.(vals), " | "), " |")
         end
         println(io, "| **total** | | **$(fmt(e2e_total))** | ", join(["**$(fmt(t))**" for t in totals], " | "), " |")
@@ -74,7 +70,7 @@ function markdown(systems)
         println(io, "| $n | ", join(row, " | "), " |")
     end
     println(io, "\n### Peak RSS per phase (MiB; HWM reset at the start of each phase); size scale and profiling pass peak\n")
-    rss_phases = [WALL_PHASES; RHS_PHASES]
+    rss_phases = ["pipeline"; WALL_PHASES; RHS_PHASES]
     println(io, "| system | scale | ", join(rss_phases, " | "), " | overall | profiling pass |")
     println(io, "|", join(fill("---", length(rss_phases) + 4), "|"), "|")
     for n in names
@@ -96,6 +92,7 @@ end
 function main(dir, out_json, out_md = nothing)
     systems = load_dir(dir)
     isempty(systems) && error("no result files in $dir")
+    check_workloads([get(d["meta"], "identity", nothing) for d in values(systems)])
     open(io -> JSON.print(io, Dict("systems" => systems), 1), out_json, "w")
     md = markdown(systems)
     out_md === nothing ? print(md) : write(out_md, md)

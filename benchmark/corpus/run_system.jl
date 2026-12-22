@@ -2,6 +2,9 @@
 #
 #   julia --project=benchmark/corpus benchmark/corpus/run_system.jl NAME OUT.json [PROFILE_DIR]
 #
+# The end-to-end number is the `pipeline` phase (symbolic_discretize through solve), measured
+# by a second fresh process before anything here has compiled its stages.
+#
 # Every phase runs twice: the first call ("cold") includes compilation of whatever that
 # phase has not yet compiled in this process, the second ("warm") is steady state. Phases
 # run in order, so a phase's cold number only contains the compilation not already paid
@@ -19,28 +22,17 @@ startswith(abspath(pathof(MethodOfLines)), CHECKOUT * "/") || error(
     "MethodOfLines is loaded from $(pathof(MethodOfLines)), not from this checkout ($CHECKOUT). ",
     "Run `Pkg.develop(path = \".\")` in the benchmark/corpus project from the repository root first."
 )
-const CHECKOUT_SHA = try
-    readchomp(`git -C $CHECKOUT rev-parse HEAD`)
-catch
-    "unknown"
-end
-
 include("systems.jl")
+include("state.jl")
 include("profiling.jl")
 
-const SKIP_WARM_AFTER_S = 300.0   # do not repeat a phase whose first call took longer
+current_identity(name) = run_identity(
+    name; scale = SCALE, checkout = CHECKOUT, project = Base.active_project(),
+    dev_paths = [d.source for d in values(Pkg.dependencies()) if d.is_tracking_path && d.name != "MethodOfLines"],
+    stack = get(ENV, "CORPUS_STACK", "registered")
+)
 
-# Peak resident set since the last reset (clear_refs "5" resets VmHWM), in MiB.
-function peak_rss_mb()
-    for l in eachline("/proc/self/status")
-        startswith(l, "VmHWM:") && return parse(Int, split(l)[2]) / 1024
-    end
-    return NaN
-end
-reset_peak_rss() = try
-    write("/proc/self/clear_refs", "5")
-catch
-end
+const SKIP_WARM_AFTER_S = 300.0   # do not repeat a phase whose first call took longer
 
 stats(t) = (;
     wall_s = t.time, bytes = t.bytes, gc_s = t.gctime,
@@ -117,14 +109,55 @@ function package_versions()
     return Dict(d.name => string(d.version, "#", first(something(d.git_revision, d.tree_hash, "local"), 7)) for (_, d) in Pkg.dependencies() if d.name in keep && d.version !== nothing)
 end
 
+# A short fixed-step solve: five steps of `dt`.
+function short_solve(prob, tspan, dt)
+    short = remake(prob; tspan = (tspan[1], tspan[1] + 5dt))
+    sol = solve(short, SSPRK33(); dt, adaptive = false, save_everystep = false)
+    SciMLBase.successful_retcode(sol) || error("solve returned $(sol.retcode)")
+    return sol
+end
+
+# The complete explicit ODE pipeline.
+function explicit_ode(pdesys, disc, dt)
+    sys, tspan = symbolic_discretize(pdesys, disc)
+    return short_solve(ODEProblem(mtkcompile(sys), nothing, tspan), tspan, dt)
+end
+
+# Entry point of the pipeline process: time only the pipeline.
+function measure_pipeline(name, out)
+    (; pdesys, disc, dt) = SYSTEMS[name]()
+    phase!("pipeline", () -> explicit_ode(pdesys, disc, dt))
+    open(io -> JSON.print(io, Dict("phases" => PHASES, "errors" => ERRORS)), out, "w")
+    return
+end
+
+# Run `measure_pipeline` in a fresh process and record what it measured here.
+function fresh_pipeline!(name, out)
+    tmp = out * ".pipeline"
+    threads = "$(Threads.nthreads(:default)),$(Threads.nthreads(:interactive))"
+    run(`$(Base.julia_cmd()) --project=$(Base.active_project()) --threads=$threads $(@__FILE__) $name $tmp --pipeline`)
+    d = JSON.parsefile(tmp)
+    rm(tmp)
+    merge!(PHASES, d["phases"])
+    merge!(ERRORS, d["errors"])
+    return
+end
+
 function main(name, out, profile_dir)
     haskey(SYSTEMS, name) || error("unknown system $name; known: $(sort(collect(keys(SYSTEMS))))")
     println(stderr, "== $name")
+    flush(stderr)   # before the pipeline process appends to the same log
+    # Only a resume (CORPUS_RETRY) of the same run may reuse what an earlier attempt wrote.
+    resume = haskey(ENV, "CORPUS_RETRY")
+    identity = current_identity(name)
+    claim_results!(out, name, identity; resume)
+    profile_dir === nothing || claim_profiles!(profile_dir, name, identity; resume)
+    complete_result(out) || fresh_pipeline!(name, out)
     (; pdesys, disc, dt) = SYSTEMS[name]()
 
     prob = phase!("discretize", () -> discretize(pdesys, disc))
     sys_tspan = phase!("symbolic_discretize", () -> symbolic_discretize(pdesys, disc))
-    sys_tspan === nothing && return finish(name, out, prob, nothing, profile_dir)
+    sys_tspan === nothing && return finish(name, out, identity, prob, nothing, profile_dir)
     sys, tspan = sys_tspan
 
     # `discretize` builds a DAEProblem straight from the symbolic system; staggered
@@ -140,36 +173,26 @@ function main(name, out, profile_dir)
         u0, p = copy(odeprob.u0), odeprob.p
         du = similar(u0)
         phase!("rhs_first_call", () -> odeprob.f(du, u0, p, tspan[1]))
-        short = remake(odeprob; tspan = (tspan[1], tspan[1] + 5dt))
-        phase!(
-            "solve", () -> begin
-                sol = solve(short, SSPRK33(); dt, adaptive = false, save_everystep = false)
-                SciMLBase.successful_retcode(sol) || error("solve returned $(sol.retcode)")
-                sol
-            end
-        )
+        phase!("solve", () -> short_solve(odeprob, tspan, dt))
     end
     rhs_phase!("rhs_discretize", prob)
     rhs_phase!("rhs_ode", odeprob)
-    return finish(name, out, prob, odeprob, profile_dir)
+    return finish(name, out, identity, prob, odeprob, profile_dir)
 end
 
-function finish(name, out, prob, odeprob, profile_dir)
+function finish(name, out, identity, prob, odeprob, profile_dir)
     meta = Dict(
         "julia" => string(VERSION), "threads" => Threads.nthreads(),
         "n_unknowns" => prob === nothing ? nothing : length(prob.u0),
         "problem_type" => prob === nothing ? nothing : string(nameof(typeof(prob))),
         "large" => name in LARGE, "scale" => SCALE, "stack" => get(ENV, "CORPUS_STACK", "registered"),
-        "mol_path" => dirname(dirname(pathof(MethodOfLines))), "mol_checkout_sha" => CHECKOUT_SHA, "peak_rss_mb" => maximum(
+        "mol_path" => dirname(dirname(pathof(MethodOfLines))), "mol_checkout_sha" => identity["sha"], "identity" => identity, "peak_rss_mb" => maximum(
             (p["peak_rss_mb"] for p in values(PHASES) if haskey(p, "peak_rss_mb")); init = 0.0
         ), "versions" => package_versions(),
     )
-    # A retry (CORPUS_RETRY, after a profiler segfault) keeps the first attempt's timings, unless
-    # that attempt recorded errors: then this attempt's complete result replaces it.
-    keep = haskey(ENV, "CORPUS_RETRY") && isfile(out) && isempty(JSON.parsefile(out)["errors"])
-    keep || open(out, "w") do io
-        JSON.print(io, Dict("system" => name, "meta" => meta, "phases" => PHASES, "errors" => ERRORS), 1)
-    end
+    # A retry (after a profiler segfault) keeps the first attempt's timings, unless that attempt
+    # recorded errors: then this attempt's complete result replaces it.
+    write_result(out, Dict("system" => name, "meta" => meta, "phases" => PHASES, "errors" => ERRORS))
     if profile_dir !== nothing
         reset_peak_rss()
         profile_phases(name, profile_dir, WARM_CALLS, PHASES)
@@ -189,4 +212,8 @@ function finish(name, out, prob, odeprob, profile_dir)
     return
 end
 
-main(ARGS[1], ARGS[2], length(ARGS) >= 3 ? ARGS[3] : nothing)
+if length(ARGS) >= 3 && ARGS[3] == "--pipeline"
+    measure_pipeline(ARGS[1], ARGS[2])
+else
+    main(ARGS[1], ARGS[2], length(ARGS) >= 3 ? ARGS[3] : nothing)
+end

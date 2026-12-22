@@ -13,6 +13,16 @@
 # a phase that threw (run_system.jl exits 3; allow expected errors with
 # CORPUS_ALLOW_ERRORS=phase1,phase2), or leaves no result file.
 #
+# CORPUS_RETRY=1 resumes an earlier run. A system's timings, profiles, completion and crash
+# markers are reused only if its recorded identity (state.jl: source contents including
+# uncommitted edits, commit, environment, Julia, system, CORPUS_SCALE, CORPUS_STACK, threads)
+# matches; otherwise they are replaced. Aggregation fails if the results in OUT_PREFIX.d, including
+# systems not requested this time, differ in anything but the system.
+#
+# The end-to-end column is one measured symbolic_discretize-to-solve run of the explicit ODE
+# pipeline in its own fresh process. Test the resume and report logic (no PDE solves) with:
+#   julia --project=benchmark/corpus benchmark/corpus/test.jl
+#
 # The project environment is not committed with a manifest. Set it up once from the repository
 # root, developing this checkout (run_system.jl refuses to run against any other MethodOfLines):
 #   julia --project=benchmark/corpus -e 'using Pkg; Pkg.develop(path = "."); Pkg.instantiate()'
@@ -38,13 +48,14 @@ mkdir -p "$dir"
 for n in "${names[@]}"; do rm -f "$dir/$n.failed"; done
 # Without CORPUS_RETRY (resume mode) no result or profile of an earlier run may survive into this
 # one, including those of systems not requested now: aggregate.jl and hotspots.jl read them all.
-# Only the exact names the harness writes are removed (phases as PROFILED in profiling.jl).
+# Only the exact names the harness writes are removed (phases as PROFILED in state.jl).
 if [ -z "${CORPUS_RETRY:-}" ]; then
   for n in "${known[@]}"; do
-    rm -f "$dir/$n.failed" "$dir/$n.json"
+    rm -f "$dir/$n.failed" "$dir/$n.json" "$dir/$n.identity"
     [ -z "$profile" ] && continue
+    rm -f "${profile:?}/$n.profile-identity"
     for ph in discretize dae_problem mtkcompile ode_problem solve; do
-      rm -f "${profile:?}/$n-$ph"{.txt,.json,-allocs.txt,-rss.json,.inprogress}
+      rm -f "${profile:?}/$n-$ph"{.txt,.json,-allocs.txt,-rss.json,.inprogress,-skipped.txt}
     done
   done
 fi
