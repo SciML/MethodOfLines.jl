@@ -573,3 +573,52 @@ end
     @test ω ≈ ω̃ rtol = 1.0e-8
     @test drift < 1.0e-10
 end
+
+# Spatially uniform sources q(t) = t and p(t) = 2t, themselves states, drive a periodic
+# wave: q is a source of ρ and of w, whose equation has no derivative in x, and p of ϕ.
+@testset "Field equations read time-only states (#781)" begin
+    @parameters t x
+    @variables ρ(..) ϕ(..) w(..) q(..) p(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    a, L, dx, tmax = 5.0, 8.0, 0.5, 1.0
+    k = π / L
+    eqs = [
+        Dt(ρ(t, x)) + Dx(ϕ(t, x)) ~ q(t),
+        Dt(ϕ(t, x)) + a^2 * Dx(ρ(t, x)) ~ p(t),
+        Dt(w(t, x)) ~ q(t),
+        Dt(q(t)) ~ 1,
+        Dt(p(t)) ~ 2,
+    ]
+    bcs = [
+        ρ(0, x) ~ cos(k * x), ϕ(0, x) ~ 0.0, w(0, x) ~ 0.0, q(0) ~ 0.0, p(0) ~ 0.0,
+        ρ(t, -L) ~ ρ(t, L), ϕ(t, -L) ~ ϕ(t, L), w(t, -L) ~ w(t, L),
+    ]
+    domains = [t ∈ Interval(0.0, tmax), x ∈ Interval(-L, L)]
+    @named pdesys = PDESystem(
+        eqs, bcs, domains, [t, x], [ρ(t, x), ϕ(t, x), w(t, x), q(t), p(t)]
+    )
+    disc = MOLFiniteDifference(
+        [x => dx], t; grid_align = MethodOfLines.StaggeredGrid(),
+        edge_aligned_var = ϕ(t, x)
+    )
+    sys, tspan = symbolic_discretize(pdesys, disc)
+    full = ODEProblem(mtkcompile(sys), nothing, tspan)
+    sol = solve(full, Tsit5(); abstol = 1.0e-10, reltol = 1.0e-10)
+    @test successful_retcode(sol)
+
+    grid = -L:dx:L
+    # the semi-discrete staggered scheme replaces k by its modified wavenumber
+    ω = a * 2 / dx * sin(k * dx / 2)
+    ρ_exact = cos.(k .* grid) .* cos(ω * tmax) .+ tmax^2 / 2
+    ϕ_exact = a .* sin.(k .* (grid .+ dx / 2)) .* sin(ω * tmax) .+ tmax^2
+    @test sol[q(t)][end] ≈ tmax
+    @test sol[p(t)][end] ≈ 2tmax
+    @test sol[ρ(t, x)][end, :] ≈ ρ_exact atol = 1.0e-7
+    @test sol[ϕ(t, x)][end, :] ≈ ϕ_exact atol = 1.0e-7
+    @test sol[w(t, x)][end, :] ≈ fill(tmax^2 / 2, length(grid)) atol = 1.0e-7
+
+    ssol = solve(discretize(pdesys, disc), Tsit5(); abstol = 1.0e-10, reltol = 1.0e-10)
+    @test successful_retcode(ssol)
+    @test ssol.u[end] ≈ sol.original_sol.u[end] atol = 1.0e-7
+end
