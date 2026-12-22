@@ -3,6 +3,12 @@ function SciMLBase.discretize(
         discretization::MOLFiniteDifference{G};
         analytic = nothing, checks = true, fallback = true, kwargs...
     ) where {G <: StaggeredGrid}
+    return _staggered_problem(pdesys, discretization, analytic, checks, kwargs)
+end
+
+# `kwargs` go to the problem constructor, which may be given names such as `analytic` that
+# `discretize` reads itself, so they are collected apart from those.
+function _staggered_problem(pdesys, discretization, analytic, checks, kwargs)
     reject_point_ports(pdesys, "discretize")
     sys, tspan = SciMLBase.symbolic_discretize(pdesys, discretization; checks)
     # As in the generic method, `analytic` needs the compiled `ODEFunction`. `fallback` is
@@ -39,7 +45,7 @@ end
 function SciMLBase.discretize(
         pdesys::PDESystem, discretization::MOLFiniteDifference{G}, analytic, args...
     ) where {G <: StaggeredGrid}
-    return SciMLBase.discretize(pdesys, discretization; args...)
+    return _staggered_problem(pdesys, discretization, nothing, true, args)
 end
 
 # `f1` and `f2` hold the time derivatives of two groups that 2-colour the coupling graph

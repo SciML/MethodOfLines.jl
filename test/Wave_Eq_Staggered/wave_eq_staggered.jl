@@ -504,6 +504,10 @@ end
 
     # the positional form of the earlier signature, which ignores its third argument
     @test discretize(pdesys, disc, nothing).f isa SplitFunction
+    # its pairs go to the problem constructor, `:analytic` too
+    legacy = discretize(pdesys, disc, nothing, :analytic => ((u0, p, t) -> u0))
+    @test legacy.f isa SplitFunction
+    @test successful_retcode(solve(legacy, SplitEuler(), dt = 0.01))
 end
 
 @testset "Edge aligned points sit half a step past the grid points" begin
