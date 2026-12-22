@@ -86,6 +86,9 @@ end
         root = checkout(dir)
         base = identity_in(root)
         @test identity_in(root) == base
+        mkpath(joinpath(root, "benchmark", "corpus", "out.d"))   # outputs are not source
+        write(joinpath(root, "benchmark", "corpus", "out.d", "s.json"), "{}")
+        @test identity_in(root) == base
         @test identity_in(root; system = "other") != base
         @test identity_in(root; scale = 0.5) != base
         write(joinpath(root, "src", "a.jl"), "a = 2\n")   # uncommitted edit

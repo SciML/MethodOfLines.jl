@@ -5,7 +5,8 @@ using JSON
 const PROFILED = ("discretize", "dae_problem", "mtkcompile", "ode_problem", "solve")
 const PROFILE_SUFFIXES = (".txt", ".json", "-allocs.txt", "-rss.json", ".inprogress", "-skipped.txt")
 
-# Hash of the names and contents of `paths` (files, or directories searched recursively).
+# Hash of the names and contents of the source files among `paths` (files, or directories
+# searched recursively); anything else, such as results written there, does not count.
 function content_hash(root, paths)
     files = String[]
     for p in joinpath.(root, paths)
@@ -14,6 +15,7 @@ function content_hash(root, paths)
             append!(files, joinpath.(dir, names))
         end
     end
+    filter!(endswith(r"\.(jl|sh|toml)"), files)
     return string(foldl((h, f) -> hash(read(f, String), hash(relpath(f, root), h)), sort(files); init = UInt(0)); base = 16)
 end
 
