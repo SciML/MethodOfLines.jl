@@ -510,6 +510,30 @@ end
     @test successful_retcode(solve(legacy, SplitEuler(), dt = 0.01))
 end
 
+@testset "The `analytic` keyword builds the compiled ODE with its solution" begin
+    @parameters t x
+    @variables ρ(..) ϕ(..)
+    g(y) = exp(-y^2)
+    exact_ρ(p, t, x) = (g(x - 5t) + g(x + 5t)) / 2
+    exact_ϕ(p, t, x) = 5 / 2 * (g(x - 5t) - g(x + 5t))
+    prob = discretize(coarse_wave()...; analytic = [ρ(t, x) => exact_ρ, ϕ(t, x) => exact_ϕ])
+    @test !(prob.f isa SplitFunction)
+    @test prob.f.analytic !== nothing
+
+    # only the center aligned ρ is checked: its points are the grid points
+    grids = get_discrete(coarse_wave()...)
+    values = prob.f.analytic(prob.u0, prob.p, 0.1)
+    unknowns = ModelingToolkit.unknowns(prob.f.sys)
+    checked = 0
+    for (xval, u) in zip(grids[x], grids[ρ(t, x)])
+        i = findfirst(isequal(u), unknowns)
+        i === nothing && continue
+        @test values[i] ≈ exact_ρ(nothing, 0.1, xval)
+        checked += 1
+    end
+    @test checked > 0
+end
+
 @testset "Edge aligned points sit half a step past the grid points" begin
     pdesys, disc, vars = maxwell_drude(
         (E, H, J, t, x, L) -> [
