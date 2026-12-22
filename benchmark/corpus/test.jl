@@ -1,4 +1,4 @@
-# Tests of the harness's retry/resume state and reports; no PDE is built or solved.
+# Tests of the harness's runner, crash retry and reports; no PDE is built or solved.
 #
 #   julia --project=benchmark/corpus benchmark/corpus/test.jl
 
@@ -15,7 +15,7 @@ module Hotspots
 end
 
 timing(s) = Dict("wall_s" => s, "bytes" => 100, "gc_s" => 0.0)
-phase(s) = Dict("cold" => timing(s), "warm" => timing(s))
+phase(s) = Dict{String, Any}("cold" => timing(s), "warm" => timing(s))
 function result(; discretize = 9.0, pipeline = 20.0)
     phases = Dict{String, Any}(
         "discretize" => phase(discretize), "mtkcompile" => phase(8.0),
@@ -58,7 +58,8 @@ rows(text) = filter(contains("END-TO-END"), split(text, '\n'))
         # a historical OLD file is reported, not summed from its phases
         code, text = compare(dir, result(pipeline = nothing), base)
         @test code == 0
-        @test all(contains("MISSING in OLD"), rows(text))
+        @test count(contains("MISSING in OLD"), rows(text)) == 2
+        @test all(contains("MISSING"), rows(text))
         @test compare(dir, base, result(pipeline = nothing))[1] == 1
 
         md = Aggregate.markdown(Dict("s" => result(), "old" => result(pipeline = nothing)))
@@ -67,41 +68,11 @@ rows(text) = filter(contains("END-TO-END"), split(text, '\n'))
     end
 end
 
-include("state.jl")
 include("profiling.jl")
-
-# A checkout with one source file, and the identity of a run in it.
-function identity_in(root; system = "s", scale = 1.0)
-    return run_identity(system; scale, checkout = root, project = joinpath(root, "Project.toml"))
-end
-function checkout(dir)
-    mkpath(joinpath(dir, "src"))
-    write(joinpath(dir, "src", "a.jl"), "a = 1\n")
-    write(joinpath(dir, "Project.toml"), "[deps]\n")
-    return dir
-end
-
-@testset "run identity" begin
-    mktempdir() do dir
-        root = checkout(dir)
-        base = identity_in(root)
-        @test identity_in(root) == base
-        mkpath(joinpath(root, "benchmark", "corpus", "out.d"))   # outputs are not source
-        write(joinpath(root, "benchmark", "corpus", "out.d", "s.json"), "{}")
-        @test identity_in(root) == base
-        @test identity_in(root; system = "other") != base
-        @test identity_in(root; scale = 0.5) != base
-        write(joinpath(root, "src", "a.jl"), "a = 2\n")   # uncommitted edit
-        @test identity_in(root)["source"] != base["source"]
-        write(joinpath(root, "Manifest.toml"), "julia_version = \"1\"\n")
-        @test identity_in(root)["environment"] != base["environment"]
-        @test haskey(base, "threads") && haskey(base, "julia")
-    end
-end
 
 @testset "pipeline process threads" begin
     show = "print(Threads.nthreads(:default), ',', Threads.nthreads(:interactive))"
-    for (default, interactive) in ((1, 0), (2, 1))
+    for (default, interactive) in ((1, 0), (2, 0), (2, 1))
         flag = thread_flag(default, interactive)
         @test readchomp(`$(Base.julia_cmd()) --startup-file=no $flag -e $show`) == "$default,$interactive"
     end
@@ -125,90 +96,163 @@ end
 end
 
 calls() = Dict{String, Function}("mtkcompile" => () -> sum(rand(10^6)), "solve" => () -> sum(rand(10^6)))
-timings() = Dict{String, Any}(
+timings(calls) = Dict{String, Any}(
     ph => Dict{String, Any}("cold" => (; wall_s = 0.01, bytes = 8000), "warm" => (; wall_s = 0.01, bytes = 8000))
-        for ph in keys(calls())
+        for ph in keys(calls)
 )
 
-@testset "resume" begin
+@testset "a crashed profile phase is redone, a completed one kept" begin
     mktempdir() do dir
-        root = checkout(joinpath(dir, "checkout"))
-        out, prof = joinpath(dir, "s.json"), joinpath(dir, "profiles")
-        artifact(suffix) = joinpath(prof, "s-mtkcompile" * suffix)
-        kept_files = ["s-mtkcompile" * x for x in (".json", "-allocs.txt")]
+        file(suffix) = joinpath(dir, "s-mtkcompile" * suffix)
+        n = Ref(0)
+        # 50 CPU repetitions and the allocation warm-up pass, then the allocation profile fails
+        crashing = Dict{String, Function}("mtkcompile" => () -> (n[] += 1) > 51 && error("crash"))
+        @test_throws "crash" profile_phases("s", dir, crashing, timings(crashing))
+        @test !isfile(file("-allocs.txt")) && isfile(file(".inprogress"))
 
-        function attempt(value; resume, identity = identity_in(root))
-            claim_results!(out, identity; resume)
-            claim_profiles!(prof, "s", identity; resume)
-            write_result(out, Dict("meta" => Dict("identity" => identity), "value" => value, "errors" => Dict()))
-            return JSON.parsefile(out)["value"]
-        end
+        profile_phases("s", dir, calls(), timings(calls()); retry = true)
+        @test isfile(file("-allocs.txt")) && isfile(file("-rss.json")) && !isfile(file(".inprogress"))
 
-        @test attempt(1; resume = false) == 1
-        profile_phases("s", prof, calls(), timings())
-        write(artifact(".inprogress"), "1")
-        foreach(f -> write(joinpath(prof, f), "first"), kept_files)
+        write(file("-allocs.txt"), "kept")
+        profile_phases("s", dir, calls(), timings(calls()); retry = true)
+        @test read(file("-allocs.txt"), String) == "kept"
 
-        # unchanged retry: first successful timing, profiles and marker survive
-        @test attempt(2; resume = true) == 1
-        @test all(f -> read(joinpath(prof, f), String) == "first", kept_files)
-        @test isfile(artifact(".inprogress"))
-
-        # changed scale, then changed source: everything is replaced
-        for (value, change) in ((3, () -> nothing), (4, () -> write(joinpath(root, "src", "a.jl"), "a = 2\n")))
-            change()
-            foreach(f -> write(joinpath(prof, f), "stale"), kept_files)
-            write(artifact(".inprogress"), "2")
-            @test attempt(value; resume = true, identity = identity_in(root; scale = 0.5)) == value
-            @test !any(f -> isfile(joinpath(prof, f)), kept_files)
-            @test !isfile(artifact(".inprogress"))
-        end
-
-        # a fresh (not resumed) run of the same workload also replaces them
-        @test attempt(5; resume = false, identity = identity_in(root; scale = 0.5)) == 5
-
-        # another system written to the same output path is not reused
-        other = identity_in(root; system = "other")
-        claim_results!(out, other; resume = false)
-        write_result(out, Dict("meta" => Dict("identity" => other), "value" => 6, "errors" => Dict()))
-        @test attempt(7; resume = true, identity = identity_in(root; scale = 0.5)) == 7
-
-        # a result with errors is replaced by the retry
-        meta = Dict("identity" => other)
-        write_result(joinpath(dir, "e.json"), Dict("meta" => meta, "errors" => Dict("solve" => "boom")))
-        @test !complete_result(joinpath(dir, "e.json"))
-        write_result(joinpath(dir, "e.json"), Dict("meta" => meta, "errors" => Dict()))
-        @test complete_result(joinpath(dir, "e.json"))
+        write(joinpath(dir, "other-solve.json"), "{}")
+        clear_profiles!(dir, "s")
+        @test readdir(dir) == ["other-solve.json"]
     end
 end
 
-@testset "reports reject mixed workloads" begin
+@testset "a file is written whole or not at all" begin
     mktempdir() do dir
-        root = checkout(joinpath(dir, "checkout"))
-        results, prof = joinpath(dir, "results"), joinpath(dir, "profiles")
-        mkpath(results)
-        mkpath(prof)
-        for (name, scale) in (("a", 1.0), ("b", 0.5))
-            r = result()
-            r["system"] = name
-            r["meta"]["identity"] = identity_in(root; system = name, scale)
-            open(io -> JSON.print(io, r), joinpath(results, "$name.json"), "w")
-            claim_profiles!(prof, name, r["meta"]["identity"]; resume = false)
-            write(joinpath(prof, "$name-solve.json"), "{}")
+        path = joinpath(dir, "report")
+        @test_throws "crash" write_atomic(path) do io
+            print(io, "half")
+            flush(io)
+            error("crash")
         end
-        @test_throws "different workloads" Aggregate.main(results, joinpath(dir, "all.json"), joinpath(dir, "all.md"))
-        @test_throws "different workloads" Hotspots.main(prof, joinpath(dir, "hot.md"))
+        @test !ispath(path)
+        write_atomic(io -> print(io, "whole"), path)
+        @test read(path, String) == "whole"
     end
 end
 
-@testset "hotspot report rejects unidentified beside identified" begin
+# run_corpus.sh with a `julia` that records its arguments, crashes on each first attempt at a
+# system and writes a result on the retry.
+@testset "runner" begin
     mktempdir() do dir
-        d = Dict("wall_s" => 1.0, "inclusive_s" => Dict(), "self_s" => Dict())
-        foreach(name -> open(io -> JSON.print(io, d), joinpath(dir, "$name-solve.json"), "w"), ("a", "b"))
-        report = joinpath(dir, "hot.md")
-        Hotspots.main(dir, report)   # a directory from before identities were recorded
-        claim!(joinpath(dir, "b.profile-identity"), String[], Dict("system" => "b"); resume = true)
-        @test_throws "different workloads" Hotspots.main(dir, report)
+        write(
+            joinpath(dir, "julia"), raw"""
+            #!/bin/sh
+            echo "$*" >> "$STUB_LOG"
+            case "$2" in
+                *run_system.jl) case "$*" in *--retry) echo '{}' > "$4" ;; *) exit 139 ;; esac ;;
+            esac
+            """
+        )
+        chmod(joinpath(dir, "julia"), 0o755)
+        log, script = joinpath(dir, "calls"), joinpath(@__DIR__, "run_corpus.sh")
+        function runner(args...)
+            err = IOBuffer()
+            cmd = addenv(`bash $script $args`, "PATH" => "$dir:$(ENV["PATH"])", "STUB_LOG" => log)
+            code = run(pipeline(ignorestatus(cmd); stdout = devnull, stderr = err)).exitcode
+            calls = isfile(log) ? readlines(log) : String[]
+            rm(log; force = true)
+            return code, calls, String(take!(err))
+        end
+        prefix, prof = joinpath(dir, "r"), joinpath(dir, "profiles")
+        mkpath(prof)   # an empty directory is fine
+
+        code, ran, _ = withenv("CORPUS_RETRY" => "1") do
+            runner(prefix, "--profile", prof, "heat1d_dirichlet_neumann")
+        end
+        @test code == 0
+        @test length(ran) == 3   # crashed attempt, retry, aggregation
+        @test !contains(ran[1], "--retry") && endswith(ran[2], "profiles --retry")
+
+        code, ran, message = runner(prefix, "heat1d_dirichlet_neumann")
+        @test code == 2 && isempty(ran) && contains(message, "r.d is not empty")
+
+        write(joinpath(prof, "old-solve.json"), "{}")
+        code, ran, message = runner(joinpath(dir, "new"), "--profile", prof)
+        @test code == 2 && isempty(ran) && contains(message, "profiles is not empty")
+
+        write(joinpath(dir, "new.json"), "{}")
+        code, ran, message = runner(joinpath(dir, "new"))
+        @test code == 2 && isempty(ran) && contains(message, "new.json exists")
+    end
+end
+
+@testset "a result directory holds each system once" begin
+    mktempdir() do dir
+        for name in ("s.json", "old.json")
+            open(io -> JSON.print(io, result()), joinpath(dir, name), "w")
+        end
+        @test_throws "more than one result for s" Aggregate.main(dir, joinpath(dir, "all"), joinpath(dir, "md"))
+    end
+end
+
+@testset "a missing time is not a total" begin
+    skipped = result()
+    skipped["phases"]["solve"]["warm"] = nothing
+    for systems in (Dict("s" => skipped), Dict("s" => skipped, "t" => result()))
+        cold, warm = split(Aggregate.markdown(systems), "### warm")
+        @test contains(cold, "| **total** |") && !contains(cold, "**0.0**")
+        row = only(filter(startswith("| **total**"), split(warm, '\n')))
+        @test endswith(row, "| **-** |")   # solve, the last column
+        @test contains(row, "**$(length(systems) * 8)") || contains(row, "**$(length(systems) * 8.0)")
+    end
+    # a phase that does not apply to one system does not make the column's total missing
+    with_dae = result()
+    with_dae["phases"]["dae_problem"] = phase(2.0)
+    @test Aggregate.total(Dict("s" => with_dae, "t" => result()), "dae_problem", "cold") == 2.0
+    # one that is absent because an earlier one threw does
+    failed = result()
+    delete!(failed["phases"], "solve")
+    failed["errors"] = Dict("mtkcompile" => "boom")
+    @test Aggregate.total(Dict("s" => failed, "t" => result()), "solve", "cold") === nothing
+
+    mktempdir() do dir
+        files = map((("old", result()), ("new", skipped))) do (name, r)
+            path = joinpath(dir, "$name.json")
+            systems = Dict("s" => r, "t" => merge(result(), Dict("system" => "t")))
+            open(io -> JSON.print(io, Dict("systems" => systems)), path, "w")
+            path
+        end
+        out = joinpath(dir, "compare.txt")
+        @test open(io -> redirect_stdout(() -> Compare.main(files...), io), out, "w") == 1
+        totals = filter(startswith("TOTAL"), readlines(out))
+        @test all(contains("MISSING"), filter(contains("solve warm"), totals))
+        @test count(contains("solve warm"), totals) == 2
+        @test !contains(only(filter(contains("solve cold"), totals)), "MISSING")
+    end
+end
+
+@testset "frames are attributed to their package" begin
+    mktempdir() do dir
+        source(parts...) = (path = joinpath(dir, parts...); mkpath(dirname(path)); write(path, ""); path)
+        for (folder, toml) in (("some-checkout", "name = \"ModelingToolkit\"\n"), ("env", "[deps]\n"))
+            write(joinpath(mkpath(joinpath(dir, folder)), "Project.toml"), toml)
+        end
+        @test owner(source("some-checkout", "src", "a.jl")) == "ModelingToolkit"
+        @test owner(source("env", "a.jl")) == "other"
+        write(joinpath(mkpath(joinpath(dir, "julia-project")), "JuliaProject.toml"), "name = \"Symbolics\"\n")
+        @test owner(source("julia-project", "src", "a.jl")) == "Symbolics"
+        @test owner("/home/x/.julia/packages/Symbolics/abc12/src/a.jl") == "Symbolics"
+        @test owner("./promotion.jl") == "Base"
+        @test owner(pathof(Profile)) == "Base"
+        @test owner(@__FILE__) == "other"   # the harness, not MethodOfLines
+        @test owner(joinpath(dirname(dirname(@__DIR__)), "src", "MethodOfLines.jl")) == "MethodOfLines"
+    end
+end
+
+@testset "a profile without samples says so" begin
+    mktempdir() do dir
+        lidict = Dict{UInt64, Vector{Base.StackTraces.StackFrame}}()
+        write_function_counts(joinpath(dir, "s-solve.json"), 1.0e-6, UInt64[], lidict)
+        @test JSON.parsefile(joinpath(dir, "s-solve.json"))["samples"] == 0
+        Hotspots.main(dir, joinpath(dir, "hot.md"))
+        @test contains(read(joinpath(dir, "hot.md"), String), "| s | solve | no CPU samples")
     end
 end
 
@@ -217,11 +261,7 @@ end
         prof = joinpath(dir, "profiles")
         mkpath(prof)
         write(joinpath(prof, "s-mtkcompile.inprogress"), "2")
-        claim_profiles!(prof, "s", Dict("system" => "s"); resume = false)
-        write(joinpath(prof, "s-mtkcompile.inprogress"), "2")
-        withenv("CORPUS_RETRY" => "1") do
-            profile_phases("s", prof, calls(), timings())
-        end
+        profile_phases("s", prof, calls(), timings(calls()); retry = true)
         report = joinpath(dir, "hot.md")
         Hotspots.main(prof, report)
         text = read(report, String)
@@ -231,18 +271,19 @@ end
         # repeated functions across two systems: counted once per system, summed per phase
         two = joinpath(dir, "two")
         mkpath(two)
-        frames = Dict("MethodOfLines|f|a.jl:1" => 1.0, "MethodOfLines|f|a.jl:2" => 2.0, "Symbolics|g|b.jl:1" => 0.5)
+        frames = Dict("MethodOfLines\tf\ta.jl:1" => 1.0, "MethodOfLines\tf\ta.jl:2" => 2.0, "Symbolics\t||\tb.jl:1" => 0.5)
         for (name, scale) in (("x", 1), ("y", 2))
             d = Dict(k => scale * v for (k, v) in frames)
+            incl_fn = Dict("MethodOfLines\tf" => 3.0 * scale, "Symbolics\t||" => 0.5 * scale)
             open(joinpath(two, "$name-solve.json"), "w") do io
-                JSON.print(io, Dict("wall_s" => 4.0 * scale, "inclusive_s" => d, "self_s" => d))
+                JSON.print(io, Dict("wall_s" => 4.0 * scale, "samples" => 7, "inclusive_fn_s" => incl_fn, "inclusive_s" => d, "self_s" => d))
             end
         end
         Hotspots.main(two, report)
         text = read(report, String)
         @test contains(text, "solve 12.0 s")
         @test contains(text, "| `f` | MethodOfLines | a.jl:2 | 9.0 | 2 |")
-        @test contains(text, "| `g` | Symbolics | b.jl:1 | 1.5 | 2 |")
-        @test findfirst("| `f` |", text)[1] < findfirst("| `g` |", text)[1]
+        @test contains(text, "| `\\|\\|` | Symbolics | b.jl:1 | 1.5 | 2 |")
+        @test findfirst("| `f` |", text)[1] < findfirst("| `\\|\\|` |", text)[1]
     end
 end

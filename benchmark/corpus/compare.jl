@@ -5,7 +5,8 @@
 # Ratio > 1 means NEW is slower or allocates more. Exit status 1 if any metric regressed, if a
 # metric or system measured in OLD is missing from NEW, if a system's number of unknowns differs
 # (it is then not compared), or if NEW recorded errors. END-TO-END is the measured `pipeline`
-# phase and is shown as MISSING, never summed, for files without it.
+# phase and is shown as MISSING, never summed, for files without it. So is the total of any
+# metric that a compared system lacks on either side.
 
 using JSON
 
@@ -14,16 +15,19 @@ const WALL_PHASES = ["discretize", "symbolic_discretize", "dae_problem", "mtkcom
 const E2E_METRICS = ["END-TO-END cold s", "END-TO-END warm s"]
 const RHS_PHASES = ["rhs_discretize", "rhs_ode"]
 
+# A metric's value is `nothing` if its phase is there, or threw, but was not measured.
 function metrics(sys)
-    m = Dict{String, Float64}()
+    m = Dict{String, Union{Float64, Nothing}}(k => nothing for k in E2E_METRICS)
+    errors = get(sys, "errors", Dict())
     for ph in WALL_PHASES
         p = get(sys["phases"], ph, nothing)
-        p === nothing && continue
-        p["cold"] === nothing || (m["$ph cold s"] = p["cold"]["wall_s"])
-        if p["warm"] !== nothing
-            m["$ph warm s"] = p["warm"]["wall_s"]
-            m["$ph warm bytes"] = p["warm"]["bytes"]
+        p === nothing && !haskey(errors, ph) && continue
+        for which in ("cold", "warm")
+            t = p === nothing ? nothing : p[which]
+            m["$ph $which s"] = t === nothing ? nothing : t["wall_s"]
         end
+        t = p === nothing ? nothing : p["warm"]
+        m["$ph warm bytes"] = t === nothing ? nothing : t["bytes"]
     end
     pipeline = get(sys["phases"], "pipeline", nothing)
     for (which, k) in zip(("cold", "warm"), E2E_METRICS)
@@ -31,9 +35,9 @@ function metrics(sys)
     end
     for ph in RHS_PHASES
         p = get(sys["phases"], ph, nothing)
-        p === nothing && continue
-        m["$ph median ns"] = p["median_ns"]
-        m["$ph allocs"] = p["allocs"]
+        p === nothing && !haskey(errors, ph) && continue
+        m["$ph median ns"] = p === nothing ? nothing : p["median_ns"]
+        m["$ph allocs"] = p === nothing ? nothing : p["allocs"]
     end
     return m
 end
@@ -45,7 +49,7 @@ function main(old_file, new_file, threshold = 0.05)
     missing_count = 0
     totals_old = Dict{String, Float64}()
     totals_new = Dict{String, Float64}()
-    unmeasured = Set{String}()   # end-to-end metrics some compared system lacks
+    unmeasured = Set{String}()   # metrics some compared system lacks on a side
     println(rpad("system", 28), rpad("metric", 28), lpad("old", 14), lpad("new", 14), lpad("ratio", 9), "  flag")
     for name in sort(collect(keys(new))), (ph, msg) in get(new[name], "errors", Dict())
         println(rpad(name, 28), rpad("ERROR in NEW: $ph", 28), "  ", first(replace(string(msg), "\n" => " "), 100))
@@ -59,19 +63,18 @@ function main(old_file, new_file, threshold = 0.05)
             continue
         end
         mo, mn = metrics(old[name]), metrics(new[name])
-        for k in E2E_METRICS
-            haskey(mo, k) && haskey(mn, k) && continue
-            push!(unmeasured, k)
-            # lacking only in NEW is reported (and counted) below
-            haskey(mo, k) && continue
-            println(rpad(name, 28), rpad(k, 28), lpad("MISSING", 14), "  MISSING in OLD", haskey(mn, k) ? "" : " and NEW")
-        end
-        for k in sort(collect(setdiff(keys(mo), keys(mn))))
-            println(rpad(name, 28), rpad(k, 28), lpad(string(round(mo[k]; sigdigits = 4)), 14), lpad("MISSING", 14), "  MISSING in NEW")
-            missing_count += 1
-        end
-        for k in sort(collect(intersect(keys(mo), keys(mn))))
-            a, b = mo[k], mn[k]
+        for k in sort(collect(union(keys(mo), keys(mn))))
+            a, b = get(mo, k, nothing), get(mn, k, nothing)
+            if a === nothing || b === nothing
+                push!(unmeasured, k)
+                if a !== nothing
+                    println(rpad(name, 28), rpad(k, 28), lpad(string(round(a; sigdigits = 4)), 14), lpad("MISSING", 14), "  MISSING in NEW")
+                    missing_count += 1
+                elseif k in E2E_METRICS
+                    println(rpad(name, 28), rpad(k, 28), lpad("MISSING", 14), "  MISSING in OLD", b === nothing ? " and NEW" : "")
+                end
+                continue
+            end
             totals_old[k] = get(totals_old, k, 0.0) + a
             totals_new[k] = get(totals_new, k, 0.0) + b
             ratio = a == 0 ? (b == 0 ? 1.0 : Inf) : b / a
@@ -83,7 +86,7 @@ function main(old_file, new_file, threshold = 0.05)
         end
     end
     println("\nTotals over systems present in both files (sum of each metric):")
-    for k in sort(collect(keys(totals_old)))
+    for k in sort(collect(union(keys(totals_old), unmeasured)))
         if k in unmeasured
             println(rpad("TOTAL", 28), rpad(k, 28), lpad("MISSING", 14))
             continue

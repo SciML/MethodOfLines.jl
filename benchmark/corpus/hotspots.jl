@@ -9,8 +9,6 @@
 
 using JSON
 
-include("state.jl")
-
 # MOL = this package; MTK = the symbolic stack; ODE = problem construction and solvers.
 function group(pkg)
     pkg == "MethodOfLines" && return "MOL"
@@ -28,38 +26,26 @@ function main(dir, out, top = 40)
     by_group = Dict{Tuple{String, String}, Float64}()   # (phase, group) -> self seconds
     top_by_phase = Dict{String, Dict{String, Float64}}()   # phase -> function -> inclusive seconds
     files = readdir(dir; join = true)
-    # Every reported system, identified or not: an unrecorded run is not the same workload.
-    matches = [match(r"^(.*)-[a-z_]+(?<!-rss)(\.json|-skipped\.txt)$", basename(f)) for f in files]
-    reported = unique(m.captures[1] for m in matches if m !== nothing)
-    check_workloads(
-        map(reported) do name
-            record = joinpath(dir, "$name.profile-identity")
-            isfile(record) ? JSON.parsefile(record) : nothing
-        end
-    )
+    skipped = NTuple{3, String}[]   # (system, phase, reason)
+    for f in filter(endswith("-skipped.txt"), files)
+        sysname, phase = match(r"^(.*)-([a-z_]+)-skipped\.txt$", basename(f)).captures
+        push!(skipped, (sysname, phase, read(f, String)))
+    end
     for f in files
         (endswith(f, ".json") && !endswith(f, "-rss.json")) || continue
         base = splitext(basename(f))[1]
         sysname, phase = match(r"^(.*)-([a-z_]+)$", base).captures
         d = JSON.parsefile(f)
+        d["samples"] == 0 && push!(skipped, (sysname, phase, "no CPU samples: the phase is too short to profile"))
         phase_sum[phase] = get(phase_sum, phase, 0.0) + d["wall_s"]
-        # Inclusive time per function: profiles written by current code carry `inclusive_fn_s`
-        # (a function counted once per sample). Older profiles only have per-line entries, so
-        # sum the lines of a function, capped at the phase wall time (recursion double counts).
-        fn_incl = Dict{String, Float64}()
+        # Inclusive time per function counts a function once per sample; its location is the
+        # line with the most inclusive time.
+        fn_incl = d["inclusive_fn_s"]
         loc_of = Dict{String, Tuple{Float64, String}}()
         for (k, v) in d["inclusive_s"]
-            pkg, fn, loc = split(k, "|"; limit = 3)
-            key = "$pkg|$fn"
-            fn_incl[key] = get(fn_incl, key, 0.0) + v
+            pkg, fn, loc = split(k, '\t')
+            key = "$pkg\t$fn"
             v > get(loc_of, key, (0.0, ""))[1] && (loc_of[key] = (v, loc))
-        end
-        if haskey(d, "inclusive_fn_s")
-            fn_incl = Dict{String, Float64}(d["inclusive_fn_s"])
-        else
-            for k in keys(fn_incl)
-                fn_incl[k] = min(fn_incl[k], d["wall_s"])
-            end
         end
         for (key, v) in fn_incl
             incl[key] = get(incl, key, 0.0) + v
@@ -71,14 +57,15 @@ function main(dir, out, top = 40)
             pf[key] = get(pf, key, 0.0) + v
         end
         for (k, v) in d["self_s"]
-            pkg, fn, loc = split(k, "|"; limit = 3)
+            pkg, fn, loc = split(k, '\t')
             by_group[(phase, group(pkg))] = get(by_group, (phase, group(pkg)), 0.0) + v
-            key = "$pkg|$fn"
+            key = "$pkg\t$fn"
             self[key] = get(self, key, 0.0) + v
             v > get(where_, key, (0.0, ""))[1] && (where_[key] = (v, loc))
         end
     end
-    row(key, v) = (p = split(key, "|"); "| `$(p[2])` | $(p[1]) | $(where_[key][2]) | $(round(v; digits = 3)) | $(length(get(systems, key, ()))) |")
+    cell(s) = replace(s, "|" => "\\|")   # a `|` in a name would end its table cell
+    row(key, v) = (p = split(key, '\t'); "| `$(cell(p[2]))` | $(p[1]) | $(cell(where_[key][2])) | $(round(v; digits = 3)) | $(length(get(systems, key, ()))) |")
     open(out, "w") do io
         println(
             io, "Warm wall seconds per call, summed over the corpus; phase totals: ",
@@ -89,21 +76,19 @@ function main(dir, out, top = 40)
             println(io, "| $ph | ", join([round(get(by_group, (ph, g), 0.0); digits = 2) for g in ("MOL", "MTK", "ODE", "Base", "other")], " | "), " |")
         end
         println(io)
-        skipped = filter(endswith("-skipped.txt"), files)
         if !isempty(skipped)
             println(io, "### Skipped phases (missing from the rankings below unless a CPU profile survived)\n\n| system | phase | reason |\n|---|---|---|")
-            for f in skipped
-                sysname, phase = match(r"^(.*)-([a-z_]+)-skipped\.txt$", basename(f)).captures
-                println(io, "| $sysname | $phase | $(read(f, String)) |")
+            for (sysname, phase, reason) in skipped
+                println(io, "| $sysname | $phase | $reason |")
             end
             println(io)
         end
         for ph in sort(collect(keys(top_by_phase)))
             println(io, "### Top inclusive frames in $ph (summed over systems; Base/Core wrappers dropped)\n\n| function | package | seconds |\n|---|---|---|")
-            rows = [(k, v) for (k, v) in top_by_phase[ph] if !startswith(k, "Base|") && !startswith(k, "other|")]
+            rows = [(k, v) for (k, v) in top_by_phase[ph] if !startswith(k, "Base\t") && !startswith(k, "other\t")]
             for (k, v) in first(sort(rows; by = last, rev = true), 12)
-                p = split(k, "|")
-                println(io, "| `$(p[2])` | $(p[1]) | $(round(v; digits = 2)) |")
+                p = split(k, '\t')
+                println(io, "| `$(cell(p[2]))` | $(p[1]) | $(round(v; digits = 2)) |")
             end
             println(io)
         end

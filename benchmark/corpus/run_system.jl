@@ -1,6 +1,6 @@
 # Measure one corpus system in this (fresh) process and write one JSON file.
 #
-#   julia --project=benchmark/corpus benchmark/corpus/run_system.jl NAME OUT.json [PROFILE_DIR]
+#   julia --project=benchmark/corpus benchmark/corpus/run_system.jl NAME OUT.json [PROFILE_DIR] [--retry]
 #
 # The end-to-end number is the `pipeline` phase (symbolic_discretize through solve), measured
 # by a second fresh process before anything here has compiled its stages.
@@ -10,6 +10,8 @@
 # run in order, so a phase's cold number only contains the compilation not already paid
 # by an earlier phase (symbolic_discretize and dae_problem are warm after `discretize`).
 # With PROFILE_DIR, flat profiles of the warm phases are written there as well.
+# OUT.json and the system's profiles are replaced; `--retry` (run_corpus.sh, after a crash of
+# the same run) keeps the profile phases already completed.
 
 using BenchmarkTools, JSON, Profile, Pkg
 using SciMLBase, ModelingToolkit, MethodOfLines
@@ -22,15 +24,14 @@ startswith(abspath(pathof(MethodOfLines)), CHECKOUT * "/") || error(
     "MethodOfLines is loaded from $(pathof(MethodOfLines)), not from this checkout ($CHECKOUT). ",
     "Run `Pkg.develop(path = \".\")` in the benchmark/corpus project from the repository root first."
 )
-include("systems.jl")
-include("state.jl")
-include("profiling.jl")
+const CHECKOUT_SHA = try
+    readchomp(`git -C $CHECKOUT rev-parse HEAD`)
+catch
+    "unknown"
+end
 
-current_identity(name) = run_identity(
-    name; scale = SCALE, checkout = CHECKOUT, project = Base.active_project(),
-    dev_paths = [d.source for d in values(Pkg.dependencies()) if d.is_tracking_path && d.name != "MethodOfLines"],
-    stack = get(ENV, "CORPUS_STACK", "registered")
-)
+include("systems.jl")
+include("profiling.jl")
 
 const SKIP_WARM_AFTER_S = 300.0   # do not repeat a phase whose first call took longer
 
@@ -142,21 +143,18 @@ function fresh_pipeline!(name, out)
     return
 end
 
-function main(name, out, profile_dir)
+function main(name, out, profile_dir; retry)
     haskey(SYSTEMS, name) || error("unknown system $name; known: $(sort(collect(keys(SYSTEMS))))")
     println(stderr, "== $name")
     flush(stderr)   # before the pipeline process appends to the same log
-    # Only a resume (CORPUS_RETRY) of the same run may reuse what an earlier attempt wrote.
-    resume = haskey(ENV, "CORPUS_RETRY")
-    identity = current_identity(name)
-    claim_results!(out, identity; resume)
-    profile_dir === nothing || claim_profiles!(profile_dir, name, identity; resume)
-    complete_result(out) || fresh_pipeline!(name, out)
+    rm(out; force = true)
+    retry || profile_dir === nothing || clear_profiles!(profile_dir, name)
+    fresh_pipeline!(name, out)
     (; pdesys, disc, dt) = SYSTEMS[name]()
 
     prob = phase!("discretize", () -> discretize(pdesys, disc))
     sys_tspan = phase!("symbolic_discretize", () -> symbolic_discretize(pdesys, disc))
-    sys_tspan === nothing && return finish(name, out, identity, prob, nothing, profile_dir)
+    sys_tspan === nothing && return finish(name, out, prob, nothing, profile_dir; retry)
     sys, tspan = sys_tspan
 
     # `discretize` builds a DAEProblem straight from the symbolic system; staggered
@@ -176,32 +174,30 @@ function main(name, out, profile_dir)
     end
     rhs_phase!("rhs_discretize", prob)
     rhs_phase!("rhs_ode", odeprob)
-    return finish(name, out, identity, prob, odeprob, profile_dir)
+    return finish(name, out, prob, odeprob, profile_dir; retry)
 end
 
-function finish(name, out, identity, prob, odeprob, profile_dir)
+function finish(name, out, prob, odeprob, profile_dir; retry)
     meta = Dict(
         "julia" => string(VERSION), "threads" => Threads.nthreads(),
         "n_unknowns" => prob === nothing ? nothing : length(prob.u0),
         "problem_type" => prob === nothing ? nothing : string(nameof(typeof(prob))),
         "large" => name in LARGE, "scale" => SCALE, "stack" => get(ENV, "CORPUS_STACK", "registered"),
-        "mol_path" => dirname(dirname(pathof(MethodOfLines))), "mol_checkout_sha" => identity["sha"], "identity" => identity, "peak_rss_mb" => maximum(
+        "mol_path" => dirname(dirname(pathof(MethodOfLines))), "mol_checkout_sha" => CHECKOUT_SHA, "peak_rss_mb" => maximum(
             (p["peak_rss_mb"] for p in values(PHASES) if haskey(p, "peak_rss_mb")); init = 0.0
         ), "versions" => package_versions(),
     )
-    # A retry (after a profiler segfault) keeps the first attempt's timings, unless that attempt
-    # recorded errors: then this attempt's complete result replaces it.
-    write_result(out, Dict("system" => name, "meta" => meta, "phases" => PHASES, "errors" => ERRORS))
+    write_atomic(out) do io
+        JSON.print(io, Dict("system" => name, "meta" => meta, "phases" => PHASES, "errors" => ERRORS), 1)
+    end
     if profile_dir !== nothing
         reset_peak_rss()
-        profile_phases(name, profile_dir, WARM_CALLS, PHASES)
+        profile_phases(name, profile_dir, WARM_CALLS, PHASES; retry)
         # Rewrite the result with the profiling pass's own peak (the max over every CPU and
         # Allocs interval, which profiling.jl resets between) so it never hides in the phase numbers.
         d = JSON.parsefile(out)
-        d["meta"]["profile_peak_rss_mb"] = max(
-            peak_rss_mb(), PROFILE_PEAK_RSS[], get(d["meta"], "profile_peak_rss_mb", 0.0)
-        )
-        open(io -> JSON.print(io, d, 1), out, "w")
+        d["meta"]["profile_peak_rss_mb"] = max(peak_rss_mb(), PROFILE_PEAK_RSS[])
+        write_atomic(io -> JSON.print(io, d, 1), out)
     end
     # Exit 3 when a phase threw so the scheduler records a failure; CORPUS_ALLOW_ERRORS
     # (comma-separated phase names) lists errors that are expected for a system.
@@ -211,8 +207,9 @@ function finish(name, out, identity, prob, odeprob, profile_dir)
     return
 end
 
-if length(ARGS) >= 3 && ARGS[3] == "--pipeline"
-    measure_pipeline(ARGS[1], ARGS[2])
+const POSITIONAL = filter(!startswith("--"), ARGS)
+if "--pipeline" in ARGS
+    measure_pipeline(POSITIONAL[1], POSITIONAL[2])
 else
-    main(ARGS[1], ARGS[2], length(ARGS) >= 3 ? ARGS[3] : nothing)
+    main(POSITIONAL[1], POSITIONAL[2], get(POSITIONAL, 3, nothing); retry = "--retry" in ARGS)
 end

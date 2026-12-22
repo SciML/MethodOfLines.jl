@@ -13,14 +13,14 @@
 # a phase that threw (run_system.jl exits 3; allow expected errors with
 # CORPUS_ALLOW_ERRORS=phase1,phase2), or leaves no result file.
 #
-# CORPUS_RETRY=1 resumes an earlier run. A system's timings, profiles, completion and crash
-# markers are reused only if its recorded identity (state.jl: source contents including
-# uncommitted edits, commit, environment, Julia, system, CORPUS_SCALE, CORPUS_STACK, threads)
-# matches; otherwise they are replaced. Aggregation fails if the results in OUT_PREFIX.d, including
-# systems not requested this time, differ in anything but the system.
+# Every run starts from scratch: OUT_PREFIX.d, OUT_PREFIX.json, OUT_PREFIX.md and the profile
+# directory must not exist yet (empty directories are fine), else nothing is run. To rerun or
+# add systems, use a new OUT_PREFIX. Within a run, a system whose process crashes is retried
+# up to CORPUS_ATTEMPTS (4) times; the retry measures again and keeps only the profile phases
+# already completed.
 #
 # The end-to-end column is one measured symbolic_discretize-to-solve run of the explicit ODE
-# pipeline in its own fresh process. Test the resume and report logic (no PDE solves) with:
+# pipeline in its own fresh process. Test the retry and report logic (no PDE solves) with:
 #   julia --project=benchmark/corpus benchmark/corpus/test.jl
 #
 # The project environment is not committed with a manifest. Set it up once from the repository
@@ -44,36 +44,28 @@ for n in "${names[@]}"; do
   if [[ "$HEAVY" == *" $n "* ]]; then heavy+=("$n"); else light+=("$n"); fi
 done
 dir="$prefix.d"
+for d in "$dir" "$profile"; do
+  [ -z "$d" ] || [ ! -e "$d" ] || { [ -d "$d" ] && [ -z "$(ls -A "$d")" ]; } ||
+    { echo "$d is not empty: remove it or choose another path" >&2; exit 2; }
+done
+for f in "$prefix.json" "$prefix.md"; do
+  [ ! -e "$f" ] || { echo "$f exists: remove it or choose another OUT_PREFIX" >&2; exit 2; }
+done
 mkdir -p "$dir"
-for n in "${names[@]}"; do rm -f "$dir/$n.failed"; done
-# Without CORPUS_RETRY (resume mode) no result or profile of an earlier run may survive into this
-# one, including those of systems not requested now: aggregate.jl and hotspots.jl read them all.
-# Only the exact names the harness writes are removed (phases as PROFILED in state.jl).
-if [ -z "${CORPUS_RETRY:-}" ]; then
-  for n in "${known[@]}"; do
-    rm -f "$dir/$n.failed" "$dir/$n.json"
-    [ -z "$profile" ] && continue
-    rm -f "${profile:?}/$n.profile-identity"
-    for ph in discretize dae_problem mtkcompile ode_problem solve; do
-      rm -f "${profile:?}/$n-$ph"{.txt,.json,-allocs.txt,-rss.json,.inprogress,-skipped.txt}
-    done
-  done
-fi
 export here project dir profile
 
 run_one() {
   local name=$1 attempt
-  # Julia's profiler segfaults now and then (exit 139); retry, resuming the profile pass.
+  # Julia's profiler segfaults now and then (exit 139); retry, continuing the profile pass.
   for attempt in $(seq "${CORPUS_ATTEMPTS:-4}"); do
-    local retry_env=()
-    [ "$attempt" -gt 1 ] && retry_env=(CORPUS_RETRY=1)
+    local retry=()
+    [ "$attempt" -gt 1 ] && retry=(--retry)
     local rc=0
-    env "${retry_env[@]}" julia --project="$project" "$here/run_system.jl" "$name" "$dir/$name.json" ${profile:+"$profile"} >> "$dir/$name.log" 2>&1 || rc=$?
+    julia --project="$project" "$here/run_system.jl" "$name" "$dir/$name.json" ${profile:+"$profile"} "${retry[@]}" >> "$dir/$name.log" 2>&1 || rc=$?
     [ $rc -eq 0 ] && return 0
     [ $rc -eq 3 ] && break   # a phase threw: deterministic, recorded in the JSON, not worth retrying
   done
   echo "FAILED $name (see $dir/$name.log)" >&2
-  touch "$dir/$name.failed"
   return 1
 }
 export -f run_one
@@ -85,10 +77,6 @@ fi
 for n in "${heavy[@]}"; do run_one "$n" || fail=1; done
 for n in "${names[@]}"; do
   [ -f "$dir/$n.json" ] || { echo "missing result for $n" >&2; fail=1; }
-done
-# Includes failures an earlier run left for systems not resumed now: their results are in $dir.
-for n in "${known[@]}"; do
-  [ ! -f "$dir/$n.failed" ] || { echo "failed result for $n" >&2; fail=1; }
 done
 if [ $fail -ne 0 ]; then echo "corpus incomplete; not aggregating" >&2; exit 1; fi
 julia --project="$project" "$here/aggregate.jl" "$dir" "$prefix.json" "$prefix.md"
