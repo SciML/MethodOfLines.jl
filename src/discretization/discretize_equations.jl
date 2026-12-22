@@ -140,10 +140,10 @@ function PDEBase.discretize_equation!(
     )
     nbceqs0 = length(disc_state.bceqs)
     # Boundary handling is shared with the pointwise fallback.
-    boundaryvalfuncs = generate_boundary_val_funcs(
-        s, depvars, bcmap, indexmap, derivweights
-    )
     eqvarbcs = mapreduce(x -> bcmap[operation(eqvar)][x], vcat, s.x̄)
+    boundaryvalfuncs = generate_boundary_val_funcs(
+        s, depvars, bcmap, indexmap, derivweights; used_ops = used_depvar_ops(pde, eqvarbcs, s)
+    )
     for boundary in eqvarbcs
         try
             vcat!(

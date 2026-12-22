@@ -49,6 +49,7 @@ function generate_finite_difference_rules(
         derivweights::DifferentialDiscretizer, bmap, indexmap
     )
     terms = split_terms(pde, s.x̄)
+    reads_integral = has_integral(pde)
     if length(II) != 0
         # Whole-domain integrals may drop rank; stencil generators and running
         # (dummy-upper-bound) integrals cannot — those need every IV in `indexmap`.
@@ -103,7 +104,7 @@ function generate_finite_difference_rules(
         )
         # The running-integral rules cost O(index) symbolic terms each, so building them at
         # every point is quadratic in the grid size.
-        integration_rules = has_integral(pde) ?
+        integration_rules = reads_integral ?
             vec(generate_euler_integration_rules(II, s, stencilvars, indexmap, terms)) : []
     else
         central_deriv_rules_cartesian = []
@@ -116,10 +117,12 @@ function generate_finite_difference_rules(
 
     cb_rules = generate_cb_rules(II, s, depvars, derivweights, bmap, indexmap, terms)
 
-    integration_rules = vcat(
-        integration_rules,
-        vec(generate_whole_domain_integration_rules(II, s, depvars, indexmap, terms))
-    )
+    if reads_integral
+        integration_rules = vcat(
+            integration_rules,
+            vec(generate_whole_domain_integration_rules(II, s, depvars, indexmap, terms))
+        )
+    end
     return vcat(
         cb_rules, vec(spherical_diffusion_rules), vec(nonlinlap_rules),
         vec(mixed_deriv_rules_cartesian), vec(central_deriv_rules_cartesian),
@@ -147,10 +150,12 @@ function generate_finite_difference_rules(
     spherical_diffusion_rules = []
     integration_rules = []
 
-    integration_rules = vcat(
-        integration_rules,
-        vec(generate_whole_domain_integration_rules(II, s, depvars, indexmap, terms))
-    )
+    if has_integral(pde)
+        integration_rules = vcat(
+            integration_rules,
+            vec(generate_whole_domain_integration_rules(II, s, depvars, indexmap, terms))
+        )
+    end
     return vcat(
         vec(spherical_diffusion_rules), vec(nonlinlap_rules),
         vec(central_deriv_rules_cartesian), vec(advection_rules), integration_rules

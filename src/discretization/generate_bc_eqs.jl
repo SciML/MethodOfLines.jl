@@ -62,28 +62,56 @@ function generate_bc_eqs!(
     )
 end
 
-function generate_boundary_val_funcs(s, depvars, boundarymap, indexmap, derivweights)
+# The operations of the dependent variables in `pde` and its boundaries `eqvarbcs`, including
+# those `pde` reads only at a boundary. `nothing` when no boundary could be left out, and in more
+# than one dimension, where the array form rarely reads the boundary functions.
+function used_depvar_ops(pde, eqvarbcs, s)
+    nfields = length(s.vars.depvar_ops)
+    (nfields == 1 || length(s.x̄) > 1) && return nothing
+    ops = Set{Any}()
+    for side in (pde.lhs, pde.rhs), u in get_depvars(side, s.vars.depvar_ops)
+        push!(ops, operation(u))
+    end
+    length(ops) == nfields && return nothing
+    for b in eqvarbcs
+        union!(ops, boundary_ops(b))
+    end
+    return ops
+end
+
+boundary_ops(b) = map(u -> operation(safe_unwrap(u)), b.depvars)
+boundary_ops(b::InterfaceBoundary) = map(u -> operation(safe_unwrap(u)), [b.u, b.u2])
+
+# With `used_ops` given, boundaries with none of them are left out: every rule of a boundary
+# replaces a term in one of its own `depvars`, so theirs cannot match.
+function generate_boundary_val_funcs(
+        s, depvars, boundarymap, indexmap, derivweights; used_ops = nothing
+    )
     hermite = derivweights isa DifferentialDiscretizer &&
         derivweights.advection_scheme isa HermiteScheme
-    return mapreduce(vcat, values(boundarymap)) do boundaries
-        map(mapreduce(x -> boundaries[x], vcat, s.x̄)) do b
-            # No interface values in equations
-            if b isa InterfaceBoundary
-                II -> []
-                # Only make a map if it is actually possible to substitute in the boundary value given the indexmap
-            elseif all(
-                    x -> haskey(indexmap, x),
-                    filter(x -> !(unwrap_const(safe_unwrap(x)) isa Number), b.indvars)
-                )
-                hermite ? (
-                        II -> vcat(
-                            boundary_value_maps(II, s, b, derivweights, indexmap),
-                            hermite_boundary_derivative_rules(derivweights, s, b, II, indexmap, boundarymap)
-                        )
-                    ) : (II -> boundary_value_maps(II, s, b, derivweights, indexmap))
-            else
-                II -> []
-            end
+    bs = mapreduce(vcat, values(boundarymap)) do boundaries
+        mapreduce(x -> boundaries[x], vcat, s.x̄)
+    end
+    if used_ops !== nothing
+        bs = filter(b -> !isdisjoint(boundary_ops(b), used_ops), bs)
+    end
+    return map(bs) do b
+        # No interface values in equations
+        if b isa InterfaceBoundary
+            II -> []
+            # Only make a map if it is actually possible to substitute in the boundary value given the indexmap
+        elseif all(
+                x -> haskey(indexmap, x),
+                filter(x -> !(unwrap_const(safe_unwrap(x)) isa Number), b.indvars)
+            )
+            hermite ? (
+                    II -> vcat(
+                        boundary_value_maps(II, s, b, derivweights, indexmap),
+                        hermite_boundary_derivative_rules(derivweights, s, b, II, indexmap, boundarymap)
+                    )
+                ) : (II -> boundary_value_maps(II, s, b, derivweights, indexmap))
+        else
+            II -> []
         end
     end
 end
