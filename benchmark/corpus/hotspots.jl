@@ -28,7 +28,15 @@ function main(dir, out, top = 40)
     by_group = Dict{Tuple{String, String}, Float64}()   # (phase, group) -> self seconds
     top_by_phase = Dict{String, Dict{String, Float64}}()   # phase -> function -> inclusive seconds
     files = readdir(dir; join = true)
-    check_workloads([JSON.parsefile(f) for f in files if endswith(f, ".profile-identity")])
+    # Every reported system, identified or not: an unrecorded run is not the same workload.
+    matches = [match(r"^(.*)-[a-z_]+(?<!-rss)(\.json|-skipped\.txt)$", basename(f)) for f in files]
+    reported = unique(m.captures[1] for m in matches if m !== nothing)
+    check_workloads(
+        map(reported) do name
+            record = joinpath(dir, "$name.profile-identity")
+            isfile(record) ? JSON.parsefile(record) : nothing
+        end
+    )
     for f in files
         (endswith(f, ".json") && !endswith(f, "-rss.json")) || continue
         base = splitext(basename(f))[1]

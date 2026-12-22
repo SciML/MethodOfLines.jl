@@ -43,6 +43,11 @@ function run_identity(system; scale, checkout, project, dev_paths = String[], st
     )
 end
 
+# Julia flag for the current thread pools. Julia 1.10 rejects a zero interactive count.
+function thread_flag(default = Threads.nthreads(:default), interactive = Threads.nthreads(:interactive))
+    return interactive > 0 ? "--threads=$default,$interactive" : "--threads=$default"
+end
+
 # Keep `files` only when resuming the run recorded in `record`; otherwise remove them.
 function claim!(record, files, identity; resume)
     mkpath(dirname(abspath(record)))
@@ -52,9 +57,15 @@ function claim!(record, files, identity; resume)
     return
 end
 
-# The result file `out`, and the profiles, completion and crash markers of `system` in `dir`.
-claim_results!(out, system, identity; resume) =
-    claim!(joinpath(dirname(out), "$system.identity"), [out], identity; resume)
+# Keep the result file `out` only when resuming the run that wrote it, as recorded inside it:
+# the same path may since have been given to another system.
+function claim_results!(out, identity; resume)
+    resume && isfile(out) && result_identity(JSON.parsefile(out)) == identity || rm(out; force = true)
+    return
+end
+result_identity(result) = get(get(result, "meta", Dict()), "identity", nothing)
+
+# Profiles, completion and crash markers of `system` in `dir`.
 claim_profiles!(dir, system, identity; resume) = claim!(
     joinpath(dir, "$system.profile-identity"),
     [joinpath(dir, "$system-$ph$suffix") for ph in PROFILED for suffix in PROFILE_SUFFIXES],
@@ -74,7 +85,7 @@ end
 function check_workloads(identities)
     workloads = unique(i === nothing ? nothing : filter(p -> first(p) != "system", i) for i in identities)
     length(workloads) <= 1 || error(
-        "results come from different workloads (source, environment, scale or threads); ",
+        "results come from different workloads (source, environment, scale or threads) or record none; ",
         "rerun those systems or use a new output directory"
     )
     return

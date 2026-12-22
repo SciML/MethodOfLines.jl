@@ -73,11 +73,13 @@ function profile_phases(system, dir, calls, phases)
         # Without a warm timing, scale by the profiled (warm) calls, not by the cold one.
         warm === nothing && (wall = elapsed / reps)
         base = joinpath(dir, "$system-$ph")
+        data, lidict = Profile.retrieve()
+        data = awake_samples(data)
         open(base * ".txt", "w") do io
             println(io, "# $system $ph: $reps calls, warm wall $(round(wall; digits = 4)) s per call")
-            Profile.print(IOContext(io, :displaysize => (100, 240)); format = :flat, sortedby = :count, mincount = max(2, reps), noisefloor = 0)
+            Profile.print(IOContext(io, :displaysize => (100, 240)), data, lidict; format = :flat, sortedby = :count, mincount = max(2, reps), noisefloor = 0)
         end
-        write_function_counts(base * ".json", wall)
+        write_function_counts(base * ".json", wall, data, lidict)
         cpu_rss = peak_rss_mb()
         PROFILE_PEAK_RSS[] = max(PROFILE_PEAK_RSS[], cpu_rss)
         reset_peak_rss()
@@ -104,9 +106,22 @@ function owner(file)
     return (occursin("/julia/", f) || startswith(f, "./") || occursin("/base/", f)) ? "Base" : "other"
 end
 
+# `data` without the samples of sleeping threads: idle scheduler time is not part of the
+# profiled call, and counting it would take time away from the frames that did the work.
+function awake_samples(data)
+    keep = trues(length(data))
+    first_of_block = 1
+    for i in eachindex(data)
+        Profile.is_block_end(data, i) || continue
+        # the recorded sleep state is 1 for a running and 2 for a sleeping thread
+        data[i - Profile.META_OFFSET_SLEEPSTATE] == 2 && (keep[first_of_block:i] .= false)
+        first_of_block = i + 1
+    end
+    return data[keep]
+end
+
 # Self and inclusive samples per (function, file:line), as seconds per call.
-function write_function_counts(path, wall)
-    data, lidict = Profile.retrieve()
+function write_function_counts(path, wall, data, lidict)
     self = Dict{String, Int}()
     incl = Dict{String, Int}()
     incl_fn = Dict{String, Int}()   # per function (any line), counted once per sample

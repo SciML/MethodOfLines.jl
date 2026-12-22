@@ -134,8 +134,7 @@ end
 # Run `measure_pipeline` in a fresh process and record what it measured here.
 function fresh_pipeline!(name, out)
     tmp = out * ".pipeline"
-    threads = "$(Threads.nthreads(:default)),$(Threads.nthreads(:interactive))"
-    run(`$(Base.julia_cmd()) --project=$(Base.active_project()) --threads=$threads $(@__FILE__) $name $tmp --pipeline`)
+    run(`$(Base.julia_cmd()) --project=$(Base.active_project()) $(thread_flag()) $(@__FILE__) $name $tmp --pipeline`)
     d = JSON.parsefile(tmp)
     rm(tmp)
     merge!(PHASES, d["phases"])
@@ -150,7 +149,7 @@ function main(name, out, profile_dir)
     # Only a resume (CORPUS_RETRY) of the same run may reuse what an earlier attempt wrote.
     resume = haskey(ENV, "CORPUS_RETRY")
     identity = current_identity(name)
-    claim_results!(out, name, identity; resume)
+    claim_results!(out, identity; resume)
     profile_dir === nothing || claim_profiles!(profile_dir, name, identity; resume)
     complete_result(out) || fresh_pipeline!(name, out)
     (; pdesys, disc, dt) = SYSTEMS[name]()

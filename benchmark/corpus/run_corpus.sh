@@ -51,7 +51,7 @@ for n in "${names[@]}"; do rm -f "$dir/$n.failed"; done
 # Only the exact names the harness writes are removed (phases as PROFILED in state.jl).
 if [ -z "${CORPUS_RETRY:-}" ]; then
   for n in "${known[@]}"; do
-    rm -f "$dir/$n.failed" "$dir/$n.json" "$dir/$n.identity"
+    rm -f "$dir/$n.failed" "$dir/$n.json"
     [ -z "$profile" ] && continue
     rm -f "${profile:?}/$n.profile-identity"
     for ph in discretize dae_problem mtkcompile ode_problem solve; do

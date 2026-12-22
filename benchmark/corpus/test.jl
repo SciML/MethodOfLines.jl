@@ -99,6 +99,31 @@ end
     end
 end
 
+@testset "pipeline process threads" begin
+    show = "print(Threads.nthreads(:default), ',', Threads.nthreads(:interactive))"
+    for (default, interactive) in ((1, 0), (2, 1))
+        flag = thread_flag(default, interactive)
+        @test readchomp(`$(Base.julia_cmd()) --startup-file=no $flag -e $show`) == "$default,$interactive"
+    end
+end
+
+@testset "idle samples are not attributed" begin
+    # A sample block is: instruction pointers, thread, task, clock, sleep state (1 running,
+    # 2 sleeping), 0, 0.
+    block(ip, state) = UInt64[ip, 1, 7, 99, state, 0, 0]
+    frame(name) = [Base.StackTraces.StackFrame(name, :a, 1)]
+    lidict = Dict{UInt64, Vector{Base.StackTraces.StackFrame}}(1000 => frame(:work), 2000 => frame(:poptask))
+    data = [block(1000, 1); block(2000, 2); block(1000, 1); block(2000, 2)]
+    mktempdir() do dir
+        path = joinpath(dir, "p.json")
+        write_function_counts(path, 3.0, awake_samples(data), lidict)
+        d = JSON.parsefile(path)
+        @test d["samples"] == 2
+        @test only(values(d["self_s"])) == 3.0
+        @test !any(contains("poptask"), keys(d["inclusive_s"]))
+    end
+end
+
 calls() = Dict{String, Function}("mtkcompile" => () -> sum(rand(10^6)), "solve" => () -> sum(rand(10^6)))
 timings() = Dict{String, Any}(
     ph => Dict{String, Any}("cold" => (; wall_s = 0.01, bytes = 8000), "warm" => (; wall_s = 0.01, bytes = 8000))
@@ -113,7 +138,7 @@ timings() = Dict{String, Any}(
         kept_files = ["s-mtkcompile" * x for x in (".json", "-allocs.txt")]
 
         function attempt(value; resume, identity = identity_in(root))
-            claim_results!(out, "s", identity; resume)
+            claim_results!(out, identity; resume)
             claim_profiles!(prof, "s", identity; resume)
             write_result(out, Dict("meta" => Dict("identity" => identity), "value" => value, "errors" => Dict()))
             return JSON.parsefile(out)["value"]
@@ -142,10 +167,17 @@ timings() = Dict{String, Any}(
         # a fresh (not resumed) run of the same workload also replaces them
         @test attempt(5; resume = false, identity = identity_in(root; scale = 0.5)) == 5
 
+        # another system written to the same output path is not reused
+        other = identity_in(root; system = "other")
+        claim_results!(out, other; resume = false)
+        write_result(out, Dict("meta" => Dict("identity" => other), "value" => 6, "errors" => Dict()))
+        @test attempt(7; resume = true, identity = identity_in(root; scale = 0.5)) == 7
+
         # a result with errors is replaced by the retry
-        write_result(joinpath(dir, "e.json"), Dict("errors" => Dict("solve" => "boom")))
+        meta = Dict("identity" => other)
+        write_result(joinpath(dir, "e.json"), Dict("meta" => meta, "errors" => Dict("solve" => "boom")))
         @test !complete_result(joinpath(dir, "e.json"))
-        write_result(joinpath(dir, "e.json"), Dict("errors" => Dict()))
+        write_result(joinpath(dir, "e.json"), Dict("meta" => meta, "errors" => Dict()))
         @test complete_result(joinpath(dir, "e.json"))
     end
 end
@@ -153,17 +185,30 @@ end
 @testset "reports reject mixed workloads" begin
     mktempdir() do dir
         root = checkout(joinpath(dir, "checkout"))
-        results = joinpath(dir, "results")
+        results, prof = joinpath(dir, "results"), joinpath(dir, "profiles")
         mkpath(results)
+        mkpath(prof)
         for (name, scale) in (("a", 1.0), ("b", 0.5))
             r = result()
             r["system"] = name
             r["meta"]["identity"] = identity_in(root; system = name, scale)
             open(io -> JSON.print(io, r), joinpath(results, "$name.json"), "w")
-            claim_profiles!(results, name, r["meta"]["identity"]; resume = false)
+            claim_profiles!(prof, name, r["meta"]["identity"]; resume = false)
+            write(joinpath(prof, "$name-solve.json"), "{}")
         end
         @test_throws "different workloads" Aggregate.main(results, joinpath(dir, "all.json"), joinpath(dir, "all.md"))
-        @test_throws "different workloads" Hotspots.main(results, joinpath(dir, "hot.md"))
+        @test_throws "different workloads" Hotspots.main(prof, joinpath(dir, "hot.md"))
+    end
+end
+
+@testset "hotspot report rejects unidentified beside identified" begin
+    mktempdir() do dir
+        d = Dict("wall_s" => 1.0, "inclusive_s" => Dict(), "self_s" => Dict())
+        foreach(name -> open(io -> JSON.print(io, d), joinpath(dir, "$name-solve.json"), "w"), ("a", "b"))
+        report = joinpath(dir, "hot.md")
+        Hotspots.main(dir, report)   # a directory from before identities were recorded
+        claim!(joinpath(dir, "b.profile-identity"), String[], Dict("system" => "b"); resume = true)
+        @test_throws "different workloads" Hotspots.main(dir, report)
     end
 end
 

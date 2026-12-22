@@ -92,7 +92,7 @@ end
 function main(dir, out_json, out_md = nothing)
     systems = load_dir(dir)
     isempty(systems) && error("no result files in $dir")
-    check_workloads([get(d["meta"], "identity", nothing) for d in values(systems)])
+    check_workloads(map(result_identity, collect(values(systems))))
     open(io -> JSON.print(io, Dict("systems" => systems), 1), out_json, "w")
     md = markdown(systems)
     out_md === nothing ? print(md) : write(out_md, md)
