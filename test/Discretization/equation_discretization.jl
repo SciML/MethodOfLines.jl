@@ -1149,6 +1149,42 @@ end
     end
 end
 
+@testset "Coefficient parameters stay live in the array residual" begin
+    @parameters t x y a b[1:2]
+    @variables u(..)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    U = u(t, x, y)
+    I = Interval(0.0, 1.0)
+    c = 1 + a * sin(x) * cos(y) + b[1] * x + b[2] * y
+    eq = Differential(t)(U) ~ Dx(c * Dx(U)) + Dy(c * Dy(U))
+    bcs = [
+        u(0, x, y) ~ 0.0, u(t, 0, y) ~ 0.0, u(t, 1, y) ~ 0.0,
+        u(t, x, 0) ~ 0.0, u(t, x, 1) ~ 0.0,
+    ]
+    function build(aval, bval)
+        @named sys = PDESystem(
+            [eq], bcs, [t ∈ I, x ∈ I, y ∈ I], [t, x, y], [U], [a, b];
+            initial_conditions = Dict(a => aval, b => bval)
+        )
+        return discretize(
+            sys, MOLFiniteDifference([x => 0.1, y => 0.1], t); fallback = false
+        )
+    end
+    prob = build(0.7, [0.3, 0.4])
+    @test prob isa DAEProblem
+    state = [sin(3i) for i in eachindex(prob.u0)]
+    rate = [cos(2i) for i in eachindex(prob.u0)]
+    residual(q) = (r = similar(q.u0); q.f(r, rate, state, q.p, 0.3); r)
+
+    before = residual(prob)
+    for (aval, bval) in ((1.3, [0.3, 0.4]), (0.7, [0.5, 0.2]), (1.3, [0.5, 0.2]))
+        changed = residual(remake(prob; p = [a => aval, b => bval]))
+        @test changed ≈ residual(build(aval, bval)) rtol = 1.0e-12
+        @test !isapprox(changed, before; rtol = 1.0e-3)
+    end
+end
+
 @testset "Nonlinear laplacian boundary layers match the 1D scheme" begin
     # In 1D the layers next to a boundary are single points, discretized by the pointwise
     # scheme. A 2D problem uniform in the other direction must reproduce them.
