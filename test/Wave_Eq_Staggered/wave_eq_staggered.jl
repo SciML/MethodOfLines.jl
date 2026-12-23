@@ -151,8 +151,8 @@ function narrayeqs_interior(sys)
     end
 end
 
-# `discretize` returns a SplitODEProblem without symbolic indexing. Its states are the
-# unknowns of the compiled system, in order; return them as `name => grid index`.
+# The states of the SplitODEProblem `discretize` returns are the unknowns of the compiled
+# system, in order; return them as `name => grid index`.
 function split_states(pdesys, disc)
     sys, _ = symbolic_discretize(pdesys, disc)
     return map(ModelingToolkit.get_unknowns(mtkcompile(sys))) do u
@@ -432,6 +432,106 @@ end
         prob.f.f2(du2, u, prob.p, τ)
         @test maximum(abs, du1 .+ du2 .- full.f(u, full.p, τ)) < 1.0e-12
     end
+end
+
+# A 1D wave on a coarse staggered grid; `kwargs` go to `MOLFiniteDifference`.
+function coarse_wave(; kwargs...)
+    @parameters t x
+    @variables ρ(..) ϕ(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    a, L = 5.0, 8.0
+    eq = [Dt(ρ(t, x)) + Dx(ϕ(t, x)) ~ 0, Dt(ϕ(t, x)) + a^2 * Dx(ρ(t, x)) ~ 0]
+    bcs = [ρ(0, x) ~ exp(-x^2), ϕ(0.0, x) ~ 0.0, Dx(ρ(t, L)) ~ 0.0, ϕ(t, -L) ~ 0.0]
+    domains = [t in Interval(0.0, 1.0), x in Interval(-L, L)]
+    @named pdesys = PDESystem(eq, bcs, domains, [t, x], [ρ(t, x), ϕ(t, x)])
+    disc = MOLFiniteDifference(
+        [x => 0.5], t; grid_align = MethodOfLines.StaggeredGrid(),
+        edge_aligned_var = ϕ(t, x), kwargs...
+    )
+    return pdesys, disc
+end
+
+counting_callback(n) = DiscreteCallback(
+    (u, t, integrator) -> true, integrator -> (n[] += 1); save_positions = (false, false)
+)
+
+@testset "The SplitODEProblem keeps the problem keywords and the system" begin
+    n = Ref(0)
+    pdesys, disc = coarse_wave(; saveat = 0.1, callback = counting_callback(n))
+    prob = discretize(pdesys, disc)
+    @test haskey(prob.kwargs, :saveat) && haskey(prob.kwargs, :callback)
+    sys = prob.f.sys
+    @test sys isa ModelingToolkit.AbstractSystem
+    sol = solve(prob, SplitEuler(), dt = 0.01)
+    @test sol.t ≈ 0:0.1:1
+    @test n[] > 0
+
+    # the same solve with the keywords passed to `solve` instead
+    nref = Ref(0)
+    ref = solve(
+        discretize(coarse_wave()...), SplitEuler(), dt = 0.01, saveat = 0.1,
+        callback = counting_callback(nref)
+    )
+    @test n[] == nref[]
+    @test sol.t == ref.t
+    @test sol.u == ref.u
+
+    # the solution is indexed by the unknowns and observed variables of the system
+    unknowns = ModelingToolkit.unknowns(sys)
+    @test all(sol[u] == sol[i, :] for (i, u) in enumerate(unknowns))
+    # a boundary point that `mtkcompile` eliminated as a copy of an unknown
+    eq = first(e for e in ModelingToolkit.observed(sys) if any(isequal(e.rhs), unknowns))
+    @test sol[eq.lhs] == sol[eq.rhs]
+end
+
+@testset "Keywords to discretize reach the SplitODEProblem" begin
+    pdesys, disc = coarse_wave()
+    n = Ref(0)
+    prob = discretize(pdesys, disc; saveat = 0.1, callback = counting_callback(n))
+    @test prob.f isa SplitFunction
+    sol = solve(prob, SplitEuler(), dt = 0.01)
+    @test sol.t ≈ 0:0.1:1
+    @test n[] > 0
+
+    nref = Ref(0)
+    ref = solve(
+        discretize(pdesys, disc), SplitEuler(), dt = 0.01, saveat = 0.1,
+        callback = counting_callback(nref)
+    )
+    @test n[] == nref[]
+    @test sol.u == ref.u
+
+    # the positional form of the earlier signature, which ignores its third argument
+    @test discretize(pdesys, disc, nothing).f isa SplitFunction
+    # its pairs go to the problem constructor, `:analytic` too
+    legacy = discretize(pdesys, disc, nothing, :analytic => ((u0, p, t) -> u0))
+    @test legacy.f isa SplitFunction
+    @test successful_retcode(solve(legacy, SplitEuler(), dt = 0.01))
+end
+
+@testset "The `analytic` keyword builds the compiled ODE with its solution" begin
+    @parameters t x
+    @variables ρ(..) ϕ(..)
+    g(y) = exp(-y^2)
+    exact_ρ(p, t, x) = (g(x - 5t) + g(x + 5t)) / 2
+    exact_ϕ(p, t, x) = 5 / 2 * (g(x - 5t) - g(x + 5t))
+    prob = discretize(coarse_wave()...; analytic = [ρ(t, x) => exact_ρ, ϕ(t, x) => exact_ϕ])
+    @test !(prob.f isa SplitFunction)
+    @test prob.f.analytic !== nothing
+
+    # only the center aligned ρ is checked: its points are the grid points
+    grids = get_discrete(coarse_wave()...)
+    values = prob.f.analytic(prob.u0, prob.p, 0.1)
+    unknowns = ModelingToolkit.unknowns(prob.f.sys)
+    checked = 0
+    for (xval, u) in zip(grids[x], grids[ρ(t, x)])
+        i = findfirst(isequal(u), unknowns)
+        i === nothing && continue
+        @test values[i] ≈ exact_ρ(nothing, 0.1, xval)
+        checked += 1
+    end
+    @test checked > 0
 end
 
 @testset "Edge aligned points sit half a step past the grid points" begin
