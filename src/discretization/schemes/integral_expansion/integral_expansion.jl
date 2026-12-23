@@ -281,35 +281,21 @@ function array_integral_rules(
 end
 
 # use the trapezoid rule
-function _euler_integral(II, s, jx, u, ufunc, dx::Number) #where {T,N,Wind,DX<:Number}
+function _euler_integral(II, s, jx, u, ufunc, dx)
     j, x = jx
-    if II[j] == 1
+    m = II[j]
+    if m == 1
         return Num(0)
     end
-    # unit index in direction of the derivative
+    # unit index in direction of the integral
     I1 = unitindex(ndims(u, s), j)
-    # dx for multiplication
-    Itap = [II - I1, II]
-    weights = [dx / 2, dx / 2]
-
-    return sym_dot(weights, ufunc(u, Itap, x)) +
-        _euler_integral(II - I1, s, jx, u, ufunc, dx)
-end
-
-# Nonuniform dx
-function _euler_integral(II, s, jx, u, ufunc, dx::AbstractVector) #where {T,N,Wind,DX<:Number}
-    j, x = jx
-    if II[j] == 1
-        return Num(0)
-    end
-    # unit index in direction of the derivative
-    I1 = unitindex(ndims(u, s), j)
-    # dx for multiplication
-    Itap = [II - I1, II]
-    weights = fill(dx[II[j] - 1] / 2, 2)
-
-    return sym_dot(weights, ufunc(u, Itap, x)) +
-        _euler_integral(II - I1, s, jx, u, ufunc, dx)
+    Itap = [II - (m - k) * I1 for k in 1:m]
+    h = trapezoid_gap_weights(dx, m)
+    v = ufunc(u, Itap, x)
+    # one term per interval, not one combined weight per node: the two round differently
+    terms = [safe_unwrap(h[k] * v[k] + h[k] * v[k + 1]) for k in 1:(m - 1)]
+    # one n-ary add: a chain of binary `+` copies the partial sum at every node
+    return Num(SymbolicUtils.add_worker(SymbolicUtils.SymReal, terms))
 end
 
 function euler_integral(II, s, jx, u, ufunc)
