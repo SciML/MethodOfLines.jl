@@ -2957,7 +2957,7 @@ function array_nonlinear_laplacian(
             isequal(y, x) && continue
             push!(rules, safe_unwrap(y) => array_grid_vals(y, s, ranges, indexmap, N))
         end
-        ctx = ArrayifyContext(rules, s.time)
+        ctx = ArrayifyContext(rules, s.time; lazy = true)
         return arrayify(m.expr * Differential(x)(u), ctx)
     end
     return array_stencil(outerweights, interpolated)
@@ -3133,10 +3133,13 @@ function array_spherical_rules(
     return rules
 end
 
+# `lazy` spells symbolic scalars over grid values as one broadcast, see `array_broadcast_call`.
 struct ArrayifyContext
     rules::Vector{<:Pair}
     time::Any
+    lazy::Bool
 end
+ArrayifyContext(rules, time; lazy = false) = ArrayifyContext(rules, time, lazy)
 
 # symtype falls back to typeof for non-symbolic values, so this covers literal arrays,
 # symbolic arrays and scalars of either kind.
@@ -3343,7 +3346,7 @@ end
 
 array_iszero(x) = (v = unwrap_const(safe_unwrap(x)); v isa Number && iszero(v))
 
-function array_broadcast_call(op, newargs)
+function array_broadcast_call(op, newargs; lazy = false)
     is_field_parameter_call(newargs) &&
         return array_map_callable(op, newargs[1], newargs[2])
     if any(is_array_parameter, newargs)
@@ -3358,9 +3361,11 @@ function array_broadcast_call(op, newargs)
     is_array_literal_op(op) && throw(ArrayFormFallback("unhandled array literal of a field"))
     # A literal or parameter wrapped in `Num` would broadcast over grid values one symbolic
     # node per point. Unwrapped, numbers alone evaluate to a numeric array (one constant)
-    # and anything symbolic gives a single lazy broadcast.
+    # and anything symbolic gives a single lazy broadcast. Only laplacian coefficients ask
+    # for the latter: a long forcing term nested that way overflows the compiler's stack.
     values = map(a -> unwrap_const(safe_unwrap(a)), newargs)
     op isa Function && all(is_numeric_value, values) && return broadcast(op, values...)
+    lazy || return broadcast(op, newargs...)
     return Symbolics.wrap(broadcast(op, map(array_symbolic_const, values)...))
 end
 
@@ -3478,7 +3483,9 @@ function arrayify(expr, ctx)
         X, θ, _ = inputs
         return array_map_callable_stacked(op, X, θ)
     end
-    return array_broadcast_call(op, [arrayify(a, ctx) for a in arguments(expr)])
+    return array_broadcast_call(
+        op, [arrayify(a, ctx) for a in arguments(expr)]; lazy = ctx.lazy
+    )
 end
 
 ####
