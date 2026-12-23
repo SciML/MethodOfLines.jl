@@ -68,7 +68,7 @@ function main(dir, out, top = 40)
     cell(s) = replace(s, "|" => "\\|")   # a `|` in a name would end its table cell
     row(where_, systems, key, v) = (p = split(key, '\t'); "| `$(cell(p[2]))` | $(p[1]) | $(cell(findmax(where_[key])[2])) | $(round(v; digits = 3)) | $(length(get(systems, key, ()))) |")
     open(out, "w") do io
-        println(io, "Warm wall seconds per call, summed over the profiled systems.\n")
+        println(io, "Warm wall seconds per call, shared out by the samples that have a Julia frame, summed over the profiled systems.\n")
         println(io, "### Self seconds per warm call by owner (summed over systems)\n\n| phase | MOL | MTK | ODE | Base | other |\n|---|---|---|---|---|---|")
         for ph in sort(unique(first.(keys(by_group))))
             println(io, "| $ph | ", join([round(get(by_group, (ph, g), 0.0); digits = 2) for g in ("MOL", "MTK", "ODE", "Base", "other")], " | "), " |")
@@ -82,7 +82,7 @@ function main(dir, out, top = 40)
             println(io)
         end
         for ph in sort(collect(keys(top_by_phase)))
-            println(io, "### Top inclusive frames in $ph (summed over systems; Base/Core wrappers dropped)\n\n| function | package | seconds |\n|---|---|---|")
+            println(io, "### Top inclusive frames in $ph (summed over systems; Base and `other` frames dropped)\n\n| function | package | seconds |\n|---|---|---|")
             rows = [(k, v) for (k, v) in top_by_phase[ph] if !startswith(k, "Base\t") && !startswith(k, "other\t")]
             for (k, v) in first(sort(rows; by = last, rev = true), 12)
                 p = split(k, '\t')
@@ -92,10 +92,10 @@ function main(dir, out, top = 40)
         end
         rankings = (
             ("Inclusive (function and everything it calls)", incl, where_incl, systems_incl),
-            ("Self (function body only, excluding callees)", self, where_self, systems_self),
+            ("Self (own code and the native code it calls, excluding Julia callees)", self, where_self, systems_self),
         )
         for (title, d, where_, systems) in rankings
-            println(io, "### $title\n\n| function | package | file:line (dominant call site) | seconds | systems |\n|---|---|---|---|---|")
+            println(io, "### $title\n\n| function | package | file:line (dominant line) | seconds | systems |\n|---|---|---|---|---|")
             for (k, v) in first(sort(collect(d); by = last, rev = true), top)
                 println(io, row(where_, systems, k, v))
             end

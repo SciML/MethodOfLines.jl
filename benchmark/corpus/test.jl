@@ -119,6 +119,17 @@ timings(calls) = Dict{String, Any}(
     end
 end
 
+@testset "a profile that filled the buffer is not ranked" begin
+    mktempdir() do dir
+        profile_phases("s", dir, calls(), timings(calls()); buffer = 100)
+        for ph in ("mtkcompile", "solve")
+            @test !isfile(joinpath(dir, "s-$ph.json")) && !isfile(joinpath(dir, "s-$ph.txt"))
+            @test contains(read(joinpath(dir, "s-$ph-skipped.txt"), String), "buffer filled")
+            @test isfile(joinpath(dir, "s-$ph-allocs.txt"))
+        end
+    end
+end
+
 @testset "a file is written whole or not at all" begin
     mktempdir() do dir
         path = joinpath(dir, "report")
@@ -225,6 +236,22 @@ end
             open(io -> JSON.print(io, result()), joinpath(dir, name), "w")
         end
         @test_throws "more than one result for s" Aggregate.main(dir, joinpath(dir, "all"), joinpath(dir, "md"))
+        other = result()
+        other["system"], other["meta"]["julia"] = "t", "2"
+        open(io -> JSON.print(io, other), joinpath(dir, "old.json"), "w")
+        @test_throws "different Julia or package versions" Aggregate.main(dir, joinpath(dir, "all"), joinpath(dir, "md"))
+    end
+end
+
+@testset "a system of unknown size is not compared" begin
+    unsized = result()
+    unsized["meta"]["n_unknowns"] = nothing
+    mktempdir() do dir
+        for (old, new) in ((unsized, result(pipeline = 1.0)), (result(), unsized))
+            code, text = compare(dir, old, new)
+            @test code == 1
+            @test contains(text, "not compared") && isempty(rows(text))
+        end
     end
 end
 
@@ -331,7 +358,7 @@ end
         caller = merge(d, Dict("self_s" => Dict{String, Float64}()))
         open(io -> JSON.print(io, caller), joinpath(apart, "w-solve.json"), "w")
         Hotspots.main(apart, report)
-        inclusive, self_time = split(read(report, String), "### Self (function body")
+        inclusive, self_time = split(read(report, String), "### Self (")
         @test contains(inclusive, "| `g` | MethodOfLines | callees.jl:3 | 6.0 | 2 |")
         @test contains(self_time, "| `g` | MethodOfLines | body.jl:4 | 1.0 | 1 |")
     end

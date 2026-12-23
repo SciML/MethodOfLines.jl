@@ -4,7 +4,7 @@
 #
 # Ratio > 1 means NEW is slower or allocates more. Exit status 1 if any metric regressed, if a
 # metric or system measured in OLD is missing from NEW, if a system's number of unknowns differs
-# (it is then not compared), or if NEW recorded errors. END-TO-END is the measured `pipeline`
+# or is unknown on a side (it is then not compared), or if NEW recorded errors. END-TO-END is the measured `pipeline`
 # phase and is shown as MISSING, never summed, for files without it. There are no totals over
 # systems: phases that threw or were skipped would make them cover different sets of systems.
 
@@ -54,8 +54,8 @@ function main(old_file, new_file, threshold = 0.05)
     end
     for name in sort(collect(intersect(keys(old), keys(new))))
         a, b = old[name]["meta"]["n_unknowns"], new[name]["meta"]["n_unknowns"]
-        if a !== nothing && b !== nothing && a != b
-            println(rpad(name, 28), rpad("DIFFERENT SIZE", 28), lpad(string(a), 14), lpad(string(b), 14), "  unknowns, not compared")
+        if a === nothing || b === nothing || a != b
+            println(rpad(name, 28), rpad("SIZE UNKNOWN OR DIFFERENT", 28), lpad(string(a), 14), lpad(string(b), 14), "  unknowns, not compared")
             missing_count += 1
             continue
         end
@@ -87,7 +87,7 @@ function main(old_file, new_file, threshold = 0.05)
         println("only in NEW: $name")
     end
     println("\n$regressions per-system metric(s) regressed by more than $(round(Int, 100threshold))%")
-    println("$missing_count missing or errored measurement(s) in NEW")
+    println("$missing_count problem(s): errors in NEW, metrics missing from NEW, systems missing or not compared")
     return regressions == 0 && missing_count == 0 ? 0 : 1
 end
 

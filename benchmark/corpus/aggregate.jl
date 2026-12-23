@@ -19,6 +19,8 @@ function load_dir(dir)
         haskey(systems, d["system"]) && error("$dir has more than one result for $(d["system"])")
         systems[d["system"]] = d
     end
+    allequal((d["meta"]["julia"], d["meta"]["versions"]) for d in values(systems)) ||
+        error("$dir mixes results from different Julia or package versions")
     return systems
 end
 
@@ -28,23 +30,20 @@ cell(d, ph, which) = (p = get(get(d, "phases", Dict()), ph, nothing); p === noth
 function markdown(systems)
     names = sort(collect(keys(systems)))
     io = IOBuffer()
-    versions = Dict()
-    for n in names
-        merge!(versions, systems[n]["meta"]["versions"])
-    end
+    versions = systems[names[1]]["meta"]["versions"]
     println(io, "Versions: ", join(["$k $v" for (k, v) in sort(collect(versions))], ", "), "; Julia ", systems[names[1]]["meta"]["julia"])
     for (title, which) in (("cold (first call; only end-to-end has its own process), wall seconds", "cold"), ("warm (second call), wall seconds", "warm"))
         println(io, "\n### $title\n")
-        println(io, "| system | unknowns | **end-to-end** | ", join(WALL_PHASES, " | "), " |")
+        println(io, "| system | unknowns (`discretize`) | **end-to-end** | ", join(WALL_PHASES, " | "), " |")
         println(io, "|", join(fill("---", length(WALL_PHASES) + 3), "|"), "|")
         for n in names
             d = systems[n]
             vals = [(c = cell(d, ph, which); c === nothing ? nothing : c["wall_s"]) for ph in WALL_PHASES]
             e = e2e(d, which)
-            println(io, "| $n | $(d["meta"]["n_unknowns"]) | **$(fmt(e))** | ", join(fmt.(vals), " | "), " |")
+            println(io, "| $n | $(something(d["meta"]["n_unknowns"], "-")) | **$(fmt(e))** | ", join(fmt.(vals), " | "), " |")
         end
     end
-    println(io, "\n### Allocations of the warm call (MiB) and GC share\n")
+    println(io, "\n### Allocations of the warm call (MiB)\n")
     println(io, "| system | ", join(WALL_PHASES, " | "), " |")
     println(io, "|", join(fill("---", length(WALL_PHASES) + 1), "|"), "|")
     for n in names
@@ -62,9 +61,9 @@ function markdown(systems)
         end
         println(io, "| $n | ", join(row, " | "), " |")
     end
-    println(io, "\n### Peak RSS per phase (MiB; HWM reset at the start of each phase); size scale and profiling pass peak\n")
+    println(io, "\n### Peak RSS while each phase ran (MiB); CORPUS_SCALE; peak over completed profiling intervals\n")
     rss_phases = ["pipeline"; WALL_PHASES; RHS_PHASES]
-    println(io, "| system | scale | ", join(rss_phases, " | "), " | overall | profiling pass |")
+    println(io, "| system | scale | ", join(rss_phases, " | "), " | max of phases | profiling pass |")
     println(io, "|", join(fill("---", length(rss_phases) + 4), "|"), "|")
     for n in names
         d = systems[n]

@@ -24,10 +24,7 @@ function peak_rss_mb()
     end
     return NaN
 end
-reset_peak_rss() = try
-    write("/proc/self/clear_refs", "5")
-catch
-end
+reset_peak_rss() = write("/proc/self/clear_refs", "5")
 
 # Julia flag giving a child the same thread pools. Julia 1.10 and 1.11 reject a zero
 # interactive count; 1.12 on adds an interactive thread unless the count is given.
@@ -48,9 +45,9 @@ function write_atomic(write_to, path)
 end
 
 # `retry`: an earlier attempt of this run crashed; keep the phases it completed.
-function profile_phases(system, dir, calls, phases; retry = false)
+function profile_phases(system, dir, calls, phases; retry = false, buffer = 20_000_000)
     mkpath(dir)
-    Profile.init(n = 20_000_000, delay = 0.001)
+    Profile.init(n = buffer, delay = 0.001)
     for ph in PROFILED
         haskey(calls, ph) || continue
         # Profiling can segfault in the Julia runtime; a retry continues after the phases already written.
@@ -88,13 +85,19 @@ function profile_phases(system, dir, calls, phases; retry = false)
         # Without a warm timing, scale by the profiled (warm) calls, not by the cold one.
         warm === nothing && (wall = elapsed / reps)
         base = joinpath(dir, "$system-$ph")
-        data, lidict = Profile.retrieve()
-        data = awake_samples(data)
-        write_atomic(base * ".txt") do io
-            println(io, "# $system $ph: $reps calls, warm wall $(round(wall; digits = 4)) s per call")
-            Profile.print(IOContext(io, :displaysize => (100, 240)), data, lidict; format = :flat, sortedby = :count, mincount = max(2, reps), noisefloor = 0)
+        # A full buffer holds only the start of the calls, which would rank as the whole.
+        if Profile.is_buffer_full()
+            rm(base * ".json"; force = true)
+            write_atomic(io -> print(io, "the profile buffer filled before the calls ended: no CPU profile"), base * "-skipped.txt")
+        else
+            data, lidict = Profile.retrieve()
+            data = awake_samples(data)
+            write_atomic(base * ".txt") do io
+                println(io, "# $system $ph: $reps calls, warm wall $(round(wall; digits = 4)) s per call")
+                Profile.print(IOContext(io, :displaysize => (100, 240)), data, lidict; format = :flat, sortedby = :count, mincount = max(2, reps), noisefloor = 0)
+            end
+            write_function_counts(base * ".json", wall, data, lidict)
         end
-        write_function_counts(base * ".json", wall, data, lidict)
         cpu_rss = peak_rss_mb()
         PROFILE_PEAK_RSS[] = max(PROFILE_PEAK_RSS[], cpu_rss)
         reset_peak_rss()
