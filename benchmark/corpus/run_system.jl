@@ -20,7 +20,8 @@ using OrdinaryDiffEqSSPRK: SSPRK33
 # The benchmark must exercise this checkout, not a registered MethodOfLines (`[sources]` in
 # Project.toml is ignored before Julia 1.11): refuse to run against anything else.
 const CHECKOUT = dirname(dirname(@__DIR__))
-startswith(abspath(pathof(MethodOfLines)), CHECKOUT * "/") || error(
+# Equality, not a prefix: other worktrees can be nested inside this one.
+realpath(dirname(dirname(pathof(MethodOfLines)))) == realpath(CHECKOUT) || error(
     "MethodOfLines is loaded from $(pathof(MethodOfLines)), not from this checkout ($CHECKOUT). ",
     "Run `Pkg.develop(path = \".\")` in the benchmark/corpus project from the repository root first."
 )

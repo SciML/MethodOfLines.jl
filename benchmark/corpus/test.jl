@@ -190,6 +190,45 @@ end
         write(joinpath(dir, "new.json"), "{}")
         code, ran, message = runner(joinpath(dir, "new"))
         @test code == 2 && isempty(ran) && contains(message, "new.json exists")
+        @test !ispath(joinpath(dir, "new.d"))
+
+        for file in ("clash.json", "clash.md")
+            code, ran, message = runner(joinpath(dir, "clash"), "--profile", joinpath(dir, file))
+            @test code == 2 && isempty(ran) && contains(message, "$file exists")
+            @test !ispath(joinpath(dir, file)) && !ispath(joinpath(dir, "clash.d"))
+        end
+    end
+end
+
+# The real run_system.jl, copied into a fake checkout, with stubs for the packages it loads.
+@testset "only this checkout's MethodOfLines is measured" begin
+    mktempdir() do dir
+        package(path, name, body = "") =
+            (mkpath(joinpath(path, "src")); write(joinpath(path, "src", "$name.jl"), "module $name\n$body\nend\n"))
+        stubs = joinpath(dir, "stubs")
+        for name in ("BenchmarkTools", "SciMLBase", "ModelingToolkit")
+            package(joinpath(stubs, name), name)
+        end
+        package(joinpath(stubs, "OrdinaryDiffEqSSPRK"), "OrdinaryDiffEqSSPRK", "const SSPRK33 = nothing")
+        checkout = joinpath(dir, "MethodOfLines")
+        script = joinpath(mkpath(joinpath(checkout, "benchmark", "corpus")), "run_system.jl")
+        cp(joinpath(@__DIR__, "run_system.jl"), script)
+        nested = joinpath(checkout, ".forge", "other")
+        package(checkout, "MethodOfLines")
+        package(joinpath(nested, "MethodOfLines"), "MethodOfLines")
+        # the error of the script with MethodOfLines found in `parent`
+        function failure(parent)
+            err = IOBuffer()
+            cmd = addenv(
+                `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $script`,
+                "JULIA_LOAD_PATH" => join([stubs, parent, "@", "@stdlib"], ':'),
+                "JULIA_DEPOT_PATH" => join([joinpath(dir, "depot"); DEPOT_PATH], ':')
+            )
+            run(pipeline(ignorestatus(cmd); stdout = devnull, stderr = err))
+            return String(take!(err))
+        end
+        @test contains(failure(nested), "not from this checkout")
+        @test contains(failure(dir), "systems.jl")   # past the guard: the fake checkout has no systems
     end
 end
 
@@ -280,6 +319,17 @@ end
         @test contains(text, "| `f` | MethodOfLines | a.jl:2 | 9.0 | 2 |")
         @test contains(text, "| `\\|\\|` | Symbolics | b.jl:1 | 1.5 | 2 |")
         @test findfirst("| `f` |", text)[1] < findfirst("| `\\|\\|` |", text)[1]
+
+        # a location is weighed over all profiles, not by its largest single one
+        spread = joinpath(dir, "spread")
+        mkpath(spread)
+        for (name, loc, v) in (("x", "a.jl:1", 3.0), ("y", "a.jl:1", 3.0), ("z", "b.jl:2", 4.0))
+            counts = Dict("MethodOfLines\th\t$loc" => v)
+            d = Dict("wall_s" => v, "samples" => 7, "inclusive_fn_s" => Dict("MethodOfLines\th" => v), "inclusive_s" => counts, "self_s" => counts)
+            open(io -> JSON.print(io, d), joinpath(spread, "$name-solve.json"), "w")
+        end
+        Hotspots.main(spread, report)
+        @test count("| `h` | MethodOfLines | a.jl:1 | 10.0 | 3 |", read(report, String)) == 2
 
         # each ranking names the line that dominates its own measure
         apart = joinpath(dir, "apart")

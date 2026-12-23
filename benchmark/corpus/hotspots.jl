@@ -20,9 +20,10 @@ end
 function main(dir, out, top = 40)
     incl = Dict{String, Float64}()
     self = Dict{String, Float64}()
-    # best (largest) location per function, of inclusive and of self time
-    where_incl = Dict{String, Tuple{Float64, String}}()
-    where_self = Dict{String, Tuple{Float64, String}}()
+    # seconds per location of each function, of inclusive and of self time
+    where_incl = Dict{String, Dict{String, Float64}}()
+    where_self = Dict{String, Dict{String, Float64}}()
+    add!(where_, key, loc, v) = (l = get!(Dict{String, Float64}, where_, key); l[loc] = get(l, loc, 0.0) + v)
     systems = Dict{String, Set{String}}()
     by_group = Dict{Tuple{String, String}, Float64}()   # (phase, group) -> self seconds
     top_by_phase = Dict{String, Dict{String, Float64}}()   # phase -> function -> inclusive seconds
@@ -40,18 +41,15 @@ function main(dir, out, top = 40)
         sysname, phase = match(r"^(.*)-([a-z_]+)$", base).captures
         d["samples"] == 0 && push!(skipped, (sysname, phase, "no CPU samples: the phase is too short to profile"))
         # Inclusive time per function counts a function once per sample; its location is the
-        # line with the most inclusive time.
+        # line with the most inclusive time over all profiles.
         fn_incl = d["inclusive_fn_s"]
-        loc_of = Dict{String, Tuple{Float64, String}}()
         for (k, v) in d["inclusive_s"]
             pkg, fn, loc = split(k, '\t')
-            key = "$pkg\t$fn"
-            v > get(loc_of, key, (0.0, ""))[1] && (loc_of[key] = (v, loc))
+            add!(where_incl, "$pkg\t$fn", loc, v)
         end
         for (key, v) in fn_incl
             incl[key] = get(incl, key, 0.0) + v
             push!(get!(Set{String}, systems, key), sysname)
-            haskey(loc_of, key) && v > get(where_incl, key, (0.0, ""))[1] && (where_incl[key] = (v, loc_of[key][2]))
         end
         pf = get!(Dict{String, Float64}, top_by_phase, phase)
         for (key, v) in fn_incl
@@ -62,11 +60,11 @@ function main(dir, out, top = 40)
             by_group[(phase, group(pkg))] = get(by_group, (phase, group(pkg)), 0.0) + v
             key = "$pkg\t$fn"
             self[key] = get(self, key, 0.0) + v
-            v > get(where_self, key, (0.0, ""))[1] && (where_self[key] = (v, loc))
+            add!(where_self, key, loc, v)
         end
     end
     cell(s) = replace(s, "|" => "\\|")   # a `|` in a name would end its table cell
-    row(where_, key, v) = (p = split(key, '\t'); "| `$(cell(p[2]))` | $(p[1]) | $(cell(where_[key][2])) | $(round(v; digits = 3)) | $(length(get(systems, key, ()))) |")
+    row(where_, key, v) = (p = split(key, '\t'); "| `$(cell(p[2]))` | $(p[1]) | $(cell(findmax(where_[key])[2])) | $(round(v; digits = 3)) | $(length(get(systems, key, ()))) |")
     open(out, "w") do io
         println(io, "Warm wall seconds per call, summed over the profiled systems.\n")
         println(io, "### Self seconds per warm call by owner (summed over systems)\n\n| phase | MOL | MTK | ODE | Base | other |\n|---|---|---|---|---|---|")

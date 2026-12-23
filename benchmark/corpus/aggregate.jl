@@ -33,7 +33,7 @@ function markdown(systems)
         merge!(versions, systems[n]["meta"]["versions"])
     end
     println(io, "Versions: ", join(["$k $v" for (k, v) in sort(collect(versions))], ", "), "; Julia ", systems[names[1]]["meta"]["julia"])
-    for (title, which) in (("cold (first call in a fresh process), wall seconds", "cold"), ("warm (second call), wall seconds", "warm"))
+    for (title, which) in (("cold (first call; only end-to-end has its own process), wall seconds", "cold"), ("warm (second call), wall seconds", "warm"))
         println(io, "\n### $title\n")
         println(io, "| system | unknowns | **end-to-end** | ", join(WALL_PHASES, " | "), " |")
         println(io, "|", join(fill("---", length(WALL_PHASES) + 3), "|"), "|")

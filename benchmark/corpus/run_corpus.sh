@@ -46,9 +46,6 @@ done
 twice=$(printf '%s\n' "${names[@]}" | sort | uniq -d)
 [ -z "$twice" ] || { echo "system named twice: ${twice//$'\n'/ }" >&2; exit 2; }
 dir="$prefix.d"
-for f in "$prefix.json" "$prefix.md"; do
-  [ ! -e "$f" ] || { echo "$f exists: remove it or choose another OUT_PREFIX" >&2; exit 2; }
-done
 # `mkdir` without -p claims a directory: it fails if an earlier or a concurrent run has it.
 mkdir -p "$(dirname "$dir")" ${profile:+"$(dirname "$profile")"}
 mkdir "$dir" || { echo "choose another OUT_PREFIX" >&2; exit 2; }
@@ -57,6 +54,14 @@ if [ -n "$profile" ] && ! mkdir "$profile"; then
   echo "choose another profile directory" >&2
   exit 2
 fi
+# Checked after the claims, so a profile directory named like an aggregate file is caught too.
+for f in "$prefix.json" "$prefix.md"; do
+  [ ! -e "$f" ] || {
+    rmdir ${profile:+"$profile"} "$dir"
+    echo "$f exists: remove it or choose other paths" >&2
+    exit 2
+  }
+done
 export here project dir profile
 
 run_one() {
