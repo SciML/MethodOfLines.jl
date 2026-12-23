@@ -292,6 +292,13 @@ function discretize_equation_array_form(
             orders = Set(nonlinlap_coeff_orders(m, depvars, derivweights))
             sph_orders[m.x] = union(get(sph_orders, m.x, Set{Int}()), orders)
         end
+        # The matched laplacians are replaced whole, so the operators `d_orders` reports for
+        # their nested derivatives are never applied and must not narrow the bands.
+        if !isempty(nllap_matches)
+            matched = Dict(m.term => 0 for m in nllap_matches)
+            rest = pde_substitute(pde.lhs, matched) => pde_substitute(pde.rhs, matched)
+            pdeorders = Dict(x => d_orders(x, [rest]) for x in args)
+        end
     end
     mixedterms = isstag ? [] : array_mixed_terms(pde, slicevars, args, pdeorders, s)
     mixedorders = mixed_orders_by_direction(mixedterms)
@@ -858,6 +865,9 @@ In a direction with no interface boundaries this is the single subbox of the int
 which every derivative resolves to the translation-invariant interior stencil, mirroring
 the branch conditions in `central_difference_weights_and_stencil` and
 `_upwind_difference`; interior points outside it — the frame — are discretized pointwise.
+Layers left out only because a nonlinear laplacian takes a boundary stencil there are kept
+as one range each: a pointwise frame has a point per tangential grid point, and with a
+coefficient varying over the grid no two of its equations are translates of each other.
 
 A wrapping end — self-periodic or two-domain — has no such boundary branch: the interior
 stencil applies through that end, but for points within a stencil of the seam some taps
@@ -868,7 +878,7 @@ depend on the grid resolution. A direction may wrap at one end only; the other e
 shrinks as a regular boundary.
 
 `nllap_orders` maps each direction carrying a nonlinear laplacian to the coefficient's
-derivative orders above one; those directions additionally take the half-offset branch
+derivative orders above one; those directions additionally split at the half-offset branch
 conditions and tap extents of `array_nonlinlap_constraints`. `sph_orders` does the same
 for spherical laplacians via `array_spherical_constraints`, and additionally keeps any
 r ≈ 0 points out of the core (the pointwise path treats them with a separate branch).
@@ -892,16 +902,6 @@ function array_bands(
         mintap, maxtap = array_tap_extents(
             x, pdeorders, derivweights, get_grid_type(s), mixedorders
         )
-        nl = if haskey(nllap_orders, x)
-            c = array_nonlinlap_constraints(
-                x, n, derivweights, sort(collect(nllap_orders[x]))
-            )
-            mintap = min(mintap, c[3])
-            maxtap = max(maxtap, c[4])
-            c
-        else
-            nothing
-        end
         sph = if haskey(sph_orders, x)
             haskey(periodic, x) && throw(
                 ArrayFormFallback("spherical laplacian in a periodic direction")
@@ -963,10 +963,6 @@ function array_bands(
                 wupper === nothing && (hi = min(hi, n - bpc))
             end
         end
-        if nl !== nothing
-            wlower === nothing && (lo = max(lo, nl[1]))
-            wupper === nothing && (hi = min(hi, nl[2]))
-        end
         if sph !== nothing
             lo = max(lo, sph[1])
             hi = min(hi, sph[2])
@@ -984,13 +980,26 @@ function array_bands(
                 )
             )
         end
-        if wlower === nothing && wupper === nothing
-            lo > hi && return bands, clean
-            bands[j] = [lo:hi]
-            clean[j] = 1
-            continue
+        # Every other operator takes its interior stencil over `outer`; the layers of it
+        # where only a nonlinear laplacian takes a boundary stencil are ranges of their own.
+        outer = lo:hi
+        if haskey(nllap_orders, x)
+            nllo, nlhi, nlmin, nlmax = array_nonlinlap_constraints(
+                x, n, derivweights, sort(collect(nllap_orders[x]))
+            )
+            mintap = min(mintap, nlmin)
+            maxtap = max(maxtap, nlmax)
+            wlower === nothing && (lo = max(lo, nllo, 1 - nlmin))
+            wupper === nothing && (hi = min(hi, nlhi, n - nlmax))
         end
         lo > hi && return bands, clean
+        lowlayers = [i:i for i in first(outer):(lo - 1)]
+        highlayers = [i:i for i in (hi + 1):last(outer)]
+        if wlower === nothing && wupper === nothing
+            bands[j] = vcat(lowlayers, [lo:hi], highlayers)
+            clean[j] = length(lowlayers) + 1
+            continue
+        end
         wraps(i) = (wlower !== nothing && i + mintap <= 1) ||
             (wupper !== nothing && i + maxtap > n)
         lastlow = lo - 1
@@ -1001,12 +1010,12 @@ function array_bands(
         while firsthigh > lastlow + 1 && wraps(firsthigh - 1)
             firsthigh -= 1
         end
-        bands[j] = [i:i for i in lo:lastlow]
+        bands[j] = vcat(lowlayers, [i:i for i in lo:lastlow])
         if lastlow < firsthigh - 1
             push!(bands[j], (lastlow + 1):(firsthigh - 1))
             clean[j] = length(bands[j])
         end
-        append!(bands[j], [i:i for i in firsthigh:hi])
+        append!(bands[j], [i:i for i in firsthigh:hi], highlayers)
     end
     return bands, clean
 end
@@ -2766,29 +2775,50 @@ function array_nonlinlap_constraints(x, n, derivweights, coeff_orders)
 end
 
 """
-Slice form of the half-offset operator `D` applied to `v` at offset `o` from each core
-point (interior branch of `get_half_offset_weights_and_stencil`). On nonuniform grids
-the weights vary per point, indexed as `stencil_coefs[i + o - boundary_point_count]`.
+Weights and tap offsets of the half-offset operator `D` at half-offset index `i` of a
+direction with `len` points: the branches of `get_half_offset_weights_and_stencil`.
+`wrap` is the direction's entry in `periodic`, or `nothing`.
+"""
+function array_half_offset_branch(D, i, len, wrap)
+    bpc = D.boundary_point_count
+    if i <= bpc && (wrap === nothing || wrap.lower === nothing)
+        return D.low_boundary_coefs[i], (0:(D.boundary_stencil_length - 1)) .+ (1 - i)
+    elseif i > len - bpc && (wrap === nothing || wrap.upper === nothing)
+        return D.high_boundary_coefs[len - i],
+            ((1 - D.boundary_stencil_length):0) .+ (len - i)
+    end
+    return D.dx isa Number ? D.stencil_coefs : D.stencil_coefs[i - bpc], half_offset_taps(D)
+end
+
+"""
+`array_half_offset_branch` at offset `o` from each point of `rng`, which `array_bands`
+keeps within one branch. On nonuniform grids the weights vary per point.
+"""
+function array_half_offset_weights(D, o, rng, len, wrap, j, N)
+    coefs, taps = array_half_offset_branch(D, first(rng) + o, len, wrap)
+    D.dx isa Number && return collect(coefs), taps
+    weights = [
+        array_weight_vals(
+            i -> first(array_half_offset_branch(D, i + o, len, wrap)), k, rng, j, N
+        ) for k in eachindex(taps)
+    ]
+    return weights, taps
+end
+
+"""
+Slice form of the half-offset operator `D` applied to `v` at offset `o` from each point
+of the box.
 """
 function array_half_offset_stencil(D, v, o, s, x, ranges, indexmap, periodic)
-    N = length(ranges)
     j = indexmap[x]
-    rng = ranges[j]
-    taps = half_offset_taps(D)
+    weights, taps = array_half_offset_weights(
+        D, o, ranges[j], length(s, x), get(periodic, x, nothing), j, length(ranges)
+    )
     slices = [
         array_slice(
             v, s, ranges, indexmap; shiftx = x, offset = o + q, periodic = periodic
         ) for q in taps
     ]
-    weights = if D.dx isa Number
-        collect(D.stencil_coefs)
-    else
-        [
-            array_weight_vals(
-                i -> D.stencil_coefs[i + o - D.boundary_point_count], k, rng, j, N
-            ) for k in eachindex(taps)
-        ]
-    end
     return array_stencil(weights, slices)
 end
 
@@ -2802,15 +2832,15 @@ function array_interp_grid_vals(interp, o, s, x, ranges, indexmap, periodic, N)
     rng = ranges[j]
     grid = s.grid[x]
     n = length(s, x)
-    taps = half_offset_taps(interp)
     wrap(i) = if haskey(periodic, x) && !array_wrap_is_twodomain(periodic[x])
         i <= 1 ? i + n - 1 : (i > n ? i - n + 1 : i)
     else
         i
     end
-    getweights(i) = interp.dx isa Number ? interp.stencil_coefs :
-        interp.stencil_coefs[i + o - interp.boundary_point_count]
-    vals = [dot(getweights(i), [grid[wrap(i + o + q)] for q in taps]) for i in rng]
+    vals = map(rng) do i
+        weights, taps = array_half_offset_branch(interp, i + o, n, get(periodic, x, nothing))
+        dot(weights, [grid[wrap(i + o + q)] for q in taps])
+    end
     N == 1 && return vals
     return reshape(vals, ntuple(k -> k == j ? length(vals) : 1, N))
 end
@@ -2843,13 +2873,16 @@ function array_nonlinear_laplacian(
 
     D_outer = derivweights.halfoffsetmap[2][Differential(x)]
     interp = derivweights.interpmap[x]
-    # Outer derivative is applied at II - 1 (`outerstencil` in the pointwise path).
-    outer_taps = half_offset_taps(D_outer) .- 1
+    # Outer derivative is applied at II - 1 on the clipped length (`outerstencil` in the
+    # pointwise path).
+    outerweights, outer_taps = array_half_offset_weights(
+        D_outer, -1, rng, length(s, x) - 1, get(periodic, x, nothing), j, N
+    )
 
     # Only build rules for orders the coefficient uses: slices are built eagerly and the
     # band only guarantees in-range taps for those operators.
     orders = vcat(1, nonlinlap_coeff_orders(m, depvars, derivweights))
-    interpolated = map(outer_taps) do o
+    interpolated = map(outer_taps .- 1) do o
         rules = Pair[]
         for v in depvars
             for order in orders
@@ -2884,18 +2917,6 @@ function array_nonlinear_laplacian(
         end
         ctx = ArrayifyContext(rules, s.time)
         return arrayify(m.expr * Differential(x)(u), ctx)
-    end
-
-    outerweights = if D_outer.dx isa Number
-        collect(D_outer.stencil_coefs)
-    else
-        # -1: the outer derivative sits at II - 1.
-        [
-            array_weight_vals(
-                i -> D_outer.stencil_coefs[i - 1 - D_outer.boundary_point_count],
-                k, rng, j, N
-            ) for k in eachindex(outer_taps)
-        ]
     end
     return array_stencil(outerweights, interpolated)
 end
