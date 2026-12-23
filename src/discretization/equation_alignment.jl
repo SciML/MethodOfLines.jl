@@ -72,7 +72,14 @@ function owned_slices(eqs, unks, t)
     others = filter(i -> owned[i] === nothing, setdiff(eachindex(eqs), constraints))
     finish!(owned, covered) = place_constraints!(owned, covered, eqs, constraints)
     assign_slices!(finish!, owned, covered, candidates, others, Ref(1000)) || return nothing
-    return owned
+    return is_partition(owned, covered) ? owned : nothing
+end
+
+# Whether every element of every unknown is in exactly one of the slices, of which `covered`
+# is the union.
+function is_partition(owned, covered)
+    return all(!isempty ∘ last, owned) && all(all, covered) &&
+        sum(length ∘ last, owned) == sum(length, covered)
 end
 
 # Give each constraint the box of elements an unknown has left; whether that covers all.
@@ -149,7 +156,7 @@ slice_isfree(covered, (k, region)) = !any(view(covered[k], region))
 function free_box(mask)
     free = [I for I in CartesianIndices(mask) if !mask[I]]
     box = first(free):last(free)
-    return length(box) == length(free) ? box : nothing
+    return length(box) == length(free) && !any(view(mask, box)) ? box : nothing
 end
 free_box_size(mask) = (box = free_box(mask); box === nothing ? nothing : nontrivial_dims(box))
 
@@ -204,7 +211,7 @@ function residual_block(eqs, regions, dims)
         lhs, rhs = safe_unwrap(eq.lhs), safe_unwrap(eq.rhs)
         value = is_literal_zero(unwrap_const(lhs)) ? rhs : rhs - lhs
         is_array_valued(value) && size(value) != size(region) || return value
-        return reshape(value, size(region))
+        return safe_unwrap(array_reshape(value, size(region)))
     end
     place = PlaceBlocks(Tuple(dims), Tuple(regions))
     return zeros(prod(dims)) ~ place_blocks_term(Any[place, values...])
@@ -258,10 +265,16 @@ end
 SymbolicUtils.scalarization_function(::typeof(place_blocks)) = scalarize_place_blocks
 
 function scalarize_place_blocks(_, x, toplevel)
-    place, args... = SymbolicUtils.arguments(x)
-    values = Tuple(map(arg -> SymbolicUtils.scalarize(arg, toplevel), args))
-    blocks = BlockVector{Any, PlaceBlocks, Tuple}(unwrap_const(place), values)
-    return [blocks[i] for i in eachindex(blocks)]
+    args = SymbolicUtils.arguments(x)
+    place = unwrap_const(first(args))
+    elements = Array{Any}(undef, place.dims)
+    for (region, block) in zip(place.regions, Iterators.drop(args, 1))
+        # Under the reshape, whose own elements are opaque to differentiation.
+        iscall(block) && operation(block) isa AxisReshape && (block = only(arguments(block)))
+        scalars = SymbolicUtils.scalarize(block, toplevel)
+        elements[region] = scalars isa AbstractArray ? reshape(scalars, size(region)) : fill(scalars, size(region))
+    end
+    return [element for element in vec(elements)]
 end
 
 """

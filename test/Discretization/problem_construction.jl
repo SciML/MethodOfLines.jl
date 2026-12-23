@@ -3,6 +3,7 @@
 
 using MethodOfLines, ModelingToolkit, OrdinaryDiffEq, DomainSets, Symbolics
 using SciMLBase
+using LinearAlgebra: I
 using DiffEqBase: BrownFullBasicInit, ShampineCollocationInit
 using OrdinaryDiffEqRosenbrock: Rodas4
 using ModelingToolkit: get_eqs
@@ -504,7 +505,33 @@ end
         # `b[2] ~ b[1]` has to determine `b[1]` for `a ~ zeros(2)` to determine `b[2:3]`
         @test isequal(get_eqs(aligned), eqs[[3, 2, 1]])
     end
-    @testset "fused residual allocates no array of the size of the grid" begin
+    @testset "a box of free elements does not overlap an assigned slice" begin
+        @variables a(t)[1:3, 1:2]
+        # the free elements span a 2 x 2 box as large as their number, but do not fill it
+        eqs = [
+            Dt(a[2:2, 1:1]) ~ zeros(1, 1), Dt(a[3:3, 2:2]) ~ zeros(1, 1),
+            zeros(2, 2) ~ ones(2, 2), 0 ~ 2.0,
+        ]
+        @named sys = System(eqs, t, [a], [])
+        @test isequal(get_eqs(MethodOfLines.align_equations(sys, t)), eqs)
+        mask = falses(3, 2)
+        mask[2, 1] = mask[3, 2] = true
+        @test MethodOfLines.free_box(mask) === nothing
+    end
+    @testset "slices whose integer index drops a dimension" begin
+        @variables a(t)[1:2, 1:3]
+        eqs = [a[i, 1:3] ~ fill(Float64(i), 3) for i in 1:2]
+        @named sys = System(eqs, t, [a], [])
+        aligned = only(get_eqs(MethodOfLines.align_equations(sys, t)))
+        oop, _ = Symbolics.build_function(aligned.rhs, a; expression = Val(false))
+        @test oop(zeros(2, 3)) == repeat(1.0:2, 3)
+        rows = Symbolics.scalarize(aligned.rhs)
+        @test Symbolics.value.(Symbolics.jacobian(rows, vec(collect(a)))) == -I
+    end
+    fusion = isdefined(SymbolicUtils.Code, :is_elementwise_call) &&
+        isdefined(Symbolics, :CodegenFunctionOptions) &&
+        hasfield(Symbolics.CodegenFunctionOptions, :fuse_broadcasts)
+    fusion && @testset "fused residual allocates no array of the size of the grid" begin
         U = u(t, x, y)
         problem(n) = dae_problem(
             Dt(U) ~ lap2D(U), [u(0, x, y) ~ 0.0; bcs2D(u)], [t, x, y], [U],
