@@ -472,6 +472,29 @@ end
         @test r32 == Float32.(r)
         @test padded == [0.0; r; 0.0]
         @test prob.f(zeros(N), w, prob.p, 0.0) == r
+        # Symbolics' own code generator also compiles the merged equations. `V`'s has no
+        # time derivative, which could not be passed as an argument.
+        unks = ModelingToolkit.unknowns(prob.f.sys)
+        n = N ÷ 2
+        elliptic = any(prob.differential_vars[1:n]) ? 2 : 1
+        rhs = get_eqs(prob.f.sys)[elliptic].rhs
+        rows = ((elliptic - 1) * n + 1):(elliptic * n)
+        args = [reshape(w[1:n], size(unks[1])), reshape(w[(n + 1):end], size(unks[2]))]
+        @testset "build_function, cse = $cse" for cse in (false, true)
+            oop, iip = Symbolics.build_function(rhs, unks..., t; expression = Val(false), cse)
+            out = zeros(n)
+            iip(out, args..., 0.0)
+            @test out ≈ r[rows]
+            @test oop(args..., 0.0) ≈ r[rows]
+        end
+        @test length(Symbolics.scalarize(rhs)) == n
+    end
+    @testset "a constraint determines an unknown with one grid dimension" begin
+        @variables a(t)[1:5] b(t)[1:5]
+        eqs = [a ~ zeros(5), Dt(a) ~ b]
+        @named sys = System(eqs, t, [a, b], [])
+        aligned = MethodOfLines.align_equations(complete(sys), t)
+        @test isequal(get_eqs(aligned), reverse(eqs))
     end
     @testset "2D Stokes: a constraint that does not read the unknown it determines" begin
         U, V, P = u(t, x, y), v(t, x, y), p(t, x, y)

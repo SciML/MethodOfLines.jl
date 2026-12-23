@@ -32,10 +32,11 @@ function align_equations(sys, t)
     for (k, unknown) in enumerate(unks)
         mine = filter(i -> first(owned[i]) == k, eachindex(eqs))
         lin = LinearIndices(size(unknown))
-        sort!(mine; by = i -> first(lin[last(owned[i])]))
+        firstrow(i) = lin[first(last(owned[i]))]
+        sort!(mine; by = firstrow)
         contiguous = all(mine) do i
-            rows = lin[last(owned[i])]
-            last(rows) - first(rows) + 1 == length(rows)
+            region = last(owned[i])
+            lin[last(region)] - firstrow(i) + 1 == length(region)
         end
         if contiguous
             append!(aligned, eqs[mine])
@@ -141,7 +142,7 @@ slice_isfree(covered, (k, region)) = !any(view(covered[k], region))
 # The box the elements not covered in `mask` fill, and its size; `nothing` if they do not
 # fill one.
 function free_box(mask)
-    free = findall(!, mask)
+    free = [I for I in CartesianIndices(mask) if !mask[I]]
     box = first(free):last(free)
     return length(box) == length(free) ? box : nothing
 end
@@ -193,61 +194,88 @@ One equation for a whole array unknown of size `dims`, `zeros(prod(dims)) ~ resi
 where the residuals of `eqs[i]` are at the elements `regions[i]` of the unknown.
 """
 function residual_block(eqs, regions, dims)
-    T = SymbolicUtils.SymReal
-    values = map(eqs, regions) do eq, region
+    values = map(eqs) do eq
         lhs, rhs = safe_unwrap(eq.lhs), safe_unwrap(eq.rhs)
-        residual = is_literal_zero(unwrap_const(lhs)) ? rhs : rhs - lhs
-        is_array_valued(residual) || return SymbolicUtils.Const{T}(fill(residual, size(region)))
-        size(residual) == size(region) && return residual
-        return SymbolicUtils.Term{T}(
-            reshape, Any[residual, size(region)];
-            type = Array{eltype(SymbolicUtils.symtype(residual)), ndims(region)},
-            shape = grid_shape(size(region))
-        )
+        is_literal_zero(unwrap_const(lhs)) ? rhs : rhs - lhs
     end
-    ranges = map(region -> collect(UnitRange{Int}, region.indices), regions)
-    block = SymbolicUtils.ArrayMaker{T}(ranges, values; shape = grid_shape(dims))
-    type = Vector{eltype(SymbolicUtils.symtype(block))}
-    shape = grid_shape((prod(dims),))
-    rows = SymbolicUtils.Term{T}(block_rows, Any[block]; type, shape)
-    # `with_allocator` makes the enclosing `ArrayMaker` hand its output to `block_rows`.
-    return zeros(prod(dims)) ~ SymbolicUtils.Term{T}(
-        SymbolicUtils.Code.with_allocator, Any[nothing, rows]; type, shape
+    place = PlaceBlocks(Tuple(dims), Tuple(regions))
+    return zeros(prod(dims)) ~ SymbolicUtils.term(
+        place, values...; type = Vector{Real}, shape = place_shape(place)
     )
 end
-
-grid_shape(dims) = SymbolicUtils.ShapeVecT(map(n -> 1:n, dims))
 
 is_literal_zero(x) = x isa Union{Number, AbstractArray{<:Number}} && all(iszero, x)
 
 """
-    block_rows(block)
+    PlaceBlocks(dims, regions)(values...)
 
-`vec(block)`. Where the generated code has the output vector at hand, `block` is written
-into a reshape of it, without a temporary array.
+The vector `vec(A)` of an array `A` of size `dims` with `values[i]` at `regions[i]`. A value
+is an array with as many elements as its region, or a scalar for a region of one element.
+The regions are a tuple so that equal operators are egal, which hash consing relies on.
 """
-block_rows(block) = vec(block)
-SymbolicUtils.promote_symtype(::typeof(block_rows), T::SymbolicUtils.TypeT) = Vector{eltype(T)}
-function SymbolicUtils.promote_shape(::typeof(block_rows), sh::SymbolicUtils.ShapeT)
-    return grid_shape((prod(length, sh),))
-end
-SymbolicUtils.scalarization_function(::typeof(block_rows)) = scalarize_block_rows
-function scalarize_block_rows(::typeof(block_rows), ex, ::Val{toplevel}) where {toplevel}
-    return vec(SymbolicUtils.scalarize(only(arguments(ex)), Val{toplevel}()))
+struct PlaceBlocks{N, R <: Tuple}
+    dims::NTuple{N, Int}
+    regions::R
 end
 
-function SymbolicUtils.Code.codegen_function!(
-        ::typeof(block_rows), cs::SymbolicUtils.Code.CodegenState{T},
-        ex::SymbolicUtils.BasicSymbolic{T}, idx::Integer
-    ) where {T}
-    Code = SymbolicUtils.Code
-    output = Code.get_allocator!(cs, nothing)
-    block = only(arguments(ex))
-    output isa Code.ExistingBufferAllocator ||
-        return Code.codegen!(cs, idx, Expr(:call, vec, cs(block)))
-    dest = Code.declare!(cs, Symbol(:mol_block_, idx), Expr(:call, reshape, output.name, size(block)))
-    old = Code.add_allocator!(cs, Code.ExistingBufferAllocator(dest))
-    cs(block)
-    Code.reset_allocator!(cs, old)
-    return Code.codegen!(cs, idx, output.name)
+function (place::PlaceBlocks)(values...)
+    T = promote_type(map(eltype, values)...)
+    return BlockVector{T, typeof(place), typeof(values)}(place, values)
+end
+
+place_shape(place::PlaceBlocks) = SymbolicUtils.ShapeVecT((1:prod(place.dims),))
+
+SymbolicUtils.promote_symtype(::PlaceBlocks, _...) = Vector{Real}
+SymbolicUtils.promote_shape(place::PlaceBlocks, ::SymbolicUtils.ShapeT...) = place_shape(place)
+SymbolicUtils.scalarization_function(::PlaceBlocks) = scalarize_blocks
+
+function scalarize_blocks(place, x, toplevel)
+    values = map(value -> SymbolicUtils.scalarize(value, toplevel), SymbolicUtils.arguments(x))
+    blocks = BlockVector{Any, typeof(place), typeof(values)}(place, values)
+    return [blocks[i] for i in eachindex(blocks)]
+end
+
+"""
+The result of `PlaceBlocks`. It is lazy so that `copyto!`, which is how generated code
+stores it, writes each block straight to the destination.
+"""
+struct BlockVector{T, P <: PlaceBlocks, V} <: AbstractVector{T}
+    place::P
+    values::V
+end
+
+Base.size(blocks::BlockVector) = (prod(blocks.place.dims),)
+
+function Base.getindex(blocks::BlockVector{T}, i::Int) where {T}
+    @boundscheck checkbounds(blocks, i)
+    I = CartesianIndices(blocks.place.dims)[i]
+    k = findfirst(region -> I in region, blocks.place.regions)
+    region, value = blocks.place.regions[k], blocks.values[k]
+    value isa AbstractArray || return convert(T, value)
+    return convert(T, value[LinearIndices(region)[I - first(region) + oneunit(I)]])
+end
+
+function Base.copyto!(dest::AbstractVector, blocks::BlockVector)
+    length(dest) == length(blocks) ||
+        throw(DimensionMismatch("cannot store $(length(blocks)) residuals in $(length(dest)) rows"))
+    A = reshape(dest, blocks.place.dims)
+    # `ntuple` rather than a loop, whose index into the tuples would allocate.
+    ntuple(Val(length(blocks.values))) do i
+        place_block!(A, blocks.place.regions[i], blocks.values[i])
+    end
+    return dest
+end
+
+# Not inlined: one compiled method then serves every region of every system.
+@noinline function place_block!(A, region, value)
+    block = view(A, region.indices...)
+    if !(value isa AbstractArray)
+        fill!(block, value)
+    elseif size(value) == size(block)
+        # Unary `+` because broadcasting `identity` is a slower, scalar `copyto!`.
+        broadcast!(+, block, value)
+    else
+        copyto!(block, value)
+    end
+    return nothing
 end
