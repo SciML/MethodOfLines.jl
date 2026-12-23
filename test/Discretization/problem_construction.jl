@@ -496,6 +496,54 @@ end
         aligned = MethodOfLines.align_equations(complete(sys), t)
         @test isequal(get_eqs(aligned), reverse(eqs))
     end
+    @testset "the search leaves a slice for each constraint" begin
+        @variables a(t)[1:2] b(t)[1:3]
+        eqs = [a ~ zeros(2), b[2] ~ b[1], Dt(a) ~ b[2:3]]
+        @named sys = System(eqs, t, [a, b], [])
+        aligned = MethodOfLines.align_equations(complete(sys), t)
+        # `b[2] ~ b[1]` has to determine `b[1]` for `a ~ zeros(2)` to determine `b[2:3]`
+        @test isequal(get_eqs(aligned), eqs[[3, 2, 1]])
+    end
+    @testset "fused residual allocates no array of the size of the grid" begin
+        U = u(t, x, y)
+        problem(n) = dae_problem(
+            Dt(U) ~ lap2D(U), [u(0, x, y) ~ 0.0; bcs2D(u)], [t, x, y], [U],
+            [x => 1 / n, y => 1 / n]
+        )
+        function allocated(prob; kwargs...)
+            sys = prob.f.sys
+            f = ModelingToolkitBase.DAEFunction(sys; kwargs...)
+            N = length(prob.u0)
+            r, eager, du, w = zeros(N), zeros(N), sinpi.((1:N) ./ N), cospi.((1:N) ./ N)
+            prob.f(eager, du, w, prob.p, 0.0)
+            f(r, du, w, prob.p, 0.0)
+            @test r ≈ eager
+            measure(f, r, du, w, p) = @allocated f(r, du, w, p, 0.0)
+            measure(f, r, du, w, prob.p)
+            return measure(f, r, du, w, prob.p)
+        end
+        # a term both boundaries of an edge share is computed once, into an edge; the grid
+        # of 65 x 65 points would take 34 kB
+        @test allocated(problem(64); fuse_broadcasts = true) < 65^2 * sizeof(Float64)
+    end
+    @testset "writing $n blocks does not allocate" for n in (3, 40, 125)
+        place = MethodOfLines.PlaceBlocks(
+            (n, 3), ntuple(i -> CartesianIndices((i:i, 1:3)), n)
+        )
+        blocks = ntuple(i -> fill(Float64(i), 1, 3), n)
+        # as generated code calls it: one argument per block, into a view of the output
+        args = [:(blocks[$i]) for i in 1:n]
+        write! = @eval function (out, place, blocks)
+            copyto!(view(out, 1:$(3n)), MethodOfLines.place_blocks(place, $(args...)))
+            return nothing
+        end
+        measure(write!, out, place, blocks) = @allocated write!(out, place, blocks)
+        out = zeros(3n)
+        Base.invokelatest(measure, write!, out, place, blocks)
+        @test Base.invokelatest(measure, write!, out, place, blocks) == 0
+        @test out == repeat(1.0:n, 3)
+        @test MethodOfLines.place_blocks(place, blocks...) == out
+    end
     @testset "2D Stokes: a constraint that does not read the unknown it determines" begin
         U, V, P = u(t, x, y), v(t, x, y), p(t, x, y)
         walls(w, lid) = [

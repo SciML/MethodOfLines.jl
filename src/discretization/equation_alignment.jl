@@ -70,14 +70,19 @@ function owned_slices(eqs, unks, t)
         owned[i] === nothing && !any(c -> slice_isfree(covered, c), candidates[i])
     end
     others = filter(i -> owned[i] === nothing, setdiff(eachindex(eqs), constraints))
-    assign_slices!(owned, covered, candidates, others, Ref(1000)) || return nothing
+    finish!(owned, covered) = place_constraints!(owned, covered, eqs, constraints)
+    assign_slices!(finish!, owned, covered, candidates, others, Ref(1000)) || return nothing
+    return owned
+end
+
+# Give each constraint the box of elements an unknown has left; whether that covers all.
+function place_constraints!(owned, covered, eqs, constraints)
     for i in constraints
         k = findfirst(m -> !all(m) && free_box_size(m) == equation_dims(eqs[i]), covered)
-        k === nothing && return nothing
+        k === nothing && return false
         take_slice!(owned, covered, i, (k, free_box(covered[k])))
     end
-    all(all, covered) || return nothing
-    return owned
+    return all(all, covered)
 end
 
 # The slices of the unknowns `eq` may determine, the likeliest first: those it
@@ -149,9 +154,10 @@ end
 free_box_size(mask) = (box = free_box(mask); box === nothing ? nothing : nontrivial_dims(box))
 
 # Give each of the equations `pending` one of its `candidates` that overlaps no other, by
-# propagating forced choices and branching at most `branches[]` times. On failure `owned`
-# and `covered` are left in an unspecified state.
-function assign_slices!(owned, covered, candidates, pending, branches)
+# propagating forced choices and branching at most `branches[]` times. An assignment counts
+# only if `finish!(owned, covered)` accepts it. On failure `owned` and `covered` are left in
+# an unspecified state.
+function assign_slices!(finish!, owned, covered, candidates, pending, branches)
     isfree(c) = slice_isfree(covered, c)
     progress = true
     while progress
@@ -165,14 +171,14 @@ function assign_slices!(owned, covered, candidates, pending, branches)
         end
         pending = filter(i -> owned[i] === nothing, pending)
     end
-    isempty(pending) && return true
+    isempty(pending) && return finish!(owned, covered)
     i = argmin(i -> count(isfree, candidates[i]), pending)
     for c in filter(isfree, candidates[i])
         (branches[] -= 1) < 0 && return false
         trial_owned, trial_covered = copy(owned), map(copy, covered)
         take_slice!(trial_owned, trial_covered, i, c)
         rest = filter(!=(i), pending)
-        if assign_slices!(trial_owned, trial_covered, candidates, rest, branches)
+        if assign_slices!(finish!, trial_owned, trial_covered, candidates, rest, branches)
             copyto!(owned, trial_owned)
             foreach(copyto!, covered, trial_covered)
             return true
@@ -194,88 +200,143 @@ One equation for a whole array unknown of size `dims`, `zeros(prod(dims)) ~ resi
 where the residuals of `eqs[i]` are at the elements `regions[i]` of the unknown.
 """
 function residual_block(eqs, regions, dims)
-    values = map(eqs) do eq
+    values = map(eqs, regions) do eq, region
         lhs, rhs = safe_unwrap(eq.lhs), safe_unwrap(eq.rhs)
-        is_literal_zero(unwrap_const(lhs)) ? rhs : rhs - lhs
+        value = is_literal_zero(unwrap_const(lhs)) ? rhs : rhs - lhs
+        is_array_valued(value) && size(value) != size(region) || return value
+        return reshape(value, size(region))
     end
     place = PlaceBlocks(Tuple(dims), Tuple(regions))
-    return zeros(prod(dims)) ~ SymbolicUtils.term(
-        place, values...; type = Vector{Real}, shape = place_shape(place)
-    )
+    return zeros(prod(dims)) ~ place_blocks_term(Any[place, values...])
 end
 
 is_literal_zero(x) = x isa Union{Number, AbstractArray{<:Number}} && all(iszero, x)
 
 """
-    PlaceBlocks(dims, regions)(values...)
+    PlaceBlocks(dims, regions)
 
-The vector `vec(A)` of an array `A` of size `dims` with `values[i]` at `regions[i]`. A value
-is an array with as many elements as its region, or a scalar for a region of one element.
-The regions are a tuple so that equal operators are egal, which hash consing relies on.
+Where [`place_blocks`](@ref) puts its blocks in an array of size `dims`. The regions are a
+tuple so that equal values are egal, which hash consing relies on.
 """
 struct PlaceBlocks{N, R <: Tuple}
     dims::NTuple{N, Int}
     regions::R
 end
 
-function (place::PlaceBlocks)(values...)
-    T = promote_type(map(eltype, values)...)
-    return BlockVector{T, typeof(place), typeof(values)}(place, values)
+"""
+    place_blocks(place::PlaceBlocks, blocks...)
+
+The vector `vec(A)` of an array `A` with `blocks[i]` at `place.regions[i]`. A block is an
+array of the size of its region, or a scalar for a region of one element.
+"""
+function place_blocks(place::PlaceBlocks, blocks...)
+    T = block_eltype(typeof(blocks))
+    return BlockVector{T, typeof(place), typeof(blocks)}(place, blocks)
 end
 
-place_shape(place::PlaceBlocks) = SymbolicUtils.ShapeVecT((1:prod(place.dims),))
+# Folded at compile time: `map` over a tuple of 32 or more blocks allocates.
+Base.@assume_effects :foldable function block_eltype(::Type{B}) where {B <: Tuple}
+    return mapreduce(eltype, promote_type, fieldtypes(B))
+end
 
-SymbolicUtils.promote_symtype(::PlaceBlocks, _...) = Vector{Real}
-SymbolicUtils.promote_shape(place::PlaceBlocks, ::SymbolicUtils.ShapeT...) = place_shape(place)
-SymbolicUtils.scalarization_function(::PlaceBlocks) = scalarize_blocks
+function place_blocks_term(args)
+    place = unwrap_const(first(args))
+    return SymbolicUtils.Term{SymbolicUtils.SymReal}(
+        place_blocks, args; type = Vector{Real},
+        shape = SymbolicUtils.ShapeVecT((1:prod(place.dims),))
+    )
+end
 
-function scalarize_blocks(place, x, toplevel)
-    values = map(value -> SymbolicUtils.scalarize(value, toplevel), SymbolicUtils.arguments(x))
-    blocks = BlockVector{Any, typeof(place), typeof(values)}(place, values)
+# The shape is in the value of the first argument, which `promote_shape` does not see.
+function TermInterface.maketerm(
+        ::Type{SymbolicUtils.BasicSymbolic{SymbolicUtils.SymReal}}, ::typeof(place_blocks),
+        args, metadata; kw...
+    )
+    return place_blocks_term(collect(Any, args))
+end
+
+SymbolicUtils.scalarization_function(::typeof(place_blocks)) = scalarize_place_blocks
+
+function scalarize_place_blocks(_, x, toplevel)
+    place, args... = SymbolicUtils.arguments(x)
+    values = Tuple(map(arg -> SymbolicUtils.scalarize(arg, toplevel), args))
+    blocks = BlockVector{Any, PlaceBlocks, Tuple}(unwrap_const(place), values)
     return [blocks[i] for i in eachindex(blocks)]
 end
 
 """
-The result of `PlaceBlocks`. It is lazy so that `copyto!`, which is how generated code
-stores it, writes each block straight to the destination.
+The result of [`place_blocks`](@ref). It is lazy so that `copyto!`, which is how generated
+code stores it, writes each block straight to the destination.
 """
-struct BlockVector{T, P <: PlaceBlocks, V} <: AbstractVector{T}
+struct BlockVector{T, P <: PlaceBlocks, B <: Tuple} <: AbstractVector{T}
     place::P
-    values::V
+    blocks::B
 end
 
-Base.size(blocks::BlockVector) = (prod(blocks.place.dims),)
+Base.size(v::BlockVector) = (prod(v.place.dims),)
 
-function Base.getindex(blocks::BlockVector{T}, i::Int) where {T}
-    @boundscheck checkbounds(blocks, i)
-    I = CartesianIndices(blocks.place.dims)[i]
-    k = findfirst(region -> I in region, blocks.place.regions)
-    region, value = blocks.place.regions[k], blocks.values[k]
-    value isa AbstractArray || return convert(T, value)
-    return convert(T, value[LinearIndices(region)[I - first(region) + oneunit(I)]])
+function Base.getindex(v::BlockVector{T}, i::Int) where {T}
+    @boundscheck checkbounds(v, i)
+    I = CartesianIndices(v.place.dims)[i]
+    k = findfirst(region -> I in region, v.place.regions)
+    region, block = v.place.regions[k], v.blocks[k]
+    return convert(T, block isa AbstractArray ? block[I - first(region) + oneunit(I)] : block)
 end
 
-function Base.copyto!(dest::AbstractVector, blocks::BlockVector)
-    length(dest) == length(blocks) ||
-        throw(DimensionMismatch("cannot store $(length(blocks)) residuals in $(length(dest)) rows"))
-    A = reshape(dest, blocks.place.dims)
-    # `ntuple` rather than a loop, whose index into the tuples would allocate.
-    ntuple(Val(length(blocks.values))) do i
-        place_block!(A, blocks.place.regions[i], blocks.values[i])
-    end
+function Base.copyto!(dest::AbstractVector, v::BlockVector)
+    write_blocks!(dest, v.place, v.blocks)
     return dest
 end
 
-# Not inlined: one compiled method then serves every region of every system.
-@noinline function place_block!(A, region, value)
-    block = view(A, region.indices...)
-    if !(value isa AbstractArray)
-        fill!(block, value)
-    elseif size(value) == size(block)
+# With `fuse_broadcasts = true` an elementwise call is generated as `broadcasted` of its
+# first argument over its lazy arguments, and materialized into the output. Counting
+# `place_blocks` as one gives each block its own broadcast straight into its region.
+@static if isdefined(SymbolicUtils.Code, :is_elementwise_call)
+    SymbolicUtils.Code.is_elementwise_call(::typeof(place_blocks)) = true
+end
+
+struct LazyBlocks{P <: PlaceBlocks, B <: Tuple}
+    place::P
+    blocks::B
+end
+
+@inline Base.Broadcast.broadcasted(place::PlaceBlocks, blocks...) = LazyBlocks(place, blocks)
+
+@inline function Base.Broadcast.materialize!(dest, v::LazyBlocks)
+    write_blocks!(dest, v.place, v.blocks)
+    return dest
+end
+
+function Base.Broadcast.materialize(v::LazyBlocks)
+    blocks = map(Base.Broadcast.materialize, v.blocks)
+    return collect(place_blocks(v.place, blocks...))
+end
+
+@inline function write_blocks!(dest, place, blocks)
+    length(dest) == prod(place.dims) ||
+        throw(DimensionMismatch("cannot store $(prod(place.dims)) residuals in $(length(dest)) rows"))
+    A = reshape(dest, place.dims)
+    write_each_block!(A, place.regions, blocks)
+    return
+end
+
+# Unrolled, because an index into a tuple of different types that is not a literal boxes it.
+@generated function write_each_block!(A, regions, blocks)
+    # `@inline` like its callers: a layer less to compile for each set of block types.
+    writes = [:(write_block!(A, regions[$i], blocks[$i])) for i in 1:fieldcount(blocks)]
+    return Expr(:block, Expr(:meta, :inline), writes..., nothing)
+end
+
+# Not inlined, so that all regions with one type of block share a compiled method.
+@noinline function write_block!(A, region, block)
+    dest = view(A, region.indices...)
+    if block isa Number
+        fill!(dest, block)
+    elseif block isa AbstractArray
         # Unary `+` because broadcasting `identity` is a slower, scalar `copyto!`.
-        broadcast!(+, block, value)
+        broadcast!(+, dest, block)
     else
-        copyto!(block, value)
+        Base.Broadcast.materialize!(dest, block)
     end
-    return nothing
+    return
 end
