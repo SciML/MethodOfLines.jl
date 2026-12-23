@@ -3314,8 +3314,15 @@ function array_broadcast_call(op, newargs)
     any(is_array_valued, newargs) || return op(newargs...)
     # `[u]` has no slice form; broadcasting the literal would wrap each point.
     is_array_literal_op(op) && throw(ArrayFormFallback("unhandled array literal of a field"))
+    # Literals arrive as `Num`, and an `Array{Num}` is spelled as one node per grid point.
+    # Grid values and literals alone evaluate to a numeric array, a single constant.
+    values = map(a -> unwrap_const(safe_unwrap(a)), newargs)
+    all(is_numeric_value, values) && return broadcast(op, values...)
     return broadcast(op, newargs...)
 end
+
+const NumericValue = Union{AbstractFloat, Integer, Rational, Complex{<:AbstractFloat}}
+is_numeric_value(x) = x isa Union{NumericValue, AbstractArray{<:NumericValue}}
 
 function array_shape_donor(rules)
     for r in rules

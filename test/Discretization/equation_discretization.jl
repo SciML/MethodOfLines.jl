@@ -993,10 +993,106 @@ end
 
     sol_arr, sys_arr = solve_discretized(pdesys, [x => 0.1, y => 0.1], t)
     @test sol_arr.retcode == SciMLBase.ReturnCode.Success
-    # core 4:9; frame layers 2, 3, 10 per direction. Layer 3's stencil is the interior one,
-    # so it joins the frame rows (3 rows over 3:9, columns 2 and 10 over 3:9, column 3
-    # over 4:9) and only the four 2/10 corners stay single points.
+    # Core 4:9 and boundary layers 2, 3, 10 per direction: 16 boxes, of which the nine
+    # where two layers cross are single points.
     @test narrayeqs_interior(sys_arr) == 7
+end
+
+@testset "Nonlinear laplacian, coefficient varying over the grid, is independent of resolution" begin
+    # Every point next to a boundary has its own coefficient value there, so pointwise
+    # equations for those layers would never merge and would grow with the faces.
+    @parameters t x y z
+    @variables u(..)
+    Dt = Differential(t)
+    I = Interval(0.0, 1.0)
+
+    k2 = 1 + 0.5 * sin(x) * cos(y)
+    U = u(t, x, y)
+    eq2 = Dt(U) ~ sum(D -> D(k2 * D(U)), Differential.([x, y])) + 1.0
+    bcs2 = [
+        u(0, x, y) ~ 0.0, u(t, 0, y) ~ 0.0, Differential(x)(u(t, 1, y)) ~ 0.0,
+        Differential(y)(u(t, x, 0)) ~ 0.0, Differential(y)(u(t, x, 1)) ~ 0.0,
+    ]
+    @named sys2 = PDESystem([eq2], bcs2, [t ∈ I, x ∈ I, y ∈ I], [t, x, y], [U])
+
+    k3 = 1 + 0.5 * sin(x) * cos(y) * sin(z)
+    V = u(t, x, y, z)
+    eq3 = Dt(V) ~ sum(D -> D(k3 * D(V)), Differential.([x, y, z])) + 1.0
+    bcs3 = [
+        u(0, x, y, z) ~ 0.0, u(t, 0, y, z) ~ 0.0, u(t, 1, y, z) ~ 0.0,
+        u(t, x, 0, z) ~ 0.0, u(t, x, 1, z) ~ 0.0,
+        u(t, x, y, 0) ~ 0.0, u(t, x, y, 1) ~ 0.0,
+    ]
+    @named sys3 = PDESystem(
+        [eq3], bcs3, [t ∈ I, x ∈ I, y ∈ I, z ∈ I], [t, x, y, z], [V]
+    )
+
+    uniform(n) = 1 / n
+    stretched(n) = collect(range(0.0, 1.0, n + 1)) .^ 1.3
+    for (sys, xs, grid, ns, approx_order) in (
+            (sys2, [x, y], uniform, (8, 12), 2),
+            (sys2, [x, y], stretched, (8, 12), 2),
+            (sys2, [x, y], uniform, (12, 16), 4),
+            (sys3, [x, y, z], uniform, (6, 8), 2),
+        )
+        coarse, fine = map(ns) do n
+            disc = MOLFiniteDifference([v => grid(n) for v in xs], t; approx_order)
+            disc_sys, _ = symbolic_discretize(sys, disc)
+            # Sizes of the array equations only: in a single-point equation a boundary weight
+            # that is zero up to roundoff drops out on some nonuniform grids and not on others.
+            (length(get_eqs(disc_sys)), _interior_treesize(disc_sys))
+        end
+        @test coarse == fine
+    end
+end
+
+@testset "Nonlinear laplacian boundary layers match the pointwise scheme" begin
+    # In 1D the layers next to a boundary are single points, discretized by the pointwise
+    # scheme. A 2D problem uniform in the other direction must reproduce them.
+    @parameters t x y
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    I = Interval(0.0, 1.0)
+    T = Interval(0.0, 0.05)
+    k(w) = 1 + 0.5 * sin(3w)
+
+    @named sys1 = PDESystem(
+        [Dt(u(t, x)) ~ Dx(k(x) * Dx(u(t, x))) + 1.0],
+        [u(0, x) ~ sinpi(x), u(t, 0) ~ 0.0, u(t, 1) ~ 0.0],
+        [t ∈ T, x ∈ I], [t, x], [u(t, x)]
+    )
+    U = u(t, x, y)
+    along_x = (
+        Dt(U) ~ Dx(k(x) * Dx(U)) + Dy(k(x) * Dy(U)) + 1.0,
+        [
+            u(0, x, y) ~ sinpi(x), u(t, 0, y) ~ 0.0, u(t, 1, y) ~ 0.0,
+            Dy(u(t, x, 0)) ~ 0.0, Dy(u(t, x, 1)) ~ 0.0,
+        ],
+    )
+    along_y = (
+        Dt(U) ~ Dx(k(y) * Dx(U)) + Dy(k(y) * Dy(U)) + 1.0,
+        [
+            u(0, x, y) ~ sinpi(y), u(t, x, 0) ~ 0.0, u(t, x, 1) ~ 0.0,
+            Dx(u(t, 0, y)) ~ 0.0, Dx(u(t, 1, y)) ~ 0.0,
+        ],
+    )
+    stretched = collect(range(0.0, 1.0, 13)) .^ 1.3
+    for (grid, approx_order) in ((1 / 12, 2), (stretched, 2), (1 / 12, 4))
+        disc_kwargs = (; approx_order)
+        sol1, _ = solve_discretized(sys1, [x => grid], t; disc_kwargs)
+        reference = sol1[u(t, x)][end, :]
+        for (dim, (eq, bcs)) in enumerate((along_x, along_y))
+            @named sys = PDESystem([eq], bcs, [t ∈ T, x ∈ I, y ∈ I], [t, x, y], [U])
+            sol, _ = solve_discretized(sys, [x => grid, y => grid], t; disc_kwargs)
+            final = sol[U][end, :, :]
+            for line in eachslice(final; dims = 3 - dim)
+                # Free-standing corners are not part of the scheme.
+                @test line[2:(end - 1)] ≈ reference[2:(end - 1)] rtol = 1.0e-7
+            end
+        end
+    end
 end
 
 # A callable diffusion coefficient stays in array form: inside `Dx(a Dx(u))` it is
