@@ -48,7 +48,7 @@ rows(text) = filter(contains("END-TO-END"), split(text, '\n'))
         end
         code, text = compare(dir, base, slower)
         @test code == 1   # the isolated `discretize` phase did regress
-        @test length(rows(text)) == 4
+        @test length(rows(text)) == 2
         @test !any(contains("REGRESSION"), rows(text))
 
         code, text = compare(dir, base, result(pipeline = 30.0))
@@ -64,7 +64,6 @@ rows(text) = filter(contains("END-TO-END"), split(text, '\n'))
 
         md = Aggregate.markdown(Dict("s" => result(), "old" => result(pipeline = nothing)))
         @test contains(md, "| old | 10 | **-** |")
-        @test contains(md, "| **total** | | **-** |")
     end
 end
 
@@ -112,6 +111,7 @@ timings(calls) = Dict{String, Any}(
 
         profile_phases("s", dir, calls(), timings(calls()); retry = true)
         @test isfile(file("-allocs.txt")) && isfile(file("-rss.json")) && !isfile(file(".inprogress"))
+        @test JSON.parsefile(file(".json"))["samples"] > 0   # a live profile survives `awake_samples`
 
         write(file("-allocs.txt"), "kept")
         profile_phases("s", dir, calls(), timings(calls()); retry = true)
@@ -161,8 +161,6 @@ end
             return code, calls, String(take!(err))
         end
         prefix, prof = joinpath(dir, "r"), joinpath(dir, "profiles")
-        mkpath(prof)   # an empty directory is fine
-
         code, ran, _ = withenv("CORPUS_RETRY" => "1") do
             runner(prefix, "--profile", prof, "heat1d_dirichlet_neumann")
         end
@@ -171,11 +169,23 @@ end
         @test !contains(ran[1], "--retry") && endswith(ran[2], "profiles --retry")
 
         code, ran, message = runner(prefix, "heat1d_dirichlet_neumann")
-        @test code == 2 && isempty(ran) && contains(message, "r.d is not empty")
+        @test code == 2 && isempty(ran) && contains(message, "another OUT_PREFIX")
 
-        write(joinpath(prof, "old-solve.json"), "{}")
+        # a claimed profile directory is refused even while still empty, and nothing is left behind
+        @test isempty(readdir(prof))
         code, ran, message = runner(joinpath(dir, "new"), "--profile", prof)
-        @test code == 2 && isempty(ran) && contains(message, "profiles is not empty")
+        @test code == 2 && isempty(ran) && contains(message, "another profile directory")
+        @test !ispath(joinpath(dir, "new.d"))
+
+        same = joinpath(dir, "same.d")   # profiles and per-system results in one directory
+        code, ran, _ = runner(joinpath(dir, "same"), "--profile", same)
+        @test code == 2 && isempty(ran) && !ispath(same)
+
+        code, ran, message = withenv("LIGHT_JOBS" => "2") do
+            runner(joinpath(dir, "twice"), "heat1d_dirichlet_neumann", "heat1d_dirichlet_neumann")
+        end
+        @test code == 2 && isempty(ran) && contains(message, "named twice")
+        @test !ispath(joinpath(dir, "twice.d"))
 
         write(joinpath(dir, "new.json"), "{}")
         code, ran, message = runner(joinpath(dir, "new"))
@@ -192,39 +202,14 @@ end
     end
 end
 
-@testset "a missing time is not a total" begin
+@testset "a time missing from NEW fails the comparison" begin
     skipped = result()
     skipped["phases"]["solve"]["warm"] = nothing
-    for systems in (Dict("s" => skipped), Dict("s" => skipped, "t" => result()))
-        cold, warm = split(Aggregate.markdown(systems), "### warm")
-        @test contains(cold, "| **total** |") && !contains(cold, "**0.0**")
-        row = only(filter(startswith("| **total**"), split(warm, '\n')))
-        @test endswith(row, "| **-** |")   # solve, the last column
-        @test contains(row, "**$(length(systems) * 8)") || contains(row, "**$(length(systems) * 8.0)")
-    end
-    # a phase that does not apply to one system does not make the column's total missing
-    with_dae = result()
-    with_dae["phases"]["dae_problem"] = phase(2.0)
-    @test Aggregate.total(Dict("s" => with_dae, "t" => result()), "dae_problem", "cold") == 2.0
-    # one that is absent because an earlier one threw does
-    failed = result()
-    delete!(failed["phases"], "solve")
-    failed["errors"] = Dict("mtkcompile" => "boom")
-    @test Aggregate.total(Dict("s" => failed, "t" => result()), "solve", "cold") === nothing
-
     mktempdir() do dir
-        files = map((("old", result()), ("new", skipped))) do (name, r)
-            path = joinpath(dir, "$name.json")
-            systems = Dict("s" => r, "t" => merge(result(), Dict("system" => "t")))
-            open(io -> JSON.print(io, Dict("systems" => systems)), path, "w")
-            path
-        end
-        out = joinpath(dir, "compare.txt")
-        @test open(io -> redirect_stdout(() -> Compare.main(files...), io), out, "w") == 1
-        totals = filter(startswith("TOTAL"), readlines(out))
-        @test all(contains("MISSING"), filter(contains("solve warm"), totals))
-        @test count(contains("solve warm"), totals) == 2
-        @test !contains(only(filter(contains("solve cold"), totals)), "MISSING")
+        code, text = compare(dir, result(), skipped)
+        @test code == 1
+        @test count(contains("MISSING in NEW"), split(text, '\n')) == 2   # warm seconds and bytes
+        @test !contains(text, "TOTAL")
     end
 end
 
@@ -238,7 +223,13 @@ end
         @test owner(source("env", "a.jl")) == "other"
         write(joinpath(mkpath(joinpath(dir, "julia-project")), "JuliaProject.toml"), "name = \"Symbolics\"\n")
         @test owner(source("julia-project", "src", "a.jl")) == "Symbolics"
-        @test owner("/home/x/.julia/packages/Symbolics/abc12/src/a.jl") == "Symbolics"
+        # a depot package, and a developed one below an unrelated `packages` directory
+        for (parts, name) in ((("share", "julia", "packages", "Symbolics", "abc12"), "Symbolics"), (("packages", "work", "checkout"), "ModelingToolkit"))
+            write(joinpath(mkpath(joinpath(dir, parts...)), "Project.toml"), "name = \"$name\"\n")
+            @test owner(source(parts..., "src", "a.jl")) == name
+        end
+        # a Julia installed below a directory called `packages`
+        @test owner("/opt/packages/julias/julia-1.12/share/julia/stdlib/v1.12/Profile/src/Profile.jl") == "Base"
         @test owner("./promotion.jl") == "Base"
         @test owner(pathof(Profile)) == "Base"
         @test owner(@__FILE__) == "other"   # the harness, not MethodOfLines
@@ -266,7 +257,12 @@ end
         Hotspots.main(prof, report)
         text = read(report, String)
         @test contains(text, "| s | mtkcompile | profiler crashed on this phase 2 times; no CPU or allocation profile |")
-        @test contains(text, "solve 0.01 s")
+        @test contains(text, "| solve |")
+        # a result file in the same directory is not a profile
+        open(io -> JSON.print(io, result()), joinpath(prof, "heat.json"), "w")
+        open(io -> JSON.print(io, result()), joinpath(prof, "after-fix.json"), "w")
+        Hotspots.main(prof, report)
+        @test read(report, String) == text
 
         # repeated functions across two systems: counted once per system, summed per phase
         two = joinpath(dir, "two")
@@ -281,9 +277,22 @@ end
         end
         Hotspots.main(two, report)
         text = read(report, String)
-        @test contains(text, "solve 12.0 s")
         @test contains(text, "| `f` | MethodOfLines | a.jl:2 | 9.0 | 2 |")
         @test contains(text, "| `\\|\\|` | Symbolics | b.jl:1 | 1.5 | 2 |")
         @test findfirst("| `f` |", text)[1] < findfirst("| `\\|\\|` |", text)[1]
+
+        # each ranking names the line that dominates its own measure
+        apart = joinpath(dir, "apart")
+        mkpath(apart)
+        d = Dict(
+            "wall_s" => 4.0, "samples" => 7, "inclusive_fn_s" => Dict("MethodOfLines\tg" => 3.0),
+            "inclusive_s" => Dict("MethodOfLines\tg\tcallees.jl:3" => 3.0, "MethodOfLines\tg\tbody.jl:4" => 1.0),
+            "self_s" => Dict("MethodOfLines\tg\tbody.jl:4" => 1.0)
+        )
+        open(io -> JSON.print(io, d), joinpath(apart, "x-solve.json"), "w")
+        Hotspots.main(apart, report)
+        inclusive, self_time = split(read(report, String), "### Self (function body")
+        @test contains(inclusive, "| `g` | MethodOfLines | callees.jl:3 |")
+        @test contains(self_time, "| `g` | MethodOfLines | body.jl:4 |")
     end
 end

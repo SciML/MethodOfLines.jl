@@ -112,7 +112,8 @@ function profile_phases(system, dir, calls, phases; retry = false)
             alloc_profile(allocs * ".partial", f, bytes)
         end
         PROFILE_PEAK_RSS[] = max(PROFILE_PEAK_RSS[], peak_rss_mb())
-        write(base * "-rss.json", """{"cpu_profile_peak_rss_mb": $cpu_rss, "alloc_profile_peak_rss_mb": $(peak_rss_mb())}\n""")
+        rss = """{"cpu_profile_peak_rss_mb": $cpu_rss, "alloc_profile_peak_rss_mb": $(peak_rss_mb())}\n"""
+        write_atomic(io -> print(io, rss), base * "-rss.json")
         mv(allocs * ".partial", allocs; force = true)
         rm(marker)
     end
@@ -121,15 +122,13 @@ end
 
 const OWNERS = Dict{String, String}()
 
-# Owning package of a source file: the `packages/<Name>` depot component, Base (with the
-# stdlibs), or the name in the nearest `Project.toml` above it, which covers MethodOfLines
-# and other path-developed packages.
+# Owning package of a source file: Base for Julia's own sources (stdlibs included), else the
+# name in the nearest `Project.toml` above it (depot and path-developed packages alike).
 owner(file) = get!(() -> find_owner(string(file)), OWNERS, string(file))
 
 function find_owner(f)
-    m = match(r"/packages/([^/]+)/", f)
-    m !== nothing && return m.captures[1]
-    (startswith(f, "./") || occursin("/share/julia/", f) || occursin("/julia/stdlib/", f)) && return "Base"
+    # Matched on the layout, not on `Sys.BINDIR`: frames can carry the build machine's paths.
+    (startswith(f, "./") || occursin(r"/share/julia/(base|stdlib|Compiler)/|/julia/stdlib/", f)) && return "Base"
     dir = dirname(f)
     while isabspath(dir) && dir != dirname(dir)
         projects = filter(isfile, joinpath.(dir, ("JuliaProject.toml", "Project.toml")))
@@ -144,6 +143,7 @@ end
 
 # `data` without the samples of sleeping threads: idle scheduler time is not part of the
 # profiled call, and counting it would take time away from the frames that did the work.
+# This reads Profile's private record layout; test.jl runs it on a live profile.
 function awake_samples(data)
     keep = trues(length(data))
     first_of_block = 1

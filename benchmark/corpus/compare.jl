@@ -5,8 +5,8 @@
 # Ratio > 1 means NEW is slower or allocates more. Exit status 1 if any metric regressed, if a
 # metric or system measured in OLD is missing from NEW, if a system's number of unknowns differs
 # (it is then not compared), or if NEW recorded errors. END-TO-END is the measured `pipeline`
-# phase and is shown as MISSING, never summed, for files without it. So is the total of any
-# metric that a compared system lacks on either side.
+# phase and is shown as MISSING, never summed, for files without it. There are no totals over
+# systems: phases that threw or were skipped would make them cover different sets of systems.
 
 using JSON
 
@@ -47,9 +47,6 @@ function main(old_file, new_file, threshold = 0.05)
     new = JSON.parsefile(new_file)["systems"]
     regressions = 0
     missing_count = 0
-    totals_old = Dict{String, Float64}()
-    totals_new = Dict{String, Float64}()
-    unmeasured = Set{String}()   # metrics some compared system lacks on a side
     println(rpad("system", 28), rpad("metric", 28), lpad("old", 14), lpad("new", 14), lpad("ratio", 9), "  flag")
     for name in sort(collect(keys(new))), (ph, msg) in get(new[name], "errors", Dict())
         println(rpad(name, 28), rpad("ERROR in NEW: $ph", 28), "  ", first(replace(string(msg), "\n" => " "), 100))
@@ -66,7 +63,6 @@ function main(old_file, new_file, threshold = 0.05)
         for k in sort(collect(union(keys(mo), keys(mn))))
             a, b = get(mo, k, nothing), get(mn, k, nothing)
             if a === nothing || b === nothing
-                push!(unmeasured, k)
                 if a !== nothing
                     println(rpad(name, 28), rpad(k, 28), lpad(string(round(a; sigdigits = 4)), 14), lpad("MISSING", 14), "  MISSING in NEW")
                     missing_count += 1
@@ -75,8 +71,6 @@ function main(old_file, new_file, threshold = 0.05)
                 end
                 continue
             end
-            totals_old[k] = get(totals_old, k, 0.0) + a
-            totals_new[k] = get(totals_new, k, 0.0) + b
             ratio = a == 0 ? (b == 0 ? 1.0 : Inf) : b / a
             flag = ratio > 1 + threshold ? "REGRESSION" : ratio < 1 - threshold ? "improved" : ""
             flag == "REGRESSION" && (regressions += 1)
@@ -84,17 +78,6 @@ function main(old_file, new_file, threshold = 0.05)
             isempty(flag) && !startswith(k, "END-TO-END") && continue
             println(rpad(name, 28), rpad(k, 28), lpad(string(round(a; sigdigits = 4)), 14), lpad(string(round(b; sigdigits = 4)), 14), lpad(string(round(ratio; digits = 3)), 9), "  ", flag)
         end
-    end
-    println("\nTotals over systems present in both files (sum of each metric):")
-    for k in sort(collect(union(keys(totals_old), unmeasured)))
-        if k in unmeasured
-            println(rpad("TOTAL", 28), rpad(k, 28), lpad("MISSING", 14))
-            continue
-        end
-        a, b = totals_old[k], totals_new[k]
-        ratio = a == 0 ? (b == 0 ? 1.0 : Inf) : b / a
-        flag = ratio > 1 + threshold ? "REGRESSION" : ratio < 1 - threshold ? "improved" : ""
-        println(rpad("TOTAL", 28), rpad(k, 28), lpad(string(round(a; sigdigits = 4)), 14), lpad(string(round(b; sigdigits = 4)), 14), lpad(string(round(ratio; digits = 3)), 9), "  ", flag)
     end
     for name in setdiff(keys(old), keys(new))
         println("only in OLD: $name (MISSING in NEW)")

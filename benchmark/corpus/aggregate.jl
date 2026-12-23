@@ -22,17 +22,6 @@ function load_dir(dir)
     return systems
 end
 
-# Whether `d` lacks a time it should have, as opposed to a phase that does not apply to it.
-unmeasured(d, ph, which) = haskey(d["phases"], ph) ? cell(d, ph, which) === nothing : !isempty(d["errors"])
-
-# A column total: `nothing` if any system lacks its time or no system has one.
-function total(systems, ph, which)
-    any(d -> unmeasured(d, ph, which), values(systems)) && return nothing
-    cells = [cell(d, ph, which) for d in values(systems)]
-    all(isnothing, cells) && return nothing
-    return sum(c["wall_s"] for c in cells if c !== nothing)
-end
-
 fmt(x) = x === nothing ? "-" : x < 0.01 ? string(round(x; sigdigits = 2)) : string(round(x; digits = x < 10 ? 2 : 1))
 cell(d, ph, which) = (p = get(get(d, "phases", Dict()), ph, nothing); p === nothing ? nothing : get(p, which, nothing))
 
@@ -48,16 +37,12 @@ function markdown(systems)
         println(io, "\n### $title\n")
         println(io, "| system | unknowns | **end-to-end** | ", join(WALL_PHASES, " | "), " |")
         println(io, "|", join(fill("---", length(WALL_PHASES) + 3), "|"), "|")
-        e2e_total = 0.0   # `nothing` once a system lacks it
         for n in names
             d = systems[n]
             vals = [(c = cell(d, ph, which); c === nothing ? nothing : c["wall_s"]) for ph in WALL_PHASES]
             e = e2e(d, which)
-            e2e_total = e === nothing || e2e_total === nothing ? nothing : e2e_total + e
             println(io, "| $n | $(d["meta"]["n_unknowns"]) | **$(fmt(e))** | ", join(fmt.(vals), " | "), " |")
         end
-        totals = [total(systems, ph, which) for ph in WALL_PHASES]
-        println(io, "| **total** | | **$(fmt(e2e_total))** | ", join(["**$(fmt(t))**" for t in totals], " | "), " |")
     end
     println(io, "\n### Allocations of the warm call (MiB) and GC share\n")
     println(io, "| system | ", join(WALL_PHASES, " | "), " |")

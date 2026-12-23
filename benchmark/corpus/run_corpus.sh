@@ -13,11 +13,11 @@
 # a phase that threw (run_system.jl exits 3; allow expected errors with
 # CORPUS_ALLOW_ERRORS=phase1,phase2), or leaves no result file.
 #
-# Every run starts from scratch: OUT_PREFIX.d, OUT_PREFIX.json, OUT_PREFIX.md and the profile
-# directory must not exist yet (empty directories are fine), else nothing is run. To rerun or
-# add systems, use a new OUT_PREFIX. Within a run, a system whose process crashes is retried
-# up to CORPUS_ATTEMPTS (4) times; the retry measures again and keeps only the profile phases
-# already completed.
+# Every run starts from scratch and owns its outputs: OUT_PREFIX.d, OUT_PREFIX.json,
+# OUT_PREFIX.md and the profile directory must not exist yet, and a system may be named only
+# once, else nothing is run. To rerun or add systems, use new paths. Within a run, a system
+# whose process crashes is retried up to CORPUS_ATTEMPTS (4) times; the retry measures again and
+# keeps only the profile phases already completed.
 #
 # The end-to-end column is one measured symbolic_discretize-to-solve run of the explicit ODE
 # pipeline in its own fresh process. Test the retry and report logic (no PDE solves) with:
@@ -43,15 +43,20 @@ light=(); heavy=()
 for n in "${names[@]}"; do
   if [[ "$HEAVY" == *" $n "* ]]; then heavy+=("$n"); else light+=("$n"); fi
 done
+twice=$(printf '%s\n' "${names[@]}" | sort | uniq -d)
+[ -z "$twice" ] || { echo "system named twice: ${twice//$'\n'/ }" >&2; exit 2; }
 dir="$prefix.d"
-for d in "$dir" "$profile"; do
-  [ -z "$d" ] || [ ! -e "$d" ] || { [ -d "$d" ] && [ -z "$(ls -A "$d")" ]; } ||
-    { echo "$d is not empty: remove it or choose another path" >&2; exit 2; }
-done
 for f in "$prefix.json" "$prefix.md"; do
   [ ! -e "$f" ] || { echo "$f exists: remove it or choose another OUT_PREFIX" >&2; exit 2; }
 done
-mkdir -p "$dir"
+# `mkdir` without -p claims a directory: it fails if an earlier or a concurrent run has it.
+mkdir -p "$(dirname "$dir")" ${profile:+"$(dirname "$profile")"}
+mkdir "$dir" || { echo "choose another OUT_PREFIX" >&2; exit 2; }
+if [ -n "$profile" ] && ! mkdir "$profile"; then
+  rmdir "$dir"
+  echo "choose another profile directory" >&2
+  exit 2
+fi
 export here project dir profile
 
 run_one() {
