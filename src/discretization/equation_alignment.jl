@@ -330,27 +330,30 @@ end
     SymbolicUtils.Code.is_elementwise_call(::typeof(place_blocks)) = true
 end
 
-struct LazyBlocks{P <: PlaceBlocks, B <: Tuple}
-    place::P
-    blocks::B
+struct BlockStyle <: Base.Broadcast.BroadcastStyle end
+
+# The blocks are one argument, since they do not broadcast against each other.
+@inline function Base.Broadcast.broadcasted(place::PlaceBlocks, blocks...)
+    return Base.Broadcast.Broadcasted{BlockStyle}(
+        place, ((place => blocks,),), (Base.OneTo(prod(place.dims)),)
+    )
 end
 
-@inline Base.Broadcast.broadcasted(place::PlaceBlocks, blocks...) = LazyBlocks(place, blocks)
-
-@inline function Base.Broadcast.materialize!(dest, v::LazyBlocks)
-    write_blocks!(dest, v.place, v.blocks)
+@inline function Base.copyto!(dest::AbstractVector, bc::Base.Broadcast.Broadcasted{BlockStyle})
+    place, blocks = only(only(bc.args))
+    write_blocks!(dest, place, blocks)
     return dest
 end
 
-function Base.Broadcast.materialize(v::LazyBlocks)
-    eager = place_blocks(v.place, map(Base.Broadcast.materialize, v.blocks)...)
-    k = findfirst(block -> block isa AbstractArray, eager.blocks)
-    like = k === nothing ? eager : eager.blocks[k]
-    return copyto!(similar(like, eltype(eager), length(eager)), eager)
+function Base.copy(bc::Base.Broadcast.Broadcasted{BlockStyle})
+    place, blocks = only(only(bc.args))
+    v = place_blocks(place, map(block -> block isa Number ? block : broadcast(+, block), blocks)...)
+    k = findfirst(block -> block isa AbstractArray, v.blocks)
+    return copyto!(similar(k === nothing ? v : v.blocks[k], eltype(v), length(v)), v)
 end
 
 # Only an output takes the blocks as they are: another broadcast reads them as an array.
-Base.Broadcast.broadcastable(v::LazyBlocks) = Base.Broadcast.materialize(v)
+Base.Broadcast.broadcastable(bc::Base.Broadcast.Broadcasted{BlockStyle}) = copy(bc)
 
 @inline function write_blocks!(dest, place, blocks)
     write_each_block!(reshape(dest, place.dims), place.regions, blocks)
@@ -369,11 +372,9 @@ end
     dest = view(A, region.indices...)
     if block isa Number
         fill!(dest, block)
-    elseif block isa AbstractArray
+    else
         # Unary `+` because broadcasting `identity` is a slower, scalar `copyto!`.
         broadcast!(+, dest, block)
-    else
-        Base.Broadcast.materialize!(dest, block)
     end
     return
 end

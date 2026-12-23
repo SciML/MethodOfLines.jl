@@ -27,6 +27,8 @@ run_qa(
                 # groups' in-place `update!`, which `generate_rhs` has no option to build
                 :ArrayMaker, :build_function_wrapper, :eval_or_rgf, :flat_unknowns,
                 :reorder_parameters,
+                # the Julia manual documents extending it for custom broadcasts
+                :broadcasted,
             ),
         ),
     ),
