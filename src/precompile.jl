@@ -9,7 +9,9 @@
         # What the first residual call of a problem runs to write its merged equations.
         for dims in ((2, 1), (2, 1, 1))
             place = PlaceBlocks(dims, (CartesianIndices(map(n -> 1:n, dims)),))
-            copyto!(view(zeros(2), 1:2), place_blocks(place, ones(dims)))
+            for block in (ones(dims), lazy_broadcast(+, ones(dims), ones(dims)))
+                copyto!(view(zeros(2), 1:2), place_blocks(place, block))
+            end
         end
 
         # 1D diffusion, Dirichlet left and Neumann right, centered scheme.

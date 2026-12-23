@@ -415,7 +415,6 @@ end
     @variables u(..) v(..) p(..)
     Dt = Differential(t)
     Dx, Dy, Dz = Differential(x), Differential(y), Differential(z)
-    k(x...) = 1.0
     h = 1 / 6
 
     function dae_problem(eqs, bcs, ivs, dvs, dxs; kwargs...)
@@ -423,12 +422,12 @@ end
         @named pdesys = PDESystem(eqs, bcs, domains, ivs, dvs)
         return discretize(pdesys, MOLFiniteDifference(dxs, t; kwargs...); fallback = false)
     end
-    # The residuals are affine in `u`, so unit steps give the exact diagonal.
-    function zero_diagonal(prob)
-        N = length(prob.u0)
+    # How many residuals do not change with the unknown in their own position.
+    function zero_diagonal(prob, w = zeros(length(prob.u0)))
+        N = length(w)
         F(w) = (r = zeros(N); prob.f(r, zeros(N), w, prob.p, 0.0); r)
-        r0 = F(zeros(N))
-        return count(i -> F([j == i ? 1.0 : 0.0 for j in 1:N])[i] == r0[i], 1:N)
+        r0 = F(w)
+        return count(i -> F([j == i ? w[j] + 1 : w[j] for j in 1:N])[i] == r0[i], 1:N)
     end
 
     heat1D(w) = Dt(w) ~ Dx(Dx(w))
@@ -609,6 +608,31 @@ end
         @test_throws BoundsError copyto!(zeros(3n - 1), residuals)
         @test copyto!(PermutedDimsArray(zeros(3n), (1,)), residuals) == out
     end
+    @testset "a lazy block is evaluated in the output" begin
+        place = MethodOfLines.PlaceBlocks((4, 4), (CartesianIndices((4, 4)),))
+        A, B = reshape(1.0:16, 4, 4) .* 1, fill(0.5, 4, 4)
+        residuals(place, A, B) = MethodOfLines.place_blocks(place, MethodOfLines.lazy_broadcast(+, A, B))
+        write!(out, place, A, B) = (copyto!(view(out, 1:16), residuals(place, A, B)); nothing)
+        measure(out, place, A, B) = @allocated write!(out, place, A, B)
+        out = zeros(16)
+        measure(out, place, A, B)
+        @test measure(out, place, A, B) == 0
+        @test out == vec(A + B) == residuals(place, A, B)
+        @test eltype(residuals(place, Float32.(A), fill(1, 4, 4))) == Float32
+    end
+    @testset "a copied block vector has the elements of the block vector" begin
+        place = MethodOfLines.PlaceBlocks(
+            (2, 2), (CartesianIndices((1:1, 1:2)), CartesianIndices((2:2, 1:2)))
+        )
+        residuals = MethodOfLines.place_blocks(
+            place, fill(2^24 + 1, 1, 2), zeros(Float32, 1, 2)
+        )
+        @test eltype(residuals) == Float32
+        @test copyto!(zeros(4), residuals) == collect(residuals) == [2^24, 0, 2^24, 0]
+        lazy = MethodOfLines.lazy_broadcast(+, fill(2^24, 1, 2), fill(1, 1, 2))
+        residuals = MethodOfLines.place_blocks(place, lazy, zeros(Float32, 1, 2))
+        @test copyto!(zeros(4), residuals) == collect(residuals) == [2^24, 0, 2^24, 0]
+    end
     @testset "2D Stokes: a constraint that does not read the unknown it determines" begin
         U, V, P = u(t, x, y), v(t, x, y), p(t, x, y)
         walls(w, lid) = [
@@ -626,6 +650,21 @@ end
         # only the pressure's 5 x 5 interior, which its own equation does not contain
         @test zero_diagonal(prob) == 25
     end
+    @testset "2D, dense stencil with a Neumann value that varies along the boundary" begin
+        U = u(t, x, y)
+        @named pdesys = PDESystem(
+            Dt(U) ~ lap2D(U),
+            [
+                u(0, x, y) ~ 0.0, Dx(u(t, 0, y)) ~ sinpi(y), Dx(u(t, 1, y)) ~ sinpi(y),
+                u(t, x, 0) ~ 0.0, u(t, x, 1) ~ 0.0,
+            ],
+            [s ∈ Interval(0.0, 1.0) for s in (t, x, y)], [t, x, y], [U]
+        )
+        grid = [x => ChebyshevCollocation(7), y => ChebyshevCollocation(7)]
+        prob = discretize(pdesys, PseudospectralDiscretization(grid, t); fallback = false)
+        @test zero_diagonal(prob) == 0
+        @test prob.differential_vars == [1 < i < 7 && 1 < j < 7 for i in 1:7 for j in 1:7]
+    end
     @testset "2D periodic" begin
         U = u(t, x, y)
         prob = dae_problem(
@@ -640,7 +679,7 @@ end
     end
     @testset "3D nonlinear Laplacian" begin
         U = u(t, x, y, z)
-        K = k(x, y, z)
+        K = 1 + U^2
         prob = dae_problem(
             Dt(U) ~ Dx(K * Dx(U)) + Dy(K * Dy(U)) + Dz(K * Dz(U)) + 1.0,
             [
@@ -650,7 +689,7 @@ end
             ],
             [t, x, y, z], [U], [x => h, y => h, z => h]
         )
-        @test zero_diagonal(prob) == 0
+        @test zero_diagonal(prob, sin.(1:(7^3))) == 0
         # the interior is differential, whatever row its equation is in
         interior = vec([all(i -> 1 < i < 7, Tuple(I)) for I in CartesianIndices((7, 7, 7))])
         @test prob.differential_vars == interior

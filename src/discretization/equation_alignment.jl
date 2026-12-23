@@ -108,22 +108,30 @@ function candidate_slices(eq, unks, index, t)
         all(i -> i isa Union{Integer, AbstractUnitRange{<:Integer}}, idxs) || return nothing
         return (k, _region(idxs))
     end
-    function walk(ex, into, weight = 1.0)
+    function found!(into, c, weight)
+        nontrivial_dims(last(c)) == dims || return
+        c in into || push!(into, c)
+        key = (first(c), last(c).indices)
+        weights[key] = max(weight, get(weights, key, 0.0))
+        return
+    end
+    # `row` is the innermost operator of one row around `ex`, which reads a whole direction.
+    function walk(ex, into, weight = 1.0, row = nothing)
         ex = safe_unwrap(ex)
         ex isa SymbolicUtils.BasicSymbolic && !(ex in seen) || return
         c = candidate(ex)
         if c !== nothing
-            nontrivial_dims(last(c)) == dims || return
-            c in into || push!(into, c)
-            key = (first(c), last(c).indices)
-            weights[key] = max(weight, get(weights, key, 0.0))
+            found!(into, c, weight)
+            row === nothing || ndims(last(c)) == length(size(ex)) || return
+            foreach(((c, w),) -> found!(into, c, weight * w), end_slices(c, row))
             return
         end
         iscall(ex) || return
         push!(seen, ex)
         inner = _is_time_derivative(ex, t) ? differentiated : into
         weight *= constant_factor(ex)
-        foreach(arg -> walk(arg, inner, weight), arguments(ex))
+        is_operator_row(operation(ex)) && (row = operation(ex))
+        foreach(arg -> walk(arg, inner, weight, row), arguments(ex))
         return
     end
     walk(eq.lhs, found)
@@ -135,6 +143,18 @@ function candidate_slices(eq, unks, index, t)
     # A dense stencil reads both ends of the grid alike, but weights its own end the most.
     weight(c) = weights[(first(c), last(c).indices)]
     return sort(found; by = c -> (!on_edge(c, unks), centre_distance(c, found), -weight(c)))
+end
+
+is_operator_row(op) = op isa SpectralApply && op.mat isa AbstractMatrix && size(op.mat, 1) == 1
+
+# The first and the last layer of the slice in the direction `row` acts along, one of which
+# a boundary equation determines, with their weights in `row`.
+end_slices(c, ::Nothing) = ()
+function end_slices((k, region), row::SpectralApply{J}) where {J}
+    r = region.indices[J]
+    length(r) == size(row.mat, 2) || return ()
+    layer(i) = (k, CartesianIndices(Base.setindex(region.indices, i:i, J)))
+    return ((layer(first(r)), abs(row.mat[1, 1])), (layer(last(r)), abs(row.mat[1, end])))
 end
 
 # The magnitude of the constants in the product `ex`, elementwise or not; 1 if it is none.
@@ -230,11 +250,69 @@ function residual_block(eqs, regions, dims)
     values = map(eqs, regions) do eq, region
         lhs, rhs = safe_unwrap(eq.lhs), safe_unwrap(eq.rhs)
         value = is_literal_zero(unwrap_const(lhs)) ? rhs : rhs - lhs
-        is_array_valued(value) && size(value) != size(region) || return value
+        is_array_valued(value) || return value
+        size(value) == size(region) && return lazy_outermost(value)
         return safe_unwrap(array_reshape(value, size(region)))
     end
     place = PlaceBlocks(Tuple(dims), Tuple(regions))
     return zeros(prod(dims)) ~ place_blocks_term(Any[place, values...])
+end
+
+# `ex` with its outermost elementwise operation left to the write into the output, which
+# saves an array of the size of `ex`.
+function lazy_outermost(ex)
+    iscall(ex) || return ex
+    op, args = operation(ex), collect(Any, arguments(ex))
+    if op === (+) && all(arg -> is_array_valued(arg) && size(arg) == size(ex), args)
+        # The two terms of a residual come in either order, each of which would compile anew.
+        length(args) == 2 && sort!(args; by = is_product)
+        pushfirst!(args, +)
+    elseif op !== mol_broadcast
+        return ex
+    end
+    return SymbolicUtils.Term{SymbolicUtils.SymReal}(
+        lazy_broadcast, args; type = SymbolicUtils.symtype(ex), shape = SymbolicUtils.shape(ex)
+    )
+end
+
+is_product(ex) = iscall(ex) && operation(ex) === (*)
+
+"""
+    lazy_broadcast(f, As...)
+
+`broadcast(f, As...)` as a [`LazyBlock`](@ref), for a block of [`place_blocks`](@ref).
+"""
+@inline function lazy_broadcast(f, As...)
+    bc = Base.Broadcast.broadcasted(f, As...)
+    T = Base.Broadcast.combine_eltypes(bc.f, bc.args)
+    return LazyBlock{T, length(axes(bc)), typeof(bc)}(bc)
+end
+
+"""
+An array that is evaluated when it is written to another.
+"""
+struct LazyBlock{T, N, B <: Base.Broadcast.Broadcasted} <: AbstractArray{T, N}
+    bc::B
+end
+
+Base.Broadcast.broadcastable(block::LazyBlock) = block.bc
+Base.size(block::LazyBlock) = map(length, axes(block.bc))
+Base.@propagate_inbounds function Base.getindex(block::LazyBlock{<:Any, N}, I::Vararg{Int, N}) where {N}
+    return block.bc[I...]
+end
+
+# Rebuilt (by `substitute`), scalarized and fused as the `broadcast` it stands for.
+function TermInterface.maketerm(
+        T::Type{SymbolicUtils.BasicSymbolic{SymbolicUtils.SymReal}}, ::typeof(lazy_broadcast),
+        args, metadata; kw...
+    )
+    return lazy_outermost(TermInterface.maketerm(T, mol_broadcast, args, metadata))
+end
+function SymbolicUtils.scalarization_function(::typeof(lazy_broadcast))
+    return SymbolicUtils.scalarization_function(broadcast)
+end
+@static if isdefined(SymbolicUtils.Code, :is_elementwise_call)
+    SymbolicUtils.Code.is_elementwise_call(::typeof(lazy_broadcast)) = true
 end
 
 is_literal_zero(x) = x isa Union{Number, AbstractArray{<:Number}} && all(iszero, x)
@@ -318,8 +396,8 @@ end
 
 # Dense arrays and views are what generated code writes to. A wider signature would be
 # ambiguous with the methods other array types have for any source.
-function Base.copyto!(dest::Union{DenseVector, SubArray{<:Any, 1}}, v::BlockVector)
-    write_blocks!(view(dest, eachindex(dest)[1:length(v)]), v.place, v.blocks)
+function Base.copyto!(dest::Union{DenseVector, SubArray{<:Any, 1}}, v::BlockVector{T}) where {T}
+    write_blocks!(T, view(dest, eachindex(dest)[1:length(v)]), v.place, v.blocks)
     return dest
 end
 
@@ -341,7 +419,7 @@ end
 
 @inline function Base.copyto!(dest::AbstractVector, bc::Base.Broadcast.Broadcasted{BlockStyle})
     place, blocks = only(only(bc.args))
-    write_blocks!(dest, place, blocks)
+    write_blocks!(Any, dest, place, blocks)
     return dest
 end
 
@@ -355,26 +433,33 @@ end
 # Only an output takes the blocks as they are: another broadcast reads them as an array.
 Base.Broadcast.broadcastable(bc::Base.Broadcast.Broadcasted{BlockStyle}) = copy(bc)
 
-@inline function write_blocks!(dest, place, blocks)
-    write_each_block!(reshape(dest, place.dims), place.regions, blocks)
+# Write the blocks to `dest`, their elements converted to `T` first.
+@inline function write_blocks!(::Type{T}, dest, place, blocks) where {T}
+    write_each_block!(T, reshape(dest, place.dims), place.regions, blocks)
     return
 end
 
 # Unrolled, because an index into a tuple of different types that is not a literal boxes it.
-@generated function write_each_block!(A, regions, blocks)
+@generated function write_each_block!(::Type{T}, A, regions, blocks) where {T}
     # `@inline` like its callers: a layer less to compile for each set of block types.
-    writes = [:(write_block!(A, regions[$i], blocks[$i])) for i in 1:fieldcount(blocks)]
+    writes = [:(write_block!(T, A, regions[$i], blocks[$i])) for i in 1:fieldcount(blocks)]
     return Expr(:block, Expr(:meta, :inline), writes..., nothing)
 end
 
 # Not inlined, so that all regions with one type of block share a compiled method.
-@noinline function write_block!(A, region, block)
+@noinline function write_block!(::Type{T}, A, region, block) where {T}
     dest = view(A, region.indices...)
     if block isa Number
-        fill!(dest, block)
-    else
+        fill!(dest, convert(T, block))
+    elseif block isa Base.Broadcast.Broadcasted
+        copyto!(dest, block)
+    elseif block isa LazyBlock && eltype(block) === T
+        copyto!(dest, block.bc)
+    elseif T === Any || eltype(block) === T
         # Unary `+` because broadcasting `identity` is a slower, scalar `copyto!`.
         broadcast!(+, dest, block)
+    else
+        broadcast!(x -> convert(T, x), dest, block)
     end
     return
 end
