@@ -1002,8 +1002,10 @@ function array_bands(
             mintap = min(mintap, first(taps))
             maxtap = max(maxtap, last(taps))
             bpc = Dop.boundary_point_count
-            wlower === nothing && (lo = max(lo, bpc + 1, 1 - first(taps)))
-            wupper === nothing && (hi = min(hi, n - bpc, n - last(taps)))
+            # Two arguments at a time: these are not inferred, and a package adding a varargs
+            # `min` would invalidate the precompiled band code.
+            wlower === nothing && (lo = max(lo, max(bpc + 1, 1 - first(taps))))
+            wupper === nothing && (hi = min(hi, min(n - bpc, n - last(taps))))
         end
         if haskey(nllap_orders, x)
             nllo, nlhi, nlmin, nlmax = array_nonlinlap_constraints(
@@ -1011,8 +1013,8 @@ function array_bands(
             )
             mintap = min(mintap, nlmin)
             maxtap = max(maxtap, nlmax)
-            wlower === nothing && (lo = max(lo, nllo, 1 - nlmin))
-            wupper === nothing && (hi = min(hi, nlhi, n - nlmax))
+            wlower === nothing && (lo = max(lo, max(nllo, 1 - nlmin)))
+            wupper === nothing && (hi = min(hi, min(nlhi, n - nlmax)))
         end
         layered || (outer = lo:hi)
         if lo > hi
@@ -3363,7 +3365,7 @@ function array_broadcast_call(op, newargs; lazy = false)
     # node per point. Unwrapped, numbers alone evaluate to a numeric array (one constant)
     # and anything symbolic gives a single lazy broadcast. Only laplacian coefficients ask
     # for the latter: a long forcing term nested that way overflows the compiler's stack.
-    values = map(a -> unwrap_const(safe_unwrap(a)), newargs)
+    values = Any[unwrap_const(safe_unwrap(a)) for a in newargs]
     op isa Function && all(is_numeric_value, values) && return broadcast(op, values...)
     lazy || return broadcast(op, newargs...)
     return Symbolics.wrap(broadcast(op, map(array_symbolic_const, values)...))
