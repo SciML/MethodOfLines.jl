@@ -870,8 +870,8 @@ In a direction with no interface boundaries this is the single subbox of the int
 which every derivative resolves to the translation-invariant interior stencil, mirroring
 the branch conditions in `central_difference_weights_and_stencil` and
 `_upwind_difference`; interior points outside it — the frame — are discretized pointwise.
-Layers left out only because a nonlinear laplacian takes a boundary stencil there are kept
-as one range each: a pointwise frame has a point per tangential grid point, and with a
+In an equation with a nonlinear laplacian, layers left out only because it or a centered
+difference takes a boundary stencil there are kept as one range each: a pointwise frame has a point per tangential grid point, and with a
 coefficient varying over the grid no two of its equations are translates of each other.
 `layered = false` leaves them in the frame.
 
@@ -905,8 +905,12 @@ function array_bands(
         lo = first(interior)[j]
         hi = last(interior)[j]
         n = length(s, x)
+        # The centered orders split into layers below, like the nonlinear laplacians.
+        layerorders = layered && !(derivweights.advection_scheme isa HermiteScheme) ?
+            filter(iseven, pdeorders[x]) : Int[]
+        orders = setdiff(pdeorders[x], layerorders)
         mintap, maxtap = array_tap_extents(
-            x, pdeorders, derivweights, get_grid_type(s), mixedorders
+            x, Dict(x => orders), derivweights, get_grid_type(s), mixedorders
         )
         sph = if haskey(sph_orders, x)
             haskey(periodic, x) && throw(
@@ -935,7 +939,7 @@ function array_bands(
         if wupper === nothing
             hi = min(hi, n - maxtap)
         end
-        for d in pdeorders[x]
+        for d in orders
             if get_grid_type(s) <: StaggeredGrid
                 bpc = derivweights.map[Differential(x)^d].boundary_point_count
                 wlower === nothing && (lo = max(lo, bpc + 1))
@@ -988,6 +992,15 @@ function array_bands(
         end
         # Every other operator takes its interior stencil over `outer`.
         outer = lo:hi
+        for d in layerorders
+            Dop = derivweights.map[Differential(x)^d]
+            taps = half_range(Dop.stencil_length)
+            mintap = min(mintap, first(taps))
+            maxtap = max(maxtap, last(taps))
+            bpc = Dop.boundary_point_count
+            wlower === nothing && (lo = max(lo, bpc + 1, 1 - first(taps)))
+            wupper === nothing && (hi = min(hi, n - bpc, n - last(taps)))
+        end
         if haskey(nllap_orders, x)
             nllo, nlhi, nlmin, nlmax = array_nonlinlap_constraints(
                 x, n, derivweights, sort(collect(nllap_orders[x]))
@@ -2138,7 +2151,7 @@ function array_interior_stencil(Dop, rng, j, N)
 end
 
 """
-Array form of `central_difference` on the core region for the even order derivative
+Array form of `central_difference` on one box for the even order derivative
 `(Differential(x)^d)(u)`.
 """
 function array_central_difference(Dop, s, u, x, d, ranges, indexmap, periodic)
@@ -2149,7 +2162,18 @@ function array_central_difference(Dop, s, u, x, d, ranges, indexmap, periodic)
     )
     N = length(ranges)
     j = indexmap[x]
-    weights, taps = array_interior_stencil(Dop, ranges[j], j, N)
+    i, n = first(ranges[j]), length(s, x)
+    wrap = get(periodic, x, (lower = nothing, upper = nothing))
+    # The boundary branches of `central_difference_weights_and_stencil`, reached only by the
+    # one-index layers of `array_bands`.
+    weights, taps = if i <= Dop.boundary_point_count && wrap.lower === nothing
+        collect(Dop.low_boundary_coefs[i]), (0:(Dop.boundary_stencil_length - 1)) .+ (1 - i)
+    elseif i > n - Dop.boundary_point_count && wrap.upper === nothing
+        collect(Dop.high_boundary_coefs[n - i + 1]),
+            ((1 - Dop.boundary_stencil_length):0) .+ (n - i)
+    else
+        array_interior_stencil(Dop, ranges[j], j, N)
+    end
     slices = [
         array_slice(u, s, ranges, indexmap; shiftx = x, offset = k, periodic = periodic)
             for k in taps
@@ -3325,15 +3349,22 @@ function array_broadcast_call(op, newargs)
     any(is_array_valued, newargs) || return op(newargs...)
     # `[u]` has no slice form; broadcasting the literal would wrap each point.
     is_array_literal_op(op) && throw(ArrayFormFallback("unhandled array literal of a field"))
-    # Literals arrive as `Num`, and an `Array{Num}` is spelled as one node per grid point.
-    # Grid values and literals alone evaluate to a numeric array, a single constant.
+    # A literal or parameter wrapped in `Num` would broadcast over grid values one symbolic
+    # node per point. Unwrapped, numbers alone evaluate to a numeric array (one constant)
+    # and anything symbolic gives a single lazy broadcast.
     values = map(a -> unwrap_const(safe_unwrap(a)), newargs)
-    all(is_numeric_value, values) && return broadcast(op, values...)
-    return broadcast(op, newargs...)
+    op isa Function && all(is_numeric_value, values) && return broadcast(op, values...)
+    return Symbolics.wrap(broadcast(op, map(array_symbolic_const, values)...))
 end
 
-const NumericValue = Union{AbstractFloat, Integer, Rational, Complex{<:AbstractFloat}}
+const NumericValue = Union{
+    AbstractFloat, Integer, Rational, AbstractIrrational, Complex{<:AbstractFloat},
+}
 is_numeric_value(x) = x isa Union{NumericValue, AbstractArray{<:NumericValue}}
+
+array_symbolic_const(x) = x
+array_symbolic_const(x::AbstractArray{<:NumericValue}) =
+    SymbolicUtils.Const{SymbolicUtils.SymReal}(x)
 
 function array_shape_donor(rules)
     for r in rules

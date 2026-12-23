@@ -1045,6 +1045,26 @@ end
         @test coarse == fine
     end
 
+    # Literals, irrationals and parameters in the coefficient stay one broadcast each, and
+    # at fourth order the centered difference has boundary layers of its own.
+    @parameters a
+    for (c, approx_order, ns) in (
+            (1 + sin(π * x) * cos(y), 2, (8, 12)), (1 + a * sin(x) * cos(y), 2, (8, 12)),
+            (1 + x, 4, (12, 16)),
+        )
+        eq = Dt(U) ~ Differential(x)(c * Differential(x)(U)) + (Differential(y)^2)(U)
+        @named sys = PDESystem(
+            [eq], bcs2, [t ∈ I, x ∈ I, y ∈ I], [t, x, y], [U], [a];
+            initial_conditions = Dict(a => 0.5)
+        )
+        coarse, fine = map(ns) do n
+            disc = MOLFiniteDifference([x => 1 / n, y => 1 / n], t; approx_order)
+            disc_sys, _ = symbolic_discretize(sys, disc)
+            (length(get_eqs(disc_sys)), _interior_treesize(disc_sys))
+        end
+        @test coarse == fine
+    end
+
     # Too few points in x for any to be clear of the boundary stencils
     eq = Dt(U) ~ Differential(x)(k2 * Differential(x)(U)) + (Differential(y)^2)(U)
     @named sys = PDESystem([eq], bcs2, [t ∈ I, x ∈ I, y ∈ I], [t, x, y], [U])
@@ -1056,7 +1076,7 @@ end
 end
 
 @testset "Nonlinear laplacian residuals equal the pointwise scheme's" begin
-    @parameters t x y p
+    @parameters t x y p a
     @variables u(..) v(..)
     Dt = Differential(t)
     Dx = Differential(x)
@@ -1077,25 +1097,27 @@ end
     # Rates at the initial condition, by state. The array form has no transverse derivative
     # in a coefficient, so a term holding one, scaled by zero, makes `pointwise` the
     # pointwise scheme throughout.
-    function rates(rhs, dxs; pointwise)
+    function rates(rhs, dxs; pointwise, approx_order, aval)
         pointwise && (rhs += p * Dx(Dyy(U) * Dx(U)))
         @named sys = PDESystem(
             [Dt(U) ~ rhs, Dt(V) ~ Dxx(V) + Dyy(V)], bcs, [t ∈ I, x ∈ I, y ∈ I],
-            [t, x, y], [U, V], [p]; initial_conditions = Dict(p => 0.0)
+            [t, x, y], [U, V], [p, a];
+            initial_conditions = Dict(p => 0.0, a => 0.7)
         )
-        disc = MOLFiniteDifference(dxs, t)
+        disc = MOLFiniteDifference(dxs, t; approx_order)
         pointwise || @test narrayeqs_interior(first(symbolic_discretize(sys, disc))) > 1
-        prob = ode_discretize(sys, disc)
+        prob = remake(ode_discretize(sys, disc); p = [a => aval])
         du = prob.f(prob.u0, prob.p, 0.0)
         return Dict(string.(unknowns(prob.f.sys)) .=> du)
     end
-    function agree(rhs, dxs, keep = Returns(true))
-        array = rates(rhs, dxs; pointwise = false)
-        reference = rates(rhs, dxs; pointwise = true)
+    function agree(rhs, dxs, keep = Returns(true); approx_order = 2, aval = 0.7)
+        array = rates(rhs, dxs; pointwise = false, approx_order, aval)
+        reference = rates(rhs, dxs; pointwise = true, approx_order, aval)
         @test keys(array) == keys(reference)
         states = filter(keep, collect(keys(reference)))
         @test !isempty(states)
-        return @test [array[k] for k in states] ≈ [reference[k] for k in states] rtol = 1.0e-10
+        @test [array[k] for k in states] ≈ [reference[k] for k in states] rtol = 1.0e-10
+        return array
     end
 
     square = [x => 0.1, y => 0.1]
@@ -1105,6 +1127,10 @@ end
     end
     agree(Dx(k * Dx(U)) + Dy((k + Dy(V)) * Dy(U)), square)
     agree(Dx(k * Dx(U)) + Dyy(U), [x => 0.25, y => 0.1])
+    agree(Dx((1 + sin(π * x) * cos(y)) * Dx(U)) + Dyy(U), square)
+    agree(Dx((1 + x) * Dx(U)) + Dyy(U), square; approx_order = 4)
+    withparam = Dx((1 + a * sin(x) * cos(y)) * Dx(U)) + Dyy(U)
+    @test agree(withparam, square) != agree(withparam, square; aval = 1.3)
 
     # With a second derivative in the coefficient only the frame is pointwise, the core
     # uses the half-offset stencil: compare the layers next to a boundary in x.
