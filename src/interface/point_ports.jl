@@ -37,7 +37,7 @@ port_npoints(sel::Interpolate) = sel.order + 1
 
 struct PortSpec
     var::Any
-    at::Vector{Pair{Any, Float64}}
+    at::Vector{Pair{Any, Real}}
     across::Symbol
     through::Union{Nothing, Tuple{Symbol, Any}}
     select::AbstractPortSelection
@@ -122,7 +122,7 @@ function PointPort(
             throw(ArgumentError("PointPort $name: coordinates in `at` must be numbers, got $(p.first) => $(p.second)."))
     end
     spec = PortSpec(
-        u, Pair{Any, Float64}[x => Float64(unwrap_const(safe_unwrap(p.second))) for (x, p) in zip(keys_, at)],
+        u, Pair{Any, Real}[x => unwrap_const(safe_unwrap(p.second)) for (x, p) in zip(keys_, at)],
         across, through, select
     )
     return setmetadata(sys, PortSpecKey, spec)
