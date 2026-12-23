@@ -405,6 +405,11 @@ end
     @test occursin("relates", last(only(coupled)))
 end
 
+@testset "block vectors add no method ambiguity" begin
+    ambiguities = detect_ambiguities(MethodOfLines)
+    @test !any(ms -> any(m -> occursin("BlockVector", string(m.sig)), ms), ambiguities)
+end
+
 @testset "residual rows are aligned with the unknowns" begin
     @parameters t x y z
     @variables u(..) v(..) p(..)
@@ -440,6 +445,19 @@ end
             heat1D(u(t, x)), [u(0, x) ~ sinpi(2x), u(t, 0) ~ u(t, 1)], [t, x], [u(t, x)], [x => h]
         )
         @test zero_diagonal(prob) == 0
+    end
+    @testset "a dense stencil's boundary equations stay on their own side" for flip in (false, true)
+        neumann = [Dx(u(t, 0)) ~ 0.0, Dx(u(t, 1)) ~ 0.0]
+        @named pdesys = PDESystem(
+            heat1D(u(t, x)), [u(0, x) ~ 0.0; flip ? reverse(neumann) : neumann],
+            [s ∈ Interval(0.0, 1.0) for s in (t, x)], [t, x], [u(t, x)]
+        )
+        discretization = PseudospectralDiscretization([x => ChebyshevCollocation(9)], t)
+        prob = discretize(pdesys, discretization; fallback = false)
+        residual(w) = (r = zeros(9); prob.f(r, zeros(9), w, prob.p, 0.0); r)
+        diagonal(i) = residual([j == i ? 1.0 : 0.0 for j in 1:9])[i]
+        # the first and last diagonal elements of the 9 point differentiation matrix on [0, 1]
+        @test abs(diagonal(1)) ≈ abs(diagonal(9)) ≈ 43
     end
     @testset "1D, elliptic second variable with Neumann boundaries" begin
         prob = dae_problem(
@@ -589,6 +607,7 @@ end
         @test residuals == out
         @test copyto!(fill(-1.0, 3n + 2), residuals) == [out; -1.0; -1.0]
         @test_throws BoundsError copyto!(zeros(3n - 1), residuals)
+        @test copyto!(PermutedDimsArray(zeros(3n), (1,)), residuals) == out
     end
     @testset "2D Stokes: a constraint that does not read the unknown it determines" begin
         U, V, P = u(t, x, y), v(t, x, y), p(t, x, y)

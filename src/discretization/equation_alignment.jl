@@ -99,6 +99,7 @@ function candidate_slices(eq, unks, index, t)
     dims = equation_dims(eq)
     found, differentiated = SliceCandidate[], SliceCandidate[]
     seen = Set{Any}()
+    weights = Dict{Any, Float64}()
     function candidate(ex)
         unknown, idxs = _parent_and_indices(ex)
         k = get(index, unknown, nothing)
@@ -107,18 +108,22 @@ function candidate_slices(eq, unks, index, t)
         all(i -> i isa Union{Integer, AbstractUnitRange{<:Integer}}, idxs) || return nothing
         return (k, _region(idxs))
     end
-    function walk(ex, into)
+    function walk(ex, into, weight = 1.0)
         ex = safe_unwrap(ex)
         ex isa SymbolicUtils.BasicSymbolic && !(ex in seen) || return
         c = candidate(ex)
         if c !== nothing
-            nontrivial_dims(last(c)) == dims && !(c in into) && push!(into, c)
+            nontrivial_dims(last(c)) == dims || return
+            c in into || push!(into, c)
+            key = (first(c), last(c).indices)
+            weights[key] = max(weight, get(weights, key, 0.0))
             return
         end
         iscall(ex) || return
         push!(seen, ex)
         inner = _is_time_derivative(ex, t) ? differentiated : into
-        foreach(arg -> walk(arg, inner), arguments(ex))
+        weight *= constant_factor(ex)
+        foreach(arg -> walk(arg, inner, weight), arguments(ex))
         return
     end
     walk(eq.lhs, found)
@@ -127,7 +132,22 @@ function candidate_slices(eq, unks, index, t)
     # A boundary equation, `u[1:1, 2:n-1] ~ ...`, determines its left hand side.
     explicit = candidate(safe_unwrap(eq.lhs))
     explicit in found && return pushfirst!(filter(!=(explicit), found), explicit)
-    return sort(found; by = c -> (!on_edge(c, unks), centre_distance(c, found)))
+    # A dense stencil reads both ends of the grid alike, but weights its own end the most.
+    weight(c) = weights[(first(c), last(c).indices)]
+    return sort(found; by = c -> (!on_edge(c, unks), centre_distance(c, found), -weight(c)))
+end
+
+# The magnitude of the constants in the product `ex`, elementwise or not; 1 if it is none.
+function constant_factor(ex)
+    op, args = operation(ex), arguments(ex)
+    if op === broadcast || op === mol_broadcast
+        op, args = unwrap_const(first(args)), Iterators.drop(args, 1)
+    end
+    op === (*) || return 1.0
+    return prod(args; init = 1.0) do arg
+        value = unwrap_const(arg)
+        value isa Union{Number, AbstractArray{<:Number}} ? Float64(maximum(abs, value; init = 0.0)) : 1.0
+    end
 end
 
 # Whether the slice is one layer of points at an edge of the grid, which is what a boundary
@@ -296,7 +316,9 @@ function Base.getindex(v::BlockVector{T}, i::Int) where {T}
     return convert(T, block isa AbstractArray ? block[I - first(region) + oneunit(I)] : block)
 end
 
-function Base.copyto!(dest::AbstractVector, v::BlockVector)
+# Dense arrays and views are what generated code writes to. A wider signature would be
+# ambiguous with the methods other array types have for any source.
+function Base.copyto!(dest::Union{DenseVector, SubArray{<:Any, 1}}, v::BlockVector)
     write_blocks!(view(dest, eachindex(dest)[1:length(v)]), v.place, v.blocks)
     return dest
 end
