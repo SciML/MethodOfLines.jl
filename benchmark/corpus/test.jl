@@ -116,10 +116,6 @@ timings(calls) = Dict{String, Any}(
         write(file("-allocs.txt"), "kept")
         profile_phases("s", dir, calls(), timings(calls()); retry = true)
         @test read(file("-allocs.txt"), String) == "kept"
-
-        write(joinpath(dir, "other-solve.json"), "{}")
-        clear_profiles!(dir, "s")
-        @test readdir(dir) == ["other-solve.json"]
     end
 end
 
@@ -160,43 +156,33 @@ end
             rm(log; force = true)
             return code, calls, String(take!(err))
         end
-        prefix, prof = joinpath(dir, "r"), joinpath(dir, "profiles")
+        out, name = joinpath(dir, "r"), "heat1d_dirichlet_neumann"
+
         code, ran, _ = withenv("CORPUS_RETRY" => "1") do
-            runner(prefix, "--profile", prof, "heat1d_dirichlet_neumann")
+            runner(out, "--profile", name)
         end
         @test code == 0
         @test length(ran) == 3   # crashed attempt, retry, aggregation
-        @test !contains(ran[1], "--retry") && endswith(ran[2], "profiles --retry")
+        @test !contains(ran[1], "--retry") && endswith(ran[2], "r/profiles --retry")
+        @test isfile(joinpath(out, "systems", "$name.json"))
+        @test endswith(ran[3], "$out/systems $out/corpus.json $out/corpus.md")
 
-        code, ran, message = runner(prefix, "heat1d_dirichlet_neumann")
-        @test code == 2 && isempty(ran) && contains(message, "another OUT_PREFIX")
-
-        # a claimed profile directory is refused even while still empty, and nothing is left behind
-        @test isempty(readdir(prof))
-        code, ran, message = runner(joinpath(dir, "new"), "--profile", prof)
-        @test code == 2 && isempty(ran) && contains(message, "another profile directory")
-        @test !ispath(joinpath(dir, "new.d"))
-
-        same = joinpath(dir, "same.d")   # profiles and per-system results in one directory
-        code, ran, _ = runner(joinpath(dir, "same"), "--profile", same)
-        @test code == 2 && isempty(ran) && !ispath(same)
+        # anything already at OUT_DIR is refused and left alone
+        file, empty, link, target = joinpath.(dir, ("file", "empty", "link", "target"))
+        write(file, "mine")
+        mkpath(empty)
+        symlink(target, link)   # dangling
+        for existing in (out, file, empty, link, link * "/")
+            code, ran, message = runner(existing, name)
+            @test code == 2 && isempty(ran) && contains(message, "another OUT_DIR")
+        end
+        @test read(file, String) == "mine" && isempty(readdir(empty)) && !ispath(target)
 
         code, ran, message = withenv("LIGHT_JOBS" => "2") do
-            runner(joinpath(dir, "twice"), "heat1d_dirichlet_neumann", "heat1d_dirichlet_neumann")
+            runner(joinpath(dir, "twice"), name, name)
         end
         @test code == 2 && isempty(ran) && contains(message, "named twice")
-        @test !ispath(joinpath(dir, "twice.d"))
-
-        write(joinpath(dir, "new.json"), "{}")
-        code, ran, message = runner(joinpath(dir, "new"))
-        @test code == 2 && isempty(ran) && contains(message, "new.json exists")
-        @test !ispath(joinpath(dir, "new.d"))
-
-        for file in ("clash.json", "clash.md")
-            code, ran, message = runner(joinpath(dir, "clash"), "--profile", joinpath(dir, file))
-            @test code == 2 && isempty(ran) && contains(message, "$file exists")
-            @test !ispath(joinpath(dir, file)) && !ispath(joinpath(dir, "clash.d"))
-        end
+        @test !ispath(joinpath(dir, "twice"))
     end
 end
 
@@ -206,7 +192,8 @@ end
         package(path, name, body = "") =
             (mkpath(joinpath(path, "src")); write(joinpath(path, "src", "$name.jl"), "module $name\n$body\nend\n"))
         stubs = joinpath(dir, "stubs")
-        for name in ("BenchmarkTools", "SciMLBase", "ModelingToolkit")
+        # every package loaded before the guard, so that nothing real has to compile
+        for name in ("BenchmarkTools", "JSON", "Profile", "Pkg", "SciMLBase", "ModelingToolkit")
             package(joinpath(stubs, name), name)
         end
         package(joinpath(stubs, "OrdinaryDiffEqSSPRK"), "OrdinaryDiffEqSSPRK", "const SSPRK33 = nothing")
@@ -220,8 +207,8 @@ end
         function failure(parent)
             err = IOBuffer()
             cmd = addenv(
-                `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $script`,
-                "JULIA_LOAD_PATH" => join([stubs, parent, "@", "@stdlib"], ':'),
+                `$(Base.julia_cmd()) --startup-file=no $script`,
+                "JULIA_LOAD_PATH" => join([stubs, parent], ':'),
                 "JULIA_DEPOT_PATH" => join([joinpath(dir, "depot"); DEPOT_PATH], ':')
             )
             run(pipeline(ignorestatus(cmd); stdout = devnull, stderr = err))
@@ -340,9 +327,12 @@ end
             "self_s" => Dict("MethodOfLines\tg\tbody.jl:4" => 1.0)
         )
         open(io -> JSON.print(io, d), joinpath(apart, "x-solve.json"), "w")
+        # in `w` the function is only a caller: that counts for inclusive time, not for self time
+        caller = merge(d, Dict("self_s" => Dict{String, Float64}()))
+        open(io -> JSON.print(io, caller), joinpath(apart, "w-solve.json"), "w")
         Hotspots.main(apart, report)
         inclusive, self_time = split(read(report, String), "### Self (function body")
-        @test contains(inclusive, "| `g` | MethodOfLines | callees.jl:3 |")
-        @test contains(self_time, "| `g` | MethodOfLines | body.jl:4 |")
+        @test contains(inclusive, "| `g` | MethodOfLines | callees.jl:3 | 6.0 | 2 |")
+        @test contains(self_time, "| `g` | MethodOfLines | body.jl:4 | 1.0 | 1 |")
     end
 end

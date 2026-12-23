@@ -1,7 +1,7 @@
 # Rank functions by total warm wall across the corpus, from the profile JSONs written by
-# `run_system.jl ... PROFILE_DIR`. Frames are merged by (owning package, function name) wherever they live.
+# `run_corpus.sh OUT_DIR --profile`, in OUT_DIR/profiles. Frames are merged by (owning package, function name) wherever they live.
 #
-#   julia --project=benchmark/corpus benchmark/corpus/hotspots.jl PROFILE_DIR OUT.md [TOP=40]
+#   julia --project=benchmark/corpus benchmark/corpus/hotspots.jl OUT_DIR/profiles OUT.md [TOP=40]
 #
 # Seconds are per-call wall of the warm phases (discretize, dae_problem, mtkcompile,
 # ode_problem, solve), summed over systems. discretize contains dae_problem, so inclusive
@@ -24,7 +24,8 @@ function main(dir, out, top = 40)
     where_incl = Dict{String, Dict{String, Float64}}()
     where_self = Dict{String, Dict{String, Float64}}()
     add!(where_, key, loc, v) = (l = get!(Dict{String, Float64}, where_, key); l[loc] = get(l, loc, 0.0) + v)
-    systems = Dict{String, Set{String}}()
+    systems_incl = Dict{String, Set{String}}()
+    systems_self = Dict{String, Set{String}}()
     by_group = Dict{Tuple{String, String}, Float64}()   # (phase, group) -> self seconds
     top_by_phase = Dict{String, Dict{String, Float64}}()   # phase -> function -> inclusive seconds
     files = readdir(dir; join = true)
@@ -49,7 +50,7 @@ function main(dir, out, top = 40)
         end
         for (key, v) in fn_incl
             incl[key] = get(incl, key, 0.0) + v
-            push!(get!(Set{String}, systems, key), sysname)
+            push!(get!(Set{String}, systems_incl, key), sysname)
         end
         pf = get!(Dict{String, Float64}, top_by_phase, phase)
         for (key, v) in fn_incl
@@ -61,10 +62,11 @@ function main(dir, out, top = 40)
             key = "$pkg\t$fn"
             self[key] = get(self, key, 0.0) + v
             add!(where_self, key, loc, v)
+            push!(get!(Set{String}, systems_self, key), sysname)
         end
     end
     cell(s) = replace(s, "|" => "\\|")   # a `|` in a name would end its table cell
-    row(where_, key, v) = (p = split(key, '\t'); "| `$(cell(p[2]))` | $(p[1]) | $(cell(findmax(where_[key])[2])) | $(round(v; digits = 3)) | $(length(get(systems, key, ()))) |")
+    row(where_, systems, key, v) = (p = split(key, '\t'); "| `$(cell(p[2]))` | $(p[1]) | $(cell(findmax(where_[key])[2])) | $(round(v; digits = 3)) | $(length(get(systems, key, ()))) |")
     open(out, "w") do io
         println(io, "Warm wall seconds per call, summed over the profiled systems.\n")
         println(io, "### Self seconds per warm call by owner (summed over systems)\n\n| phase | MOL | MTK | ODE | Base | other |\n|---|---|---|---|---|---|")
@@ -89,13 +91,13 @@ function main(dir, out, top = 40)
             println(io)
         end
         rankings = (
-            ("Inclusive (function and everything it calls)", incl, where_incl),
-            ("Self (function body only, excluding callees)", self, where_self),
+            ("Inclusive (function and everything it calls)", incl, where_incl, systems_incl),
+            ("Self (function body only, excluding callees)", self, where_self, systems_self),
         )
-        for (title, d, where_) in rankings
+        for (title, d, where_, systems) in rankings
             println(io, "### $title\n\n| function | package | file:line (dominant call site) | seconds | systems |\n|---|---|---|---|---|")
             for (k, v) in first(sort(collect(d); by = last, rev = true), top)
-                println(io, row(where_, k, v))
+                println(io, row(where_, systems, k, v))
             end
             println(io)
         end

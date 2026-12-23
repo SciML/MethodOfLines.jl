@@ -1,4 +1,5 @@
-# Measure one corpus system in this (fresh) process and write one JSON file.
+# Measure one corpus system in this (fresh) process and write one JSON file. This is the
+# worker of run_corpus.sh, which gives it output paths in a directory of its own.
 #
 #   julia --project=benchmark/corpus benchmark/corpus/run_system.jl NAME OUT.json [PROFILE_DIR] [--retry]
 #
@@ -10,8 +11,7 @@
 # run in order, so a phase's cold number only contains the compilation not already paid
 # by an earlier phase (symbolic_discretize and dae_problem are warm after `discretize`).
 # With PROFILE_DIR, flat profiles of the warm phases are written there as well.
-# OUT.json and the system's profiles are replaced; `--retry` (run_corpus.sh, after a crash of
-# the same run) keeps the profile phases already completed.
+# `--retry` (after a crash of the same run) keeps the profile phases already completed.
 
 using BenchmarkTools, JSON, Profile, Pkg
 using SciMLBase, ModelingToolkit, MethodOfLines
@@ -135,7 +135,8 @@ end
 
 # Run `measure_pipeline` in a fresh process and record what it measured here.
 function fresh_pipeline!(name, out)
-    tmp = out * ".pipeline"
+    tmp, io = mktemp(dirname(abspath(out)))
+    close(io)
     run(`$(Base.julia_cmd()) --project=$(Base.active_project()) $(thread_flag()) $(@__FILE__) $name $tmp --pipeline`)
     d = JSON.parsefile(tmp)
     rm(tmp)
@@ -149,7 +150,6 @@ function main(name, out, profile_dir; retry)
     println(stderr, "== $name")
     flush(stderr)   # before the pipeline process appends to the same log
     rm(out; force = true)
-    retry || profile_dir === nothing || clear_profiles!(profile_dir, name)
     fresh_pipeline!(name, out)
     (; pdesys, disc, dt) = SYSTEMS[name]()
 

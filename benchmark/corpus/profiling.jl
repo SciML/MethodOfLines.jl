@@ -8,7 +8,6 @@
 using JSON, Profile
 
 const PROFILED = ("discretize", "dae_problem", "mtkcompile", "ode_problem", "solve")
-const PROFILE_SUFFIXES = (".txt", ".json", "-allocs.txt", "-rss.json", ".inprogress", "-skipped.txt")
 const PROFILE_PEAK_RSS = Ref(0.0)   # max VmHWM over all profiling intervals of this process
 const PROFILE_SECONDS = 2.0      # sample for at least this long per phase
 const PROFILE_MAX_REPS = 50
@@ -38,16 +37,13 @@ end
 
 # A crash leaves either no file or a whole one.
 function write_atomic(write_to, path)
-    open(write_to, path * ".partial", "w")
-    mv(path * ".partial", path; force = true)
-    return
-end
-
-# Remove what earlier runs of `system` left in `dir`: only a retry may build on it.
-function clear_profiles!(dir, system)
-    for ph in PROFILED, suffix in PROFILE_SUFFIXES
-        rm(joinpath(dir, "$system-$ph$suffix"); force = true)
+    partial, io = mktemp(dirname(abspath(path)))
+    try
+        write_to(io)
+    finally
+        close(io)
     end
+    mv(partial, path; force = true)
     return
 end
 
