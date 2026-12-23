@@ -141,7 +141,8 @@ function staggered_groups(
         prob::DAEProblem; lossy = false, fuse_broadcasts = true, kwargs...
     )
     sys = prob.f.sys
-    derivs = filter(!isnothing, map(_solve_time_derivative, get_eqs(sys)))
+    slice_eqs = getmetadata(sys, SliceEquations, get_eqs(sys))
+    derivs = filter(!isnothing, map(_solve_time_derivative, slice_eqs))
     owner = map(eq -> _parent_array(only(arguments(eq.lhs))), derivs)
     isconstant = map(eq -> eq.rhs === 0, derivs)
     states(eqs) = reduce(

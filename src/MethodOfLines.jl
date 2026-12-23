@@ -141,6 +141,7 @@ include("discretization/port_selection.jl")
 # Main
 include("discretization/discretize_equations.jl")
 include("discretization/pseudospectral_discretize.jl")
+include("discretization/equation_alignment.jl")
 include("dae_discretization.jl")
 include("MOL_discretization.jl")
 

@@ -403,3 +403,120 @@ end
     coupled = MethodOfLines.brown_init_offenders(build([a[3] ~ a[1]]))
     @test occursin("relates", last(only(coupled)))
 end
+
+@testset "residual rows are aligned with the unknowns" begin
+    @parameters t x y z
+    @variables u(..) v(..) p(..)
+    Dt = Differential(t)
+    Dx, Dy, Dz = Differential(x), Differential(y), Differential(z)
+    k(x...) = 1.0
+    h = 1 / 6
+
+    function dae_problem(eqs, bcs, ivs, dvs, dxs; kwargs...)
+        domains = [s ∈ Interval(0.0, 1.0) for s in ivs]
+        @named pdesys = PDESystem(eqs, bcs, domains, ivs, dvs)
+        return discretize(pdesys, MOLFiniteDifference(dxs, t; kwargs...); fallback = false)
+    end
+    # The residuals are affine in `u`, so unit steps give the exact diagonal.
+    function zero_diagonal(prob)
+        N = length(prob.u0)
+        F(w) = (r = zeros(N); prob.f(r, zeros(N), w, prob.p, 0.0); r)
+        r0 = F(zeros(N))
+        return count(i -> F([j == i ? 1.0 : 0.0 for j in 1:N])[i] == r0[i], 1:N)
+    end
+
+    heat1D(w) = Dt(w) ~ Dx(Dx(w))
+    dirichlet_neumann = [u(0, x) ~ 0.0, u(t, 0) ~ 0.0, Dx(u(t, 1)) ~ 0.0]
+    @testset "1D, order $order" for order in (2, 4)
+        prob = dae_problem(
+            heat1D(u(t, x)), dirichlet_neumann, [t, x], [u(t, x)], [x => h];
+            approx_order = order
+        )
+        @test zero_diagonal(prob) == 0
+    end
+    @testset "1D periodic" begin
+        prob = dae_problem(
+            heat1D(u(t, x)), [u(0, x) ~ sinpi(2x), u(t, 0) ~ u(t, 1)], [t, x], [u(t, x)], [x => h]
+        )
+        @test zero_diagonal(prob) == 0
+    end
+    @testset "1D, elliptic second variable with Neumann boundaries" begin
+        prob = dae_problem(
+            [Dt(u(t, x)) ~ Dx(Dx(u(t, x))) + v(t, x), 0 ~ Dx(Dx(v(t, x))) - v(t, x) + u(t, x)],
+            [dirichlet_neumann; Dx(v(t, 0)) ~ 0.0; Dx(v(t, 1)) ~ 0.0],
+            [t, x], [u(t, x), v(t, x)], [x => h]
+        )
+        @test zero_diagonal(prob) == 0
+    end
+
+    bcs2D(w) = [
+        w(t, 0, y) ~ 0.0, Dx(w(t, 1, y)) ~ 0.0, Dy(w(t, x, 0)) ~ 0.0, w(t, x, 1) ~ 0.0,
+    ]
+    lap2D(w) = Dx(Dx(w)) + Dy(Dy(w))
+    @testset "2D, two variables" begin
+        U, V = u(t, x, y), v(t, x, y)
+        prob = dae_problem(
+            [Dt(U) ~ lap2D(U) + V, 0 ~ lap2D(V) - V + U],
+            [u(0, x, y) ~ 0.0; bcs2D(u); bcs2D(v)], [t, x, y], [U, V], [x => h, y => 1 / 4]
+        )
+        @test zero_diagonal(prob) == 0
+        # the array equations survive, one per unknown, and the residual writes to an
+        # output of another element type and to one it is given as a view
+        @test length(get_eqs(prob.f.sys)) == 2
+        N = length(prob.u0)
+        w = sinpi.((1:N) ./ N)
+        r, r32, padded = zeros(N), zeros(Float32, N), zeros(N + 2)
+        prob.f(r, zeros(N), w, prob.p, 0.0)
+        prob.f(r32, zeros(N), w, prob.p, 0.0)
+        prob.f(view(padded, 2:(N + 1)), zeros(N), w, prob.p, 0.0)
+        @test r32 == Float32.(r)
+        @test padded == [0.0; r; 0.0]
+        @test prob.f(zeros(N), w, prob.p, 0.0) == r
+    end
+    @testset "2D Stokes: a constraint that does not read the unknown it determines" begin
+        U, V, P = u(t, x, y), v(t, x, y), p(t, x, y)
+        walls(w, lid) = [
+            w(0, x, y) ~ 0.0, w(t, 0, y) ~ 0.0, w(t, 1, y) ~ 0.0, w(t, x, 0) ~ 0.0,
+            w(t, x, 1) ~ lid,
+        ]
+        prob = dae_problem(
+            [Dt(U) ~ lap2D(U) - Dx(P), Dt(V) ~ lap2D(V) - Dy(P), Dx(U) + Dy(V) ~ 0],
+            [
+                walls(u, 1.0); walls(v, 0.0); p(0, x, y) ~ 0.0; Dx(p(t, 0, y)) ~ 0.0;
+                Dx(p(t, 1, y)) ~ 0.0; Dy(p(t, x, 0)) ~ 0.0; p(t, x, 1) ~ 0.0
+            ],
+            [t, x, y], [U, V, P], [x => h, y => h]
+        )
+        # only the pressure's 5 x 5 interior, which its own equation does not contain
+        @test zero_diagonal(prob) == 25
+    end
+    @testset "2D periodic" begin
+        U = u(t, x, y)
+        prob = dae_problem(
+            Dt(U) ~ lap2D(U),
+            [
+                u(0, x, y) ~ 0.0, u(t, 0, y) ~ u(t, 1, y), u(t, x, 0) ~ 0.0,
+                Dy(u(t, x, 1)) ~ 0.0,
+            ],
+            [t, x, y], [U], [x => h, y => h]
+        )
+        @test zero_diagonal(prob) == 0
+    end
+    @testset "3D nonlinear Laplacian" begin
+        U = u(t, x, y, z)
+        K = k(x, y, z)
+        prob = dae_problem(
+            Dt(U) ~ Dx(K * Dx(U)) + Dy(K * Dy(U)) + Dz(K * Dz(U)) + 1.0,
+            [
+                u(0, x, y, z) ~ 0.0, u(t, 0, y, z) ~ 0.0, Dx(u(t, 1, y, z)) ~ 0.0,
+                Dy(u(t, x, 0, z)) ~ 0.0, Dy(u(t, x, 1, z)) ~ 0.0,
+                Dz(u(t, x, y, 0)) ~ 0.0, Dz(u(t, x, y, 1)) ~ 0.0,
+            ],
+            [t, x, y, z], [U], [x => h, y => h, z => h]
+        )
+        @test zero_diagonal(prob) == 0
+        # the interior is differential, whatever row its equation is in
+        interior = vec([all(i -> 1 < i < 7, Tuple(I)) for I in CartesianIndices((7, 7, 7))])
+        @test prob.differential_vars == interior
+    end
+end
