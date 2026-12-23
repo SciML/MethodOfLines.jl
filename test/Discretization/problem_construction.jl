@@ -517,6 +517,10 @@ end
         mask = falses(3, 2)
         mask[2, 1] = mask[3, 2] = true
         @test MethodOfLines.free_box(mask) === nothing
+        interior = trues(64, 64, 64)
+        interior[2:63, 2:63, 2:63] .= false
+        @test MethodOfLines.free_box(interior) == CartesianIndices((2:63, 2:63, 2:63))
+        @test (@allocated MethodOfLines.free_box(interior)) < 10_000
     end
     @testset "slices whose integer index drops a dimension" begin
         @variables a(t)[1:2, 1:3]
@@ -531,6 +535,18 @@ end
     fusion = isdefined(SymbolicUtils.Code, :is_elementwise_call) &&
         isdefined(Symbolics, :CodegenFunctionOptions) &&
         hasfield(Symbolics.CodegenFunctionOptions, :fuse_broadcasts)
+    fusion && @testset "a merged residual inside another fused broadcast" begin
+        @variables a(t)[1:2, 1:3]
+        eqs = [a[i:i, 1:3] ~ fill(Float64(i), 1, 3) for i in 1:2]
+        @named sys = System(eqs, t, [a], [])
+        rhs = Symbolics.unwrap(only(get_eqs(MethodOfLines.align_equations(sys, t))).rhs)
+        residual = repeat(1.0:2, 3)
+        for (ex, value) in ((rhs, residual), (2 * rhs, 2 .* residual), (rhs + 2 * rhs, 3 .* residual))
+            ir = SymbolicUtils.IRStructure{SymbolicUtils.SymReal}()
+            oop, _ = Symbolics.codegen_function(ir, ex, [a]; fuse_broadcasts = true)
+            @test Base.invokelatest(eval(oop), zeros(2, 3)) == value
+        end
+    end
     fusion && @testset "fused residual allocates no array of the size of the grid" begin
         U = u(t, x, y)
         problem(n) = dae_problem(
@@ -569,7 +585,10 @@ end
         Base.invokelatest(measure, write!, out, place, blocks)
         @test Base.invokelatest(measure, write!, out, place, blocks) == 0
         @test out == repeat(1.0:n, 3)
-        @test MethodOfLines.place_blocks(place, blocks...) == out
+        residuals = MethodOfLines.place_blocks(place, blocks...)
+        @test residuals == out
+        @test copyto!(fill(-1.0, 3n + 2), residuals) == [out; -1.0; -1.0]
+        @test_throws BoundsError copyto!(zeros(3n - 1), residuals)
     end
     @testset "2D Stokes: a constraint that does not read the unknown it determines" begin
         U, V, P = u(t, x, y), v(t, x, y), p(t, x, y)

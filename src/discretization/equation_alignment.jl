@@ -85,9 +85,10 @@ end
 # Give each constraint the box of elements an unknown has left; whether that covers all.
 function place_constraints!(owned, covered, eqs, constraints)
     for i in constraints
-        k = findfirst(m -> !all(m) && free_box_size(m) == equation_dims(eqs[i]), covered)
+        boxes = map(free_box, covered)
+        k = findfirst(box -> box !== nothing && nontrivial_dims(box) == equation_dims(eqs[i]), boxes)
         k === nothing && return false
-        take_slice!(owned, covered, i, (k, free_box(covered[k])))
+        take_slice!(owned, covered, i, (k, boxes[k]))
     end
     return all(all, covered)
 end
@@ -151,14 +152,13 @@ isdifferential(eq, t) = _time_deriv_order(eq.lhs, t) > 0 || _time_deriv_order(eq
 
 slice_isfree(covered, (k, region)) = !any(view(covered[k], region))
 
-# The box the elements not covered in `mask` fill, and its size; `nothing` if they do not
-# fill one.
+# The box the elements not covered in `mask` fill; `nothing` if they do not fill one.
 function free_box(mask)
-    free = [I for I in CartesianIndices(mask) if !mask[I]]
-    box = first(free):last(free)
-    return length(box) == length(free) && !any(view(mask, box)) ? box : nothing
+    lo = findfirst(!, mask)
+    lo === nothing && return nothing
+    box = CartesianIndex(lo):CartesianIndex(findlast(!, mask))
+    return length(box) == count(!, mask) && !any(view(mask, box)) ? box : nothing
 end
-free_box_size(mask) = (box = free_box(mask); box === nothing ? nothing : nontrivial_dims(box))
 
 # Give each of the equations `pending` one of its `candidates` that overlaps no other, by
 # propagating forced choices and branching at most `branches[]` times. An assignment counts
@@ -297,7 +297,7 @@ function Base.getindex(v::BlockVector{T}, i::Int) where {T}
 end
 
 function Base.copyto!(dest::AbstractVector, v::BlockVector)
-    write_blocks!(dest, v.place, v.blocks)
+    write_blocks!(view(dest, eachindex(dest)[1:length(v)]), v.place, v.blocks)
     return dest
 end
 
@@ -321,15 +321,17 @@ end
 end
 
 function Base.Broadcast.materialize(v::LazyBlocks)
-    blocks = map(Base.Broadcast.materialize, v.blocks)
-    return collect(place_blocks(v.place, blocks...))
+    eager = place_blocks(v.place, map(Base.Broadcast.materialize, v.blocks)...)
+    k = findfirst(block -> block isa AbstractArray, eager.blocks)
+    like = k === nothing ? eager : eager.blocks[k]
+    return copyto!(similar(like, eltype(eager), length(eager)), eager)
 end
 
+# Only an output takes the blocks as they are: another broadcast reads them as an array.
+Base.Broadcast.broadcastable(v::LazyBlocks) = Base.Broadcast.materialize(v)
+
 @inline function write_blocks!(dest, place, blocks)
-    length(dest) == prod(place.dims) ||
-        throw(DimensionMismatch("cannot store $(prod(place.dims)) residuals in $(length(dest)) rows"))
-    A = reshape(dest, place.dims)
-    write_each_block!(A, place.regions, blocks)
+    write_each_block!(reshape(dest, place.dims), place.regions, blocks)
     return
 end
 
