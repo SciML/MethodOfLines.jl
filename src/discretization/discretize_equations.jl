@@ -2169,17 +2169,20 @@ function array_central_difference(Dop, s, u, x, d, ranges, indexmap, periodic)
     i, n = first(ranges[j]), length(s, x)
     wrap = get(periodic, x, (lower = nothing, upper = nothing))
     # The boundary branches of `central_difference_weights_and_stencil`, reached only by the
-    # one-index layers of `array_bands`.
+    # one-index layers of `array_bands`. They read their own grid only, where the interior
+    # stencil wraps across an interface.
+    wrapping = nothing
     weights, taps = if i <= Dop.boundary_point_count && wrap.lower === nothing
         collect(Dop.low_boundary_coefs[i]), (0:(Dop.boundary_stencil_length - 1)) .+ (1 - i)
     elseif i > n - Dop.boundary_point_count && wrap.upper === nothing
         collect(Dop.high_boundary_coefs[n - i + 1]),
             ((1 - Dop.boundary_stencil_length):0) .+ (n - i)
     else
+        wrapping = periodic
         array_interior_stencil(Dop, ranges[j], j, N)
     end
     slices = [
-        array_slice(u, s, ranges, indexmap; shiftx = x, offset = k, periodic = periodic)
+        array_slice(u, s, ranges, indexmap; shiftx = x, offset = k, periodic = wrapping)
             for k in taps
     ]
     return array_stencil(weights, slices)

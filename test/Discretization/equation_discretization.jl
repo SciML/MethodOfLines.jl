@@ -1149,6 +1149,58 @@ end
     end
 end
 
+@testset "Boundary layers next to a two-domain interface match the pointwise scheme" begin
+    # At six points a fourth order one-sided stencil at the far end reaches the interface
+    # point, which the pointwise scheme reads from its own domain. The state is
+    # discontinuous across the interface, so reading the other domain would show.
+    @parameters t x1 x2 y p
+    @variables c1(..) c2(..)
+    Dt = Differential(t)
+    Dy = Differential(y)
+    Dx1 = Differential(x1)
+    Dx2 = Differential(x2)
+    C1 = c1(t, x1, y)
+    C2 = c2(t, x2, y)
+    bcs = [
+        c1(0, x1, y) ~ 0.0, c2(0, x2, y) ~ 0.0,
+        c1(t, 0, y) ~ 0.0, c2(t, 1, y) ~ 0.0,
+        c1(t, 0.5, y) ~ c2(t, 0.5, y), Dx1(c1(t, 0.5, y)) ~ Dx2(c2(t, 0.5, y)),
+        c1(t, x1, 0) ~ 0.0, c1(t, x1, 1) ~ 0.0, c2(t, x2, 0) ~ 0.0, c2(t, x2, 1) ~ 0.0,
+    ]
+    domains = [
+        t ∈ Interval(0.0, 1.0), x1 ∈ Interval(0.0, 0.5), x2 ∈ Interval(0.5, 1.0),
+        y ∈ Interval(0.0, 1.0),
+    ]
+    # Sorted: the two forms order their equations differently. The zero term with a
+    # transverse derivative in its coefficient forces the pointwise scheme.
+    function residual(rhs; pointwise)
+        zero_term(C, Dx) = pointwise ? p * Dy((Dx^2)(C) * Dy(C)) : 0
+        @named sys = PDESystem(
+            [
+                Dt(C1) ~ rhs(C1, Dx1) + zero_term(C1, Dx1),
+                Dt(C2) ~ rhs(C2, Dx2) + zero_term(C2, Dx2),
+            ],
+            bcs, domains, [t, x1, x2, y], [C1, C2], [p];
+            initial_conditions = Dict(p => 0.0)
+        )
+        disc = MOLFiniteDifference([x1 => 0.1, x2 => 0.1, y => 0.1], t; approx_order = 4)
+        prob = discretize(sys, disc; fallback = false)
+        n = length(prob.u0)
+        out = zeros(n)
+        prob.f(out, [cos(2i) for i in 1:n], [sin(3i) for i in 1:n], prob.p, 0.3)
+        return sort(out), length(equations(prob.f.sys))
+    end
+    for rhs in (
+            (C, Dx) -> (Dx^2)(C) + Dy((1 + y) * Dy(C)),
+            (C, Dx) -> Dx((1 + y) * Dx(C)) + Dy((1 + y) * Dy(C)),
+        )
+        array, narray = residual(rhs; pointwise = false)
+        reference, npoint = residual(rhs; pointwise = true)
+        @test array ≈ reference rtol = 1.0e-12
+        @test narray < npoint
+    end
+end
+
 @testset "Coefficient parameters stay live in the array residual" begin
     @parameters t x y a b[1:2]
     @variables u(..)
