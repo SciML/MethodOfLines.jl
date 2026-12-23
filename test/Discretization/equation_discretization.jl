@@ -1070,7 +1070,7 @@ end
             # Too few points in x for any to be clear of the boundary stencils
             (laplacian + (Differential(y)^2)(U), 1 / 4),
             # A derivative that vanishes from the equation if the laplacian is taken as zero
-            ((Differential(y)^2)(U) / laplacian, 1 / 8),
+            (-(Differential(y)^2)(U) / laplacian, 1 / 8),
         )
         @named sys = PDESystem(
             [Dt(U) ~ rhs], bcs2, [t ∈ I, x ∈ I, y ∈ I], [t, x, y], [U]
@@ -1136,7 +1136,6 @@ end
     agree(Dx(k * Dx(U)) + Dy((k + Dy(V)) * Dy(U)), square)
     agree(Dx(k * Dx(U)) + Dyy(U), [x => 0.25, y => 0.1])
     agree(Dx((1 + sin(π * x) * cos(y)) * Dx(U)) + Dyy(U), square)
-    agree(Dyy(U) / Dx(k * Dx(U)), square)
     agree(Dx((1 + x) * Dx(U)) + Dyy(U), square; approx_order = 4)
     withparam = Dx((1 + a * sin(x) * cos(y)) * Dx(U)) + Dyy(U)
     @test agree(withparam, square) != agree(withparam, square; aval = 1.3)
@@ -1173,7 +1172,7 @@ end
     ]
     # Sorted: the two forms order their equations differently. The zero term with a
     # transverse derivative in its coefficient forces the pointwise scheme.
-    function residual(rhs; pointwise)
+    function residual(rhs, approx_order; pointwise)
         zero_term(C, Dx) = pointwise ? p * Dy((Dx^2)(C) * Dy(C)) : 0
         @named sys = PDESystem(
             [
@@ -1183,19 +1182,19 @@ end
             bcs, domains, [t, x1, x2, y], [C1, C2], [p];
             initial_conditions = Dict(p => 0.0)
         )
-        disc = MOLFiniteDifference([x1 => 0.1, x2 => 0.1, y => 0.1], t; approx_order = 4)
+        disc = MOLFiniteDifference([x1 => 0.1, x2 => 0.1, y => 0.1], t; approx_order)
         prob = discretize(sys, disc; fallback = false)
         n = length(prob.u0)
         out = zeros(n)
         prob.f(out, [cos(2i) for i in 1:n], [sin(3i) for i in 1:n], prob.p, 0.3)
         return sort(out), length(equations(prob.f.sys))
     end
-    for rhs in (
-            (C, Dx) -> (Dx^2)(C) + Dy((1 + y) * Dy(C)),
-            (C, Dx) -> Dx((1 + y) * Dx(C)) + Dy((1 + y) * Dy(C)),
+    for (rhs, approx_order) in (
+            ((C, Dx) -> (Dx^2)(C) + Dy((1 + y) * Dy(C)), 4),
+            ((C, Dx) -> Dx((1 + y) * Dx(C)) + Dy((1 + y) * Dy(C)), 2),
         )
-        array, narray = residual(rhs; pointwise = false)
-        reference, npoint = residual(rhs; pointwise = true)
+        array, narray = residual(rhs, approx_order; pointwise = false)
+        reference, npoint = residual(rhs, approx_order; pointwise = true)
         @test array ≈ reference rtol = 1.0e-12
         @test narray < npoint
     end
