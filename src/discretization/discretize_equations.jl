@@ -298,9 +298,13 @@ function discretize_equation_array_form(
         # pointwise.
         layered = !isempty(nllap_matches) && all(isempty, values(nllap_orders))
         # The matched laplacians are replaced whole, so the operators `d_orders` reports for
-        # their nested derivatives are never applied and must not narrow the bands.
+        # their nested derivatives are never applied and must not narrow the bands. Each
+        # gets its own placeholder: a number could cancel the terms around it.
         if layered
-            matched = Dict(m.term => 0 for m in nllap_matches)
+            matched = Dict(
+                m.term => Symbolics.variable(Symbol("##mol_nllap"), i)
+                    for (i, m) in enumerate(nllap_matches)
+            )
             rest = pde_substitute(pde.lhs, matched) => pde_substitute(pde.rhs, matched)
             pdeorders = Dict(x => d_orders(x, [rest]) for x in args)
         end

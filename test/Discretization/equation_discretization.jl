@@ -1065,14 +1065,22 @@ end
         @test coarse == fine
     end
 
-    # Too few points in x for any to be clear of the boundary stencils
-    eq = Dt(U) ~ Differential(x)(k2 * Differential(x)(U)) + (Differential(y)^2)(U)
-    @named sys = PDESystem([eq], bcs2, [t ∈ I, x ∈ I, y ∈ I], [t, x, y], [U])
-    counts = map((10, 16)) do n
-        disc_sys, _ = symbolic_discretize(sys, MOLFiniteDifference([x => 1 / 4, y => 1 / n], t))
-        length(get_eqs(disc_sys))
+    laplacian = Differential(x)(k2 * Differential(x)(U))
+    for (rhs, dx) in (
+            # Too few points in x for any to be clear of the boundary stencils
+            (laplacian + (Differential(y)^2)(U), 1 / 4),
+            # A derivative that vanishes from the equation if the laplacian is taken as zero
+            ((Differential(y)^2)(U) / laplacian, 1 / 8),
+        )
+        @named sys = PDESystem(
+            [Dt(U) ~ rhs], bcs2, [t ∈ I, x ∈ I, y ∈ I], [t, x, y], [U]
+        )
+        counts = map((10, 16)) do n
+            disc = MOLFiniteDifference([x => dx, y => 1 / n], t)
+            length(get_eqs(first(symbolic_discretize(sys, disc))))
+        end
+        @test counts[1] == counts[2]
     end
-    @test counts[1] == counts[2]
 end
 
 @testset "Nonlinear laplacian residuals equal the pointwise scheme's" begin
@@ -1128,6 +1136,7 @@ end
     agree(Dx(k * Dx(U)) + Dy((k + Dy(V)) * Dy(U)), square)
     agree(Dx(k * Dx(U)) + Dyy(U), [x => 0.25, y => 0.1])
     agree(Dx((1 + sin(π * x) * cos(y)) * Dx(U)) + Dyy(U), square)
+    agree(Dyy(U) / Dx(k * Dx(U)), square)
     agree(Dx((1 + x) * Dx(U)) + Dyy(U), square; approx_order = 4)
     withparam = Dx((1 + a * sin(x) * cos(y)) * Dx(U)) + Dyy(U)
     @test agree(withparam, square) != agree(withparam, square; aval = 1.3)
