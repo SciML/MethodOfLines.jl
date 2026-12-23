@@ -81,6 +81,8 @@ function brusselator2d(N)
     Dxx = Differential(x)^2
     Dyy = Differential(y)^2
     ∇²(w) = Dxx(w) + Dyy(w)
+    # The measured calls stay near t = 0, before the forcing switches on: its term is part of
+    # the compiled right-hand side, but contributes zero there.
     forcing(x, y, t) = (((x - 0.3)^2 + (y - 0.6)^2) <= 0.1^2) * (t >= 1.1) * 5.0
     α = 10.0
     eq = [
@@ -88,7 +90,7 @@ function brusselator2d(N)
             α * ∇²(u(x, y, t)) + forcing(x, y, t),
         Dt(v(x, y, t)) ~ 3.4 * u(x, y, t) - v(x, y, t) * u(x, y, t)^2 + α * ∇²(v(x, y, t)),
     ]
-    domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0), t ∈ Interval(0.0, 1.0)]
+    domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0), t ∈ Interval(0.0, 11.5)]
     bcs = [
         u(x, y, 0) ~ 22 * (y * (1 - y))^(3 / 2), v(x, y, 0) ~ 27 * (x * (1 - x))^(3 / 2),
         u(0, y, t) ~ u(1, y, t), u(x, 0, t) ~ u(x, 1, t),
