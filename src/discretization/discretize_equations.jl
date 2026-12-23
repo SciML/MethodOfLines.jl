@@ -279,6 +279,7 @@ function discretize_equation_array_form(
     nllap_orders = Dict()
     sph_matches = SphericalMatch[]
     sph_orders = Dict()
+    layered = false
     if !isstag
         nllap_matches = match_nonlinlap_terms(terms, s, depvars)
         for m in nllap_matches
@@ -292,9 +293,13 @@ function discretize_equation_array_form(
             orders = Set(nonlinlap_coeff_orders(m, depvars, derivweights))
             sph_orders[m.x] = union(get(sph_orders, m.x, Set{Int}()), orders)
         end
+        # A second or higher derivative inside a coefficient is centered or half-offset in the
+        # pointwise scheme depending on the direction, so there the boundary layers stay
+        # pointwise.
+        layered = !isempty(nllap_matches) && all(isempty, values(nllap_orders))
         # The matched laplacians are replaced whole, so the operators `d_orders` reports for
         # their nested derivatives are never applied and must not narrow the bands.
-        if !isempty(nllap_matches)
+        if layered
             matched = Dict(m.term => 0 for m in nllap_matches)
             rest = pde_substitute(pde.lhs, matched) => pde_substitute(pde.rhs, matched)
             pdeorders = Dict(x => d_orders(x, [rest]) for x in args)
@@ -305,7 +310,7 @@ function discretize_equation_array_form(
     ishermite && array_hermite_mixed_orders!(mixedorders, pde, s, slicevars, derivweights)
     bands, clean = array_bands(
         interior, s, args, pdeorders, derivweights, indexmap, periodic, nllap_orders,
-        sph_orders, mixedorders
+        sph_orders, mixedorders, layered
     )
     any(isempty, bands) && throw(ArrayFormFallback("empty core region"))
     N = length(args)
@@ -868,6 +873,7 @@ the branch conditions in `central_difference_weights_and_stencil` and
 Layers left out only because a nonlinear laplacian takes a boundary stencil there are kept
 as one range each: a pointwise frame has a point per tangential grid point, and with a
 coefficient varying over the grid no two of its equations are translates of each other.
+`layered = false` leaves them in the frame.
 
 A wrapping end — self-periodic or two-domain — has no such boundary branch: the interior
 stencil applies through that end, but for points within a stencil of the seam some taps
@@ -889,7 +895,7 @@ select — at first order and `approx_order` 4/6 this is the original mixed firs
 """
 function array_bands(
         interior, s, args, pdeorders, derivweights, indexmap, periodic,
-        nllap_orders, sph_orders, mixedorders
+        nllap_orders, sph_orders, mixedorders, layered
     )
     N = length(args)
     bands = [UnitRange{Int}[] for _ in 1:N]
@@ -980,8 +986,7 @@ function array_bands(
                 )
             )
         end
-        # Every other operator takes its interior stencil over `outer`; the layers of it
-        # where only a nonlinear laplacian takes a boundary stencil are ranges of their own.
+        # Every other operator takes its interior stencil over `outer`.
         outer = lo:hi
         if haskey(nllap_orders, x)
             nllo, nlhi, nlmin, nlmax = array_nonlinlap_constraints(
@@ -992,7 +997,13 @@ function array_bands(
             wlower === nothing && (lo = max(lo, nllo, 1 - nlmin))
             wupper === nothing && (hi = min(hi, nlhi, n - nlmax))
         end
-        lo > hi && return bands, clean
+        layered || (outer = lo:hi)
+        if lo > hi
+            # Too few points for a clean range: every one of them is a layer.
+            isempty(outer) && return bands, clean
+            bands[j] = [i:i for i in outer]
+            continue
+        end
         lowlayers = [i:i for i in first(outer):(lo - 1)]
         highlayers = [i:i for i in (hi + 1):last(outer)]
         if wlower === nothing && wupper === nothing

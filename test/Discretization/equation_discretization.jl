@@ -1044,9 +1044,77 @@ end
         end
         @test coarse == fine
     end
+
+    # Too few points in x for any to be clear of the boundary stencils
+    eq = Dt(U) ~ Differential(x)(k2 * Differential(x)(U)) + (Differential(y)^2)(U)
+    @named sys = PDESystem([eq], bcs2, [t ∈ I, x ∈ I, y ∈ I], [t, x, y], [U])
+    counts = map((10, 16)) do n
+        disc_sys, _ = symbolic_discretize(sys, MOLFiniteDifference([x => 1 / 4, y => 1 / n], t))
+        length(get_eqs(disc_sys))
+    end
+    @test counts[1] == counts[2]
 end
 
-@testset "Nonlinear laplacian boundary layers match the pointwise scheme" begin
+@testset "Nonlinear laplacian residuals equal the pointwise scheme's" begin
+    @parameters t x y p
+    @variables u(..) v(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    Dxx = Dx^2
+    Dyy = Dy^2
+    U = u(t, x, y)
+    V = v(t, x, y)
+    I = Interval(0.0, 1.0)
+    profile(w, x, y) = x^3 + w * sin(1 + 2x + 3y)
+    boundary(f, w) = [
+        f(0, x, y) ~ profile(w, x, y), f(t, 0, y) ~ profile(w, 0, y),
+        f(t, 1, y) ~ profile(w, 1, y), f(t, x, 0) ~ profile(w, x, 0),
+        f(t, x, 1) ~ profile(w, x, 1),
+    ]
+    bcs = vcat(boundary(u, 0.3), boundary(v, 0.7))
+
+    # Rates at the initial condition, by state. The array form has no transverse derivative
+    # in a coefficient, so a term holding one, scaled by zero, makes `pointwise` the
+    # pointwise scheme throughout.
+    function rates(rhs, dxs; pointwise)
+        pointwise && (rhs += p * Dx(Dyy(U) * Dx(U)))
+        @named sys = PDESystem(
+            [Dt(U) ~ rhs, Dt(V) ~ Dxx(V) + Dyy(V)], bcs, [t ∈ I, x ∈ I, y ∈ I],
+            [t, x, y], [U, V], [p]; initial_conditions = Dict(p => 0.0)
+        )
+        disc = MOLFiniteDifference(dxs, t)
+        pointwise || @test narrayeqs_interior(first(symbolic_discretize(sys, disc))) > 1
+        prob = ode_discretize(sys, disc)
+        du = prob.f(prob.u0, prob.p, 0.0)
+        return Dict(string.(unknowns(prob.f.sys)) .=> du)
+    end
+    function agree(rhs, dxs, keep = Returns(true))
+        array = rates(rhs, dxs; pointwise = false)
+        reference = rates(rhs, dxs; pointwise = true)
+        @test keys(array) == keys(reference)
+        states = filter(keep, collect(keys(reference)))
+        @test !isempty(states)
+        return @test [array[k] for k in states] ≈ [reference[k] for k in states] rtol = 1.0e-10
+    end
+
+    square = [x => 0.1, y => 0.1]
+    k = 1 + 0.5 * sin(x) * cos(y)
+    for c in (k, k * U, 1 + Dx(U)^2, 1 + V^2, k + Dx(V))
+        agree(Dx(c * Dx(U)) + Dyy(U), square)
+    end
+    agree(Dx(k * Dx(U)) + Dy((k + Dy(V)) * Dy(U)), square)
+    agree(Dx(k * Dx(U)) + Dyy(U), [x => 0.25, y => 0.1])
+
+    # With a second derivative in the coefficient only the frame is pointwise, the core
+    # uses the half-offset stencil: compare the layers next to a boundary in x.
+    inframe(name) = parse(Int, match(r"\[(\d+),", name)[1]) in (2, 3, 10)
+    for c in (1 + Dxx(U), 1 + Dxx(V))
+        agree(Dx(c * Dx(U)) + Dxx(U) + Dyy(U), square, inframe)
+    end
+end
+
+@testset "Nonlinear laplacian boundary layers match the 1D scheme" begin
     # In 1D the layers next to a boundary are single points, discretized by the pointwise
     # scheme. A 2D problem uniform in the other direction must reproduce them.
     @parameters t x y
