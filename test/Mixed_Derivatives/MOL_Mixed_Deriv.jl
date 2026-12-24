@@ -250,3 +250,35 @@ end
 
     @test usol ≈ asol atol = 1.0e-2
 end
+
+# `Dx(Dy(Dx(u)))` needs an auxiliary variable for `Dx(u)`, which has to be substituted
+# inside the outer derivatives; before, `transform_pde_system!` never returned.
+@testset "Nested mixed derivative Dx(Dy(Dx(u))) is discretized (#779)" begin
+    @parameters x y
+    @variables u(..)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    Dxx = Dx^2
+    Dyy = Dy^2
+
+    eq = Dxx(u(x, y)) + Dyy(u(x, y)) + Dx(Dy(Dx(u(x, y)))) ~ 1
+    bcs = [u(0, y) ~ 0, u(1, y) ~ y, u(x, 0) ~ 0, u(x, 1) ~ x]
+    domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    @named pdesys = PDESystem(eq, bcs, domains, [x, y], [u(x, y)])
+
+    disc = MOLFiniteDifference([x => 9, y => 9])
+    sys, _ = @test_logs (:warn,) match_mode = :any symbolic_discretize(pdesys, disc)
+    @test sys isa ModelingToolkit.System
+
+    @parameters t
+    @variables v(..)
+    Dt = Differential(t)
+    eq1 = Dt(v(t, x)) + Dx(Dt(Dx(v(t, x)))) ~ 0
+    bcs1 = [v(0, x) ~ x, v(t, 0) ~ 0, v(t, 1) ~ 1]
+    domains1 = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)]
+    @named pdesys1 = PDESystem(eq1, bcs1, domains1, [t, x], [v(t, x)])
+    sys1, _ = @test_logs (:warn,) match_mode = :any symbolic_discretize(
+        pdesys1, MOLFiniteDifference([x => 9], t)
+    )
+    @test sys1 isa ModelingToolkit.System
+end
