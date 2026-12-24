@@ -141,5 +141,23 @@ end
         @test length(s_edge.axies[x1]) == n1 + 1
         @test first(s_edge.axies[x1]) == d1[1] && last(s_edge.axies[x1]) == d1[2]
         @test s_edge.dxs[x1] isa Number
+        @test length(s_edge.grid[x1]) == n1 + 2
+        @test isapprox((s_edge.grid[x1][1] + s_edge.grid[x1][2]) / 2, d1[1]; atol = 1e-14)
+        @test isapprox((s_edge.grid[x1][end - 1] + s_edge.grid[x1][end]) / 2, d1[2]; atol = 1e-14)
+    end
+
+    # Regression: EdgeAlignedGrid integer-count axes where start:step:stop would drop the right ghost node
+    @parameters t x
+    @variables u(..)
+    for (dom, n) in (((0.0, 0.9), 7), ((0.0, 0.9), 14), ((0.0, 0.9), 50), ((0.0, 0.1), 22), ((0.0, Float64(pi)), 50))
+        eq = Differential(t)(u(t, x)) ~ (Differential(x)^2)(u(t, x))
+        bcs = [u(0, x) ~ 0.0, u(t, dom[1]) ~ 0.0, u(t, dom[2]) ~ 1.0]
+        @named pdesys = PDESystem(eq, bcs, [t ∈ Interval(0.0, 1.0), x ∈ Interval(dom...)], [t, x], [u(t, x)])
+        disc_edge = MOLFiniteDifference([x => n], t; grid_align = edge_align)
+        v_edge = MethodOfLines.VariableMap(pdesys, disc_edge)
+        s_edge = MethodOfLines.construct_discrete_space(v_edge, disc_edge)
+        @test length(s_edge.grid[x]) == n + 2
+        @test isapprox((s_edge.grid[x][1] + s_edge.grid[x][2]) / 2, dom[1]; atol = 1e-14)
+        @test isapprox((s_edge.grid[x][end - 1] + s_edge.grid[x][end]) / 2, dom[2]; atol = 1e-14)
     end
 end

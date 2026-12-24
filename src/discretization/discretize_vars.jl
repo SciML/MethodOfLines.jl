@@ -496,7 +496,7 @@ end
         xdomain = intervals[x]
         dx = prepare_dx(discretization.dxs[x], xdomain, discretization.grid_align)
         if dict[x] isa StepRangeLen
-            x => (xdomain[1] - dx / 2):dx:(xdomain[2] + dx / 2)
+            x => range(xdomain[1] - dx / 2, xdomain[2] + dx / 2; length = length(dict[x]) + 1)
         else
             discx = [(dict[x][i] + dict[x][i + 1]) / 2 for i in 1:(length(dict[x]) - 1)]
             pushfirst!(discx, discx[1] - 2 * (discx[1] - xdomain[1]))
