@@ -489,3 +489,24 @@ end
     # @test_broken sol[u(t, x)][end, 2:end] ≈ utrue atol = 0.1
     # Too dispersive ^
 end
+
+@testset "Upwind of order $order is exact for polynomials of that degree" for order in 1:3
+    @parameters t x
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+
+    for v in (1, -1)
+        # solves the equation, with a boundary condition where it flows in
+        exact(x, t) = (x - v * t)^order
+        inflow, free = v > 0 ? (0, 0.1:0.1:1) : (1, 0:0.1:0.9)
+        bcs = [u(0, x) ~ exact(x, 0), u(t, inflow) ~ exact(inflow, t)]
+        domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)]
+        @named pdesys = PDESystem(
+            Dt(u(t, x)) ~ -v * Dx(u(t, x)), bcs, domains, [t, x], [u(t, x)]
+        )
+        disc = MOLFiniteDifference([x => 0.1], t; advection_scheme = UpwindScheme(order))
+        prob = ode_discretize(pdesys, disc)
+        @test sort(prob.f(prob.u0, prob.p, 0.0)) ≈ sort(-v * order .* free .^ (order - 1))
+    end
+end
