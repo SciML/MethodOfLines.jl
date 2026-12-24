@@ -112,6 +112,10 @@ println("Discretization:")
 @time prob = discretize(pdesys, discretization)
 ```
 
+On a grid of this size a sparse Jacobian pays off: with
+`discretize(pdesys, discretization; sparse = true)` the solve below takes about
+1 s instead of 9 s once it is compiled. [Problem types](@ref) has more on it.
+
 ## Solving the problem
 
 Use an implicit [DAE solver](https://docs.sciml.ai/DiffEqDocs/stable/solvers/dae_solve/)
