@@ -813,6 +813,38 @@ Base.:+(a::BranchReal, b::Int) = a.v < 2 ? Float32(a.v + b) : a.v + b
     @test_throws ArgumentError MethodOfLines._fused_node!(MethodOfLines._FusedStencilBuilder((3,)), 1 + 2im)
 end
 
+@testset "FusedStencil next to a factor on fewer axes" begin
+    @variables A[1:3, 1:2] B[1:3]
+    g(A, B) = B .* A .+ 2 .* A
+    ex = MethodOfLines.fuse_stencils(Symbolics.unwrap(g(A, B)))
+    @test Symbolics.SymbolicUtils.operation(ex) isa MethodOfLines.FusedStencil
+    a, b = [1.0 2.0; 3.0 4.0; 5.0 6.0], [10.0, 20.0, 30.0]
+    @test first(build_function(ex, A, B; expression = Val(false)))(a, b) == g(a, b)
+
+    # `v` depends on `x` alone: every evolution equation still gets the loop.
+    @parameters t x y
+    @variables u(..) v(..)
+    Dt, Dxx, Dyy = Differential(t), Differential(x)^2, Differential(y)^2
+    @named sys = PDESystem(
+        [
+            Dt(u(t, x, y)) ~ Dxx(u(t, x, y)) + Dyy(u(t, x, y)) + v(t, x) * u(t, x, y),
+            Dt(v(t, x)) ~ Dxx(v(t, x)),
+        ],
+        [
+            u(0, x, y) ~ sinpi(x) * sinpi(y), v(0, x) ~ sinpi(x), v(t, 0) ~ 0.0, v(t, 1) ~ 0.0,
+            u(t, 0, y) ~ 0.0, u(t, 1, y) ~ 0.0, u(t, x, 0) ~ 0.0, u(t, x, 1) ~ 0.0,
+        ],
+        [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)],
+        [t, x, y], [u(t, x, y), v(t, x)]
+    )
+    disc = MOLFiniteDifference(
+        [x => 0.25, y => 0.25], t; approx_order = 2, advection_scheme = HermiteScheme()
+    )
+    eqs = ModelingToolkit.equations(first(symbolic_discretize(sys, disc)))
+    evolution = filter(eq -> occursin("Differential(t", string(eq.lhs)), eqs)
+    @test all(eq -> occursin("FusedStencil", string(eq.rhs)), evolution)
+end
+
 @testset "HermiteScheme rejects invalid explicit mappings" begin
     @parameters t x
     @variables u(..) v(..) w(..) z(..) q(..)
