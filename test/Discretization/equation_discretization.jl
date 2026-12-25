@@ -5537,17 +5537,24 @@ end
         end
     end
     uadv(t, x, y) = 1 + x + 2y - 2t
-    for bcs in ([dirichlet(uadv, x); dirichlet(uadv, y)], [dirichlet(uadv, x); neumann[3:4]])
+    uper(t, x, y) = 1 + 2y - t
+    advcases = [
+        (uadv, [dirichlet(uadv, x); dirichlet(uadv, y)]),
+        (uadv, [dirichlet(uadv, x); neumann[3:4]]),
+        (uper, [u(t, 0, y) ~ u(t, 1, y); dirichlet(uper, y)]),
+        (uper, [u(t, 0, y) ~ u(t, 1, y); neumann[3:4]]),
+    ]
+    for (fadv, bcs) in advcases
         @named advsys = PDESystem(
             [Dt(U) ~ -Dx(U) - Dy(U) / 2 + (Dx(Dx(U)) + Dy(Dy(U))) / 10],
-            [u(0, x, y) ~ uadv(0, x, y); bcs], domains, [t, x, y], [U]
+            [u(0, x, y) ~ fadv(0, x, y); bcs], domains, [t, x, y], [U]
         )
         disc = MOLFiniteDifference([x => 1 / 16, y => 1 / 16], t; advection_scheme = WENOScheme())
         sys, tspan = symbolic_discretize(advsys, disc)
         sol = solve(ODEProblem(mtkcompile(sys), nothing, tspan), Rodas4(); abstol = 1.0e-10, reltol = 1.0e-10)
         @test SciMLBase.successful_retcode(sol)
         S, xs, ys = sol[U][end, :, :], sol[x], sol[y]
-        @test maximum(abs(S[i, j] - uadv(T, xs[i], ys[j])) for i in eachindex(xs), j in eachindex(ys)) < 1.0e-6
+        @test maximum(abs(S[i, j] - fadv(T, xs[i], ys[j])) for i in eachindex(xs), j in eachindex(ys)) < 1.0e-6
     end
     @named clash = PDESystem(
         [Dt(U) ~ Dx(Dx(U)) + Dy(Dy(U))],

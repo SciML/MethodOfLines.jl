@@ -3873,7 +3873,8 @@ function array_corner_eqs(s, interiormap, u, N; bcmap = nothing, derivweights = 
                 p = findfirst(==(k), J)
                 p === nothing ? ranges[k] : (I[p]:I[p])
             end
-            eq = array_corner_dirichlet(s, u, sub, J, bcmap)
+            eq = array_corner_periodic(s, u, sub, J, bcmap)
+            eq === nothing && (eq = array_corner_dirichlet(s, u, sub, J, bcmap))
             eq === nothing && (eq = array_corner_band_extrapolation(s, u, sub, J, lo, hi, bcmap, derivweights))
             push!(eqs, eq === nothing ? arr[sub...] ~ zeros(map(length, sub)) : eq)
         end
@@ -4022,8 +4023,7 @@ end
     has_mixed_derivative(interiormap, s)
 
 Whether any equation of the system differentiates in two different spatial directions,
-e.g. `Dx(Dy(u))`. Only such stencils read the corner points of a grid, so only then do
-the corners need values (see `array_corner_extrapolation`).
+e.g. `Dx(Dy(u))`. Only such stencils read the corner points of a grid.
 """
 function has_mixed_derivative(interiormap, s)
     return any(eq -> has_mixed_derivative(eq, s), keys(interiormap.var))
