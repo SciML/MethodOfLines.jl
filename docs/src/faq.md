@@ -99,14 +99,19 @@ There are changes in the works to roll this back in to `for` loops over each poi
 ## What values do the corners of my domain take?
 
 No PDE or boundary condition applies at a corner (a grid point on two or more boundaries).
-If the system has a mixed spatial derivative such as `Dx(Dy(u))`, the stencils next to a
-corner read it, so MethodOfLines sets each corner by extrapolating from the neighbouring
-boundary points along one direction. Otherwise nothing reads the corners and they are held
-at 0. They are also held at 0 next to a periodic direction or an interface between domains,
-when a boundary band is wider than one point, when the interior is too short for the
-extrapolation stencil, and for array-valued dependent variables such as `u(..)[1:n]`.
-For HermiteScheme, corners and edges shared by Dirichlet faces take the prescribed values
-where the boundary data can be evaluated.
+With `MOLFiniteDifference`, each corner takes, in this order:
+
+1. its periodic image, if an adjacent direction is periodic (`u[1, 1] = u[end, end]` when
+   doubly periodic);
+2. the boundary data of an adjacent face with a Dirichlet condition, on a center-aligned
+   grid (the mean of the data where two adjacent faces disagree);
+3. otherwise, an extrapolation from the neighbouring points along one direction.
+
+Corner regions wider than one point, such as the 2 × 2 blocks of `WENOScheme`, are filled
+point by point the same way. Corners are held at 0 next to an interface between two
+domains when no adjacent face is Dirichlet, when the interior is too short for the
+extrapolation stencil, for array-valued dependent variables such as `u(..)[1:n]`, and with
+`PseudospectralDiscretization`.
 
 ## Why does a steady solve return `Stalled` although the answer is exact?
 
