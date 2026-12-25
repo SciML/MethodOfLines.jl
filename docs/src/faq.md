@@ -99,14 +99,22 @@ There are changes in the works to roll this back in to `for` loops over each poi
 ## What values do the corners of my domain take?
 
 No PDE or boundary condition applies at a corner (a grid point on two or more boundaries).
-If the system has a mixed spatial derivative such as `Dx(Dy(u))`, the stencils next to a
-corner read it, so MethodOfLines sets each corner by extrapolating from the neighbouring
-boundary points along one direction. Otherwise nothing reads the corners and they are held
-at 0. They are also held at 0 next to a periodic direction or an interface between domains,
-when a boundary band is wider than one point, when the interior is too short for the
-extrapolation stencil, and for array-valued dependent variables such as `u(..)[1:n]`.
-For HermiteScheme, corners and edges shared by Dirichlet faces take the prescribed values
-where the boundary data can be evaluated.
+On the finite difference path, each corner region is filled in the following order:
+
+1. If any adjacent direction is self-periodic, the corner takes the value of its periodic
+   image along every such direction (for example `u[1, 1] = u[end, end]` when doubly
+   periodic, or `u[1, 1] = u[end, 1]` when periodic in `x` only).
+2. On a center-aligned grid, if any adjacent direction has an explicit Dirichlet condition
+   whose data can be evaluated at the corner, the corner takes that boundary value (or the
+   mean of the Dirichlet values when more than one adjacent direction supplies one and they
+   differ).
+3. Otherwise, the corner is extrapolated from the neighbouring boundary points along one
+   direction using the boundary extrapolation operator of `generate_extrap_eqs!`.
+
+Corners are held at 0 only when none of those apply (for example next to a non-periodic
+interface between domains, when a boundary band is wider than one point, when the interior
+is too short for the extrapolation stencil, or for array-valued dependent variables such as
+`u(..)[1:n]`).
 
 ## Why does a steady solve return `Stalled` although the answer is exact?
 

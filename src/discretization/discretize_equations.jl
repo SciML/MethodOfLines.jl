@@ -164,15 +164,12 @@ function PDEBase.discretize_equation!(
     nbceqs = length(disc_state.bceqs)
     generate_extrap_eqs!(disc_state, pde, eqvar, s, derivweights, interiormap, bcmap)
     array_lift_bceqs!(disc_state, nbceqs, s)
-    # corner values are only read by mixed derivative stencils
-    cornerweights = derivweights.advection_scheme isa HermiteScheme ||
-        has_mixed_derivative(interiormap, s) ? derivweights : nothing
     try
         vcat!(
             disc_state.bceqs,
             array_corner_eqs(
                 s, interiormap, eqvar, ndims(s.discvars[eqvar]);
-                bcmap, derivweights = cornerweights
+                bcmap, derivweights
             )
         )
     catch e
@@ -3873,33 +3870,115 @@ function array_corner_eqs(s, interiormap, u, N; bcmap = nothing, derivweights = 
 end
 
 """
+    array_corner_periodic(s, u, ranges, J, hi, dims, bcmap)
+
+For a corner region `ranges` with at least one self-periodic direction in `J` whose upper
+face lies in the interior (`hi[j] == dims[j]`), equate the slice to its periodic image along
+every such direction, or return `nothing` if none apply. Each shift maps a lower boundary
+index `1` to `dims[j]`, strictly reducing the number of non-interior bands, so the equations
+cannot form a cycle.
+"""
+function array_corner_periodic(s, u, ranges, J, hi, dims, bcmap)
+    args = ivs(u, s)
+    uop = operation(u)
+    periodic_dirs = Int[]
+    for j in J
+        length(ranges[j]) == 1 && first(ranges[j]) == 1 || continue
+        hi[j] == dims[j] || continue
+        x = args[j]
+        ifaces = filter_interfaces(get(bcmap[uop], x, []))
+        !isempty(ifaces) &&
+            all(
+            b -> b isa InterfaceBoundary && isequal(depvar(b.u, s), u) &&
+                isequal(depvar(b.u2, s), u) && isequal(b.x, x) && isequal(b.x2, x),
+            ifaces
+        ) &&
+            any(b -> b isa InterfaceBoundary{Val{false}(), Val{true}()}, ifaces) &&
+            push!(periodic_dirs, j)
+    end
+    isempty(periodic_dirs) && return nothing
+    shifted = ntuple(i -> i in periodic_dirs ? (dims[i]:dims[i]) : ranges[i], length(args))
+    arr = array_variable(u, s)
+    return arr[ranges...] ~ arr[shifted...]
+end
+
+"""
+    array_corner_dirichlet(s, u, ranges, J, dims, bcmap)
+
+For a corner region `ranges` on a center-aligned grid with an explicit order-0 (Dirichlet)
+condition on at least one direction in `J`, evaluate that boundary data on `ranges`, or
+return `nothing` if none applies. When more than one direction in `J` supplies Dirichlet
+data and they differ, take their elementwise mean.
+"""
+function array_corner_dirichlet(s, u, ranges, J, dims, bcmap)
+    get_grid_type(s) <: CenterAlignedGrid || return nothing
+    args = ivs(u, s)
+    uop = operation(u)
+    vals = Array[]
+    for j in J
+        length(ranges[j]) == 1 || continue
+        i = first(ranges[j])
+        (i == 1 || i == dims[j]) || continue
+        x = args[j]
+        raw = get(bcmap[uop], x, [])
+        bcs = filter(b -> !(b isa InterfaceBoundary), raw)
+        (isempty(bcs) || length(bcs) != length(raw)) && continue
+        onside(b) = i == 1 ? b isa LowerBoundary : b isa UpperBoundary
+        dir = filter(b -> onside(b) && b.order == 0, bcs)
+        isempty(dir) && continue
+        b = first(dir)
+        F = symbolic_linear_solve(b.eq, b.u)
+        isequal(Symbolics.value(F), NaN) && continue
+        F = expand_derivatives(F)
+        val = map(CartesianIndices(map(length, ranges))) do I
+            sub = Dict(args[k] => s.grid[args[k]][ranges[k][I[k]]] for k in eachindex(args))
+            substitute(F, sub)
+        end
+        all(w -> _is_corner_data(Symbolics.unwrap(w), s, args), val) || continue
+        push!(vals, val)
+    end
+    isempty(vals) && return nothing
+    val = if length(vals) == 1 || all(v -> isequal(v, first(vals)), vals)
+        first(vals)
+    else
+        map((xs...) -> sum(xs) / length(xs), vals...)
+    end
+    arr = array_variable(u, s)
+    return arr[ranges...] ~ val
+end
+
+"""
     array_corner_extrapolation(s, u, ranges, J, lo, hi, bcmap, derivweights)
 
-The corner region `ranges` (non-interior in the directions `J`) extrapolated along `J[1]`
-with the boundary extrapolation of `generate_extrap_eqs!`, as one slice equation, or
-`nothing` to keep the region at 0.
+The corner region `ranges` (non-interior in the directions `J`) filled in order by:
 
-No face covers these points, but stencils can read them: the centred stencil of a mixed
-derivative `Dx(Dy(u))` next to a 2D corner reads the corner. The taps along `J[1]` lie in
-the interior band of that direction, on fewer boundaries than the region itself (a vertex
-reads edge points, an edge reads face points), so the extrapolations do not form a cycle.
-The row is scaled to unit 1-norm: same solution, but the integer Lagrange weights
-(5, -10, 10, -5, 1) would otherwise enter ModelingToolkit's integer elimination in
-`mtkcompile`, which can overflow.
+1. its periodic image along every self-periodic direction in `J` whose upper face lies in
+   the interior (`array_corner_periodic`),
+2. explicit Dirichlet boundary data on any adjacent direction on a center-aligned grid, or
+   the elementwise mean when several adjacent directions supply differing data
+   (`array_corner_dirichlet`),
+3. extrapolation along `J[1]` with the boundary extrapolation of `generate_extrap_eqs!`,
+   as one slice equation, or `nothing` to keep the region at 0.
 
-The region stays at 0 where nothing needs it or the extrapolation does not apply: no
-`bcmap`/`derivweights` (callers other than the finite difference path, and systems without
-a mixed derivative, whose stencils never read these points), an adjacent periodic
-direction (periodic stencils wrap to interior images and do not read the corner), a
-boundary band wider than one point, or an interior too short for the stencil.
+The taps along `J[1]` lie in the interior band of that direction, on fewer boundaries than
+the region itself (a vertex reads edge points, an edge reads face points), so the
+extrapolations do not form a cycle. The row is scaled to unit 1-norm: same solution, but
+the integer Lagrange weights (5, -10, 10, -5, 1) would otherwise enter ModelingToolkit's
+integer elimination in `mtkcompile`, which can overflow.
+
+The region stays at 0 when none of those apply: no `bcmap`, an adjacent non-periodic
+interface between domains, a boundary band wider than one point, or an interior too short
+for the extrapolation stencil.
 """
 function array_corner_extrapolation(s, u, ranges, J, lo, hi, bcmap, derivweights)
-    (bcmap === nothing || derivweights === nothing) && return nothing
+    bcmap === nothing && return nothing
+    dims = size(s.discvars[u])
+    pe = array_corner_periodic(s, u, ranges, J, hi, dims, bcmap)
+    pe === nothing || return pe
+    ce = array_corner_dirichlet(s, u, ranges, J, dims, bcmap)
+    ce === nothing || return ce
+    derivweights === nothing && return nothing
     args = ivs(u, s)
-    if derivweights.advection_scheme isa HermiteScheme
-        ce = array_hermite_corner_dirichlet(s, u, ranges, J, bcmap)
-        ce === nothing || return ce
-    end
     for j in J
         length(ranges[j]) == 1 || return nothing
         isempty(filter_interfaces(get(bcmap[operation(u)], args[j], []))) || return nothing

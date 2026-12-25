@@ -5464,9 +5464,9 @@ end
     @test log2(e17 / e33) > 1.8
     @test c33 ≈ uexact(0.0, 0.0, T) atol = 3.0e-2
 
-    # Without a mixed derivative nothing reads the corners, and they stay 0
+    # Without a mixed derivative, corners are still extrapolated to the solution
     _, c0 = corner_run(plain, 17)
-    @test c0 == 0
+    @test c0 ≈ uexact(0.0, 0.0, T) atol = 3.0e-2
 
     # 3D: corners, edges and vertices keep their array form, so the number of equations
     # does not depend on the grid (1 interior, 6 faces, 12 edges, 8 vertices)
@@ -5544,4 +5544,131 @@ bc_closure_allocations(f::F, II) where {F} = @allocated f(II)
     hdisc = MOLFiniteDifference([x => 1 / 8, y => 1 / 8], t; advection_scheme = HermiteScheme())
     f2, direct2, _ = closures(heat2, hdisc, [x, y])
     @test length(f2(CartesianIndex(3, 3))) > length(direct2(CartesianIndex(3, 3)))
+end
+
+@testset "Corner values for Dirichlet, periodic, and Neumann BCs" begin
+    @parameters t x y z
+    @variables u(..)
+    Dt, Dx, Dy, Dz = Differential(t), Differential(x), Differential(y), Differential(z)
+    U = u(t, x, y)
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    eq = Dt(U) ~ Dx(Dx(U)) + Dy(Dy(U))
+    disc = MOLFiniteDifference([x => 1 / 8, y => 1 / 8], t; should_transform = false)
+
+    cases = (
+        "Dirichlet u = 1" => [
+            u(0, x, y) ~ 1.0, u(t, 0, y) ~ 1.0, u(t, 1, y) ~ 1.0,
+            u(t, x, 0) ~ 1.0, u(t, x, 1) ~ 1.0,
+        ],
+        "periodic in x, Dirichlet u = 1 in y" => [
+            u(0, x, y) ~ 1.0, u(t, 0, y) ~ u(t, 1, y),
+            u(t, x, 0) ~ 1.0, u(t, x, 1) ~ 1.0,
+        ],
+        "doubly periodic" => [
+            u(0, x, y) ~ 1.0, u(t, 0, y) ~ u(t, 1, y), u(t, x, 0) ~ u(t, x, 1),
+        ],
+        "Neumann" => [
+            u(0, x, y) ~ 1.0, Dx(u(t, 0, y)) ~ 0.0, Dx(u(t, 1, y)) ~ 0.0,
+            Dy(u(t, x, 0)) ~ 0.0, Dy(u(t, x, 1)) ~ 0.0,
+        ],
+    )
+    @testset "$name" for (name, bcs) in cases
+        @named pdesys = PDESystem([eq], bcs, domains, [t, x, y], [U])
+        sol_dae = solve(discretize(pdesys, disc))
+        @test successful_retcode(sol_dae)
+        @test all(v -> isapprox(v, 1.0; atol = 1.0e-6), sol_dae[U][end, :, :])
+        @test isapprox(sol_dae[U][1, 1, 1], 1.0; atol = 1.0e-6)
+        @test isapprox(sol_dae(0.1, 0.01, 0.01; dv = U), 1.0; atol = 1.0e-6)
+
+        sys, tspan = symbolic_discretize(pdesys, disc)
+        sol_ode = solve(ODEProblem(mtkcompile(sys), nothing, tspan))
+        @test successful_retcode(sol_ode)
+        @test all(v -> isapprox(v, 1.0; atol = 1.0e-6), sol_ode[U][end, :, :])
+        @test isapprox(sol_ode[U][1, 1, 1], 1.0; atol = 1.0e-6)
+        @test isapprox(sol_ode(0.1, 0.01, 0.01; dv = U), 1.0; atol = 1.0e-6)
+    end
+
+    @testset "Disagreeing Dirichlet edges average at the corner" begin
+        bcs = [
+            u(0, x, y) ~ 2.0, u(t, 0, y) ~ 1.0, u(t, 1, y) ~ 1.0,
+            u(t, x, 0) ~ 3.0, u(t, x, 1) ~ 3.0,
+        ]
+        @named pdesys = PDESystem([eq], bcs, domains, [t, x, y], [U])
+        sol = solve(discretize(pdesys, disc))
+        @test successful_retcode(sol)
+        S = sol[U][end, :, :]
+        for (i, j) in ((1, 1), (1, 9), (9, 1), (9, 9))
+            @test S[i, j] ≈ 2.0 atol = 1.0e-12
+        end
+    end
+
+    @testset "Dirichlet value beats extrapolation on Dirichlet-Neumann corner" begin
+        bcs = [
+            u(0, x, y) ~ 2.0 + y, u(t, 0, y) ~ 2.0 + y, u(t, 1, y) ~ 2.0 + y,
+            Dy(u(t, x, 0)) ~ 0.0, Dy(u(t, x, 1)) ~ 0.0,
+        ]
+        @named pdesys = PDESystem([eq], bcs, domains, [t, x, y], [U])
+        sol = solve(discretize(pdesys, disc))
+        @test successful_retcode(sol)
+        S = sol[U][end, :, :]
+        @test S[1, 1] ≈ 2.0 atol = 1.0e-12
+        @test S[9, 1] ≈ 2.0 atol = 1.0e-12
+        @test S[1, 9] ≈ 3.0 atol = 1.0e-12
+        @test S[9, 9] ≈ 3.0 atol = 1.0e-12
+    end
+
+    @testset "Non-constant periodic-Dirichlet corner follows periodic image" begin
+        bcs = [
+            u(0, x, y) ~ 1.0 + cospi(2x), u(t, 0, y) ~ u(t, 1, y),
+            u(t, x, 0) ~ 1.0 + cospi(2x), u(t, x, 1) ~ 1.0 + cospi(2x),
+        ]
+        @named pdesys = PDESystem([eq], bcs, domains, [t, x, y], [U])
+        sol = solve(discretize(pdesys, disc))
+        @test successful_retcode(sol)
+        S = sol[U][end, :, :]
+        @test S[1, 1] ≈ S[end, 1] atol = 1.0e-12
+        @test S[1, end] ≈ S[end, end] atol = 1.0e-12
+        @test S[1, 1] ≈ 2.0 atol = 1.0e-12
+        @test S[1, end] ≈ 2.0 atol = 1.0e-12
+    end
+
+    @testset "3D Dirichlet and triply periodic corners and edges" begin
+        U3 = u(t, x, y, z)
+        eq3 = Dt(U3) ~ Dx(Dx(U3)) + Dy(Dy(U3)) + Dz(Dz(U3))
+        dom3 = [
+            t ∈ Interval(0.0, 0.05), x ∈ Interval(0.0, 1.0),
+            y ∈ Interval(0.0, 1.0), z ∈ Interval(0.0, 1.0),
+        ]
+        disc3 = MOLFiniteDifference([x => 1 / 4, y => 1 / 4, z => 1 / 4], t; should_transform = false)
+        for (name, bcs3, expected_eqs) in (
+                (
+                    "Dirichlet",
+                    [
+                        u(0, x, y, z) ~ 1.0,
+                        u(t, 0, y, z) ~ 1.0, u(t, 1, y, z) ~ 1.0,
+                        u(t, x, 0, z) ~ 1.0, u(t, x, 1, z) ~ 1.0,
+                        u(t, x, y, 0) ~ 1.0, u(t, x, y, 1) ~ 1.0,
+                    ],
+                    27,
+                ),
+                (
+                    "triply periodic",
+                    [
+                        u(0, x, y, z) ~ 1.0,
+                        u(t, 0, y, z) ~ u(t, 1, y, z),
+                        u(t, x, 0, z) ~ u(t, x, 1, z),
+                        u(t, x, y, 0) ~ u(t, x, y, 1),
+                    ],
+                    # 27 periodic interior bands + 3 faces + 3 edges + 1 corner
+                    34,
+                ),
+            )
+            @named pdesys3 = PDESystem([eq3], bcs3, dom3, [t, x, y, z], [U3])
+            sys3, _ = symbolic_discretize(pdesys3, disc3)
+            @test length(equations(sys3)) == expected_eqs
+            sol3 = solve(discretize(pdesys3, disc3))
+            @test successful_retcode(sol3)
+            @test all(v -> isapprox(v, 1.0; atol = 1.0e-6), sol3[U3][end, :, :, :])
+        end
+    end
 end
