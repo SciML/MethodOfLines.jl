@@ -403,7 +403,7 @@ function array_point_elements(eq, arrays)
 end
 
 """
-    array_lift_point_equation(eq, s; spans = Dict())
+    array_lift_point_equation(eq, s; spans = Dict(), numberrules = Pair[])
 
 The slice spelling of an equation the pointwise path built at a single point: every
 element `u[i, j]` of a discrete array variable becomes the one-element slice
@@ -412,17 +412,17 @@ and schemes are exactly those of the pointwise equation; only the spelling chang
 the generated code reads the state through slices rather than elementwise (GPU arrays
 reject the latter). `spans` (direction => length) widens each slice along those
 directions, which spells a run of translates of `eq` as one equation
-(`array_lift_equations`). Throws `ArrayFormFallback` for anything `arrayify` cannot
-broadcast.
+(`array_lift_equations`), and `numberrules` gives the numbers in which they differ
+(`array_run_numbers`). Throws `ArrayFormFallback` for anything `arrayify` cannot broadcast.
 """
-function array_lift_point_equation(eq, s; spans = Dict())
+function array_lift_point_equation(eq, s; spans = Dict(), numberrules = Pair[])
     arrays = array_state_arrays(s)
     rules = map(array_point_elements(eq, arrays)) do (ex, key, idxs)
         arr, dirs = arrays[key]
         ex => arr[(i:(i + get(spans, d, 1) - 1) for (i, d) in zip(idxs, dirs))...]
     end
     isempty(rules) && throw(ArrayFormFallback("no state element to lift"))
-    ctx = ArrayifyContext(rules, s.time)
+    ctx = ArrayifyContext(vcat(rules, numberrules), s.time)
     lhs = arrayify(eq.lhs, ctx)
     rhs = arrayify(eq.rhs, ctx)
     # A zero side is a literal; broadcasting it onto the other side would spell that
@@ -460,35 +460,39 @@ Respell pointwise equations as slice equations. Equations that are translates of
 other along a direction (along a face, a frame edge, a run of extrapolation rows) become
 one equation over range slices: a separate equation per point would generate a separate
 broadcast per point. Merging is repeated direction by direction, so runs merge into
-rectangles and boxes. A run whose merged form has no slice spelling falls back to one
-equation per point, and an equation without one stays scalar.
+rectangles and boxes. The numbers of translates may differ (a coefficient that depends on
+the place, the weights of a nonuniform grid). A run whose merged form has no slice
+spelling falls back to one equation per point, and an equation without one stays scalar.
 """
 function array_lift_equations(eqs, s)
     arrays = array_state_arrays(s)
-    runs = map(eq -> (; eqs = [eq], spans = Dict{Any, Int}()), eqs)
+    runs = map(eqs) do eq
+        (; forms = [array_translate_form(eq, arrays)], spans = Dict{Any, Int}())
+    end
     for x in s.x̄
-        runs = array_merge_translates(runs, safe_unwrap(x), arrays)
+        runs = array_merge_translates(runs, safe_unwrap(x))
     end
     return mapreduce(vcat, runs; init = Equation[]) do run
-        length(run.eqs) == 1 && return [array_lift_or_keep(only(run.eqs), s)]
+        length(run.forms) == 1 && return [array_lift_or_keep(only(run.forms).eq, s)]
         try
-            return [array_lift_point_equation(first(run.eqs), s; spans = run.spans)]
+            eq, numberrules = array_run_numbers(run, arrays)
+            return [array_lift_point_equation(eq, s; run.spans, numberrules)]
         catch e
             e isa InterruptException && rethrow(e)
-            return map(eq -> array_lift_or_keep(eq, s), run.eqs)
+            return map(form -> array_lift_or_keep(form.eq, s), run.forms)
         end
     end
 end
 
 # Merge runs that are consecutive translates along `x`.
-function array_merge_translates(runs, x, arrays)
+function array_merge_translates(runs, x)
     out = []
     bykey = Dict{Any, Vector{Any}}()
     for run in runs
-        kb = array_translate_key(first(run.eqs), x, arrays)
-        kb === nothing && (push!(out, run); continue)
-        key, base = kb
-        push!(get!(bykey, (key, sort!(collect(run.spans); by = string)), []), (base, run))
+        (; key, lowest) = first(run.forms)
+        haskey(lowest, x) || (push!(out, run); continue)
+        elsewhere = delete!(copy(lowest), x)
+        push!(get!(Vector{Any}, bykey, (key, elsewhere, run.spans)), (lowest[x], run))
     end
     for members in values(bykey)
         sort!(members; by = first)
@@ -497,7 +501,7 @@ function array_merge_translates(runs, x, arrays)
             if b == base + get(cur.spans, x, 1)
                 spans = copy(cur.spans)
                 spans[x] = get(cur.spans, x, 1) + 1
-                cur = (; eqs = vcat(cur.eqs, run.eqs), spans)
+                cur = (; forms = vcat(cur.forms, run.forms), spans)
             else
                 push!(out, cur)
                 base, cur = b, run
@@ -508,47 +512,124 @@ function array_merge_translates(runs, x, arrays)
     return out
 end
 
-# The structure of `eq` with its indices along `x` taken relative to the lowest one, and
-# that lowest index; `nothing` when `eq` has no state element along `x`, or when the
-# arrays it reads hold `x` at different index positions (their slices would not
-# broadcast together). `+` and `*` arguments are compared as sets, since their order
-# depends on the absolute indices.
-function array_translate_key(eq, x, arrays)
+"""
+    array_translate_form(eq, arrays)
+
+What the translates of `eq` share, the `key` of its structure, and what tells them apart:
+the `lowest` index along each direction, and the `numbers` in an order that they share
+(`places` tells where each stands in `eq`). A direction is left out of `lowest` when the
+arrays that `eq` reads hold it at different index positions, since their slices would not
+broadcast together, and all are when `eq` has no slice spelling.
+"""
+function array_translate_form(eq, arrays)
+    lowest = Dict{Any, Int}()
+    numbers = Real[]
+    places = Int[]
     elements = try
         array_point_elements(eq, arrays)
     catch e
         e isa ArrayFormFallback || rethrow(e)
-        return nothing
+        return (; eq, key = zero(UInt), lowest, numbers, places)
     end
-    positions = Set{Int}()
-    base = typemax(Int)
-    for (_, key, idxs) in elements
-        p = findfirst(isequal(x), last(arrays[key]))
-        p === nothing && continue
-        push!(positions, p)
-        base = min(base, idxs[p])
+    positions = Dict{Any, Set{Int}}()
+    for (_, array, idxs) in elements, (p, d) in enumerate(last(arrays[array]))
+        push!(get!(Set{Int}, positions, d), p)
+        lowest[d] = min(idxs[p], get(lowest, d, idxs[p]))
     end
-    length(positions) == 1 || return nothing
-    p = only(positions)
-    # Hashed rather than nested tuples: a tuple type per expression shape would compile
-    # `hash`, `isless` and `get!` afresh for every shape.
-    function structure(ex)::UInt
-        ex = safe_unwrap(ex)
-        iscall(ex) || return hash(unwrap_const(ex))
-        args = arguments(ex)
-        if operation(ex) === getindex && haskey(arrays, safe_unwrap(args[1]))
-            idxs = Int[unwrap_const(safe_unwrap(a)) for a in args[2:end]]
-            if findfirst(isequal(x), last(arrays[safe_unwrap(args[1])])) == p
-                idxs[p] -= base
-            end
-            return hash(idxs, hash(safe_unwrap(args[1]), hash(getindex)))
-        end
-        op = operation(ex)
-        parts = UInt[structure(a) for a in args]
-        (op === (+) || op === (*)) && sort!(parts)
-        return hash(parts, hash(op isa Function ? op : string(op)))
+    filter!(((d, _),) -> length(positions[d]) == 1, lowest)
+    lhs = array_structure!(numbers, places, eq.lhs, arrays, lowest)
+    rhs = array_structure!(numbers, places, eq.rhs, arrays, lowest)
+    return (; eq, key = hash(rhs, lhs), lowest, numbers, places)
+end
+
+is_plain_number(v) = v isa Real && !(v isa Bool)
+
+# Hash of the structure of `ex`, with its indices relative to `lowest` and without the
+# values of its numbers, which are pushed to `numbers`, and where they stand to `places`.
+# The order of `+` and `*` arguments depends on the absolute indices, so they are compared
+# as sets, and their numbers sorted with them. Arguments of equal structure may trade
+# places between translates, which changes neither the sum nor the product.
+# Hashed rather than nested tuples: a tuple type per expression shape would compile
+# `hash`, `isless` and `get!` afresh for every shape.
+function array_structure!(numbers, places, ex, arrays, lowest)::UInt
+    ex = safe_unwrap(ex)
+    if !iscall(ex)
+        v = unwrap_const(ex)
+        is_plain_number(v) || return hash(v)
+        push!(numbers, v)
+        push!(places, length(numbers))
+        return hash(Real)
     end
-    return hash(structure(eq.rhs), structure(eq.lhs)), base
+    op = operation(ex)
+    args = arguments(ex)
+    if op === getindex
+        array = safe_unwrap(args[1])
+        idxs = Any[unwrap_const(safe_unwrap(a)) for a in args[2:end]]
+        haskey(arrays, array) ||
+            return hash(idxs, array_structure!(numbers, places, array, arrays, lowest))
+        idxs = Int[i - get(lowest, d, 0) for (i, d) in zip(idxs, last(arrays[array]))]
+        return hash(idxs, hash(array, hash(getindex)))
+    end
+    parts = UInt[]
+    blocks = UnitRange{Int}[]
+    for a in args
+        n = length(numbers)
+        push!(parts, array_structure!(numbers, places, a, arrays, lowest))
+        push!(blocks, (n + 1):length(numbers))
+    end
+    if op === (+) || op === (*)
+        p = sortperm(parts)
+        block = first(first(blocks)):length(numbers)
+        order = reduce(vcat, blocks[p])
+        numbers[block] = numbers[order]
+        places[block] = places[order]
+        parts = parts[p]
+    end
+    return hash(parts, hash(op isa Function ? op : string(op)))
+end
+
+"""
+    array_run_numbers(run, arrays)
+
+The first equation of `run` with a placeholder for every number that is not the same in all
+of its equations, and the rules placeholder => values, shaped like the slices of the run.
+"""
+function array_run_numbers(run, arrays)
+    (; eq, lowest, places) = first(run.forms)
+    allequal(form.numbers for form in run.forms) && return eq, Pair[]
+    # The slices have the directions of the field with the most of them, and a point its
+    # index in the run by how far it is from the first.
+    dirs = argmax(length, [last(arrays[a]) for (_, a, _) in array_point_elements(eq, arrays)])
+    points = map(run.forms) do form
+        CartesianIndex((get(form.lowest, d, 1) - get(lowest, d, 1) + 1 for d in dirs)...)
+    end
+    rules = Pair[]
+    slots = Iterators.Stateful(invperm(places))
+    function placeholder(ex)
+        i = popfirst!(slots)
+        found = [form.numbers[i] for form in run.forms]
+        allequal(found) && return ex
+        T = mapreduce(typeof, promote_type, found)
+        values = zeros(T, (get(run.spans, d, 1) for d in dirs)...)
+        values[points] = found
+        sym = safe_unwrap(Symbolics.variable(Symbol("##mol_number"), i))
+        push!(rules, sym => values)
+        return sym
+    end
+    lhs = array_map_numbers(placeholder, eq.lhs)
+    return Equation(lhs, array_map_numbers(placeholder, eq.rhs)), rules
+end
+
+# `ex` with `f` applied to its numbers, in the order in which they stand. An index is none.
+function array_map_numbers(f, ex)
+    ex = safe_unwrap(ex)
+    iscall(ex) || return is_plain_number(unwrap_const(ex)) ? f(ex) : ex
+    args = arguments(ex)
+    newargs = collect(Any, args)
+    for i in (operation(ex) === getindex ? (1:1) : eachindex(newargs))
+        newargs[i] = array_map_numbers(f, args[i])
+    end
+    return all(map(===, args, newargs)) ? ex : array_rebuild(ex, newargs)
 end
 
 """
@@ -3268,7 +3349,11 @@ function array_noinline_broadcasts(ex)
             type = SymbolicUtils.symtype(ex), shape = SymbolicUtils.shape(ex)
         )
     end
-    all(map(===, args, newargs)) && return ex
+    return all(map(===, args, newargs)) ? ex : array_rebuild(ex, newargs)
+end
+
+# `ex` with the arguments `newargs`.
+function array_rebuild(ex, newargs)
     # A term keeps its own type: registered array functions can carry a `UnionAll`
     # symtype that `maketerm` cannot re-derive.
     SymbolicUtils.isterm(ex) && return SymbolicUtils.Term{SymbolicUtils.SymReal}(

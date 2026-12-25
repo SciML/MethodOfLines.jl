@@ -1080,7 +1080,8 @@ end
 
     sol_arr, sys_arr = solve_discretized(pdesys, [r => 0.1], t)
     @test sol_arr.retcode == SciMLBase.ReturnCode.Success
-    @test narrayeqs_interior(sys_arr) == 1
+    # core 4:9, and the frame points 2 and 3, which differ in their numbers only
+    @test narrayeqs_interior(sys_arr) == 2
 
     rdisc = sol_arr[r][2:(end - 1)]
     for (i, ti) in enumerate(sol_arr[t])
@@ -1140,7 +1141,7 @@ end
 
     sol_arr, sys_arr = solve_discretized(pdesys, [r => 0.1], t)
     @test sol_arr.retcode == SciMLBase.ReturnCode.Success
-    @test narrayeqs_interior(sys_arr) == 1
+    @test narrayeqs_interior(sys_arr) == 2
 
     rdisc = sol_arr[r][2:(end - 1)]
     for (i, ti) in enumerate(sol_arr[t])
@@ -1168,7 +1169,7 @@ end
 
     sol_arr, sys_arr = solve_discretized(pdesys, [r => 0.1], t)
     @test sol_arr.retcode == SciMLBase.ReturnCode.Success
-    @test narrayeqs_interior(sys_arr) == 1
+    @test narrayeqs_interior(sys_arr) == 2
 end
 
 @testset "1D spherical laplacian, grid-varying factor multiplying the laplacian" begin
@@ -3594,6 +3595,46 @@ end
         @test all(e -> isarrayeq(e) || issinglepointeq(e), get_eqs(sys))
         @test any(issinglepointeq, get_eqs(sys))
         @test scalar_state_reads(pdesys, disc) == 0
+    end
+end
+
+@testset "Points next to the edge merge when their coefficients differ" begin
+    @parameters t x y
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    Dy = Differential(y)
+
+    # A scheme of second order is exact for this one, and it is zero in the corners, which
+    # no stencil reads.
+    exact(x, y) = x * (1 - x) + y * (1 - y)
+    a = cos(t) + x * y
+    b = sin(3x) - (1 - y) / 2
+    eq = Dt(u(t, x, y)) + a * Dx(u(t, x, y)) + b * Dy(u(t, x, y)) ~
+        Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y))) + a * (1 - 2x) + b * (1 - 2y) + 4
+    bcs = [
+        u(0, x, y) ~ exact(x, y),
+        u(t, 0, y) ~ exact(0, y), u(t, 1, y) ~ exact(1, y),
+        u(t, x, 0) ~ exact(x, 0), u(t, x, 1) ~ exact(x, 1),
+    ]
+    domains = [
+        t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0),
+    ]
+    @named pdesys = PDESystem(eq, bcs, domains, [t, x, y], [u(t, x, y)])
+
+    @testset "$name grid" for (name, power) in [("uniform", 1), ("nonuniform", 1.2)]
+        counts = map([10, 20]) do n
+            dx = power == 1 ? 1 / (n - 1) : range(0.0, 1.0, length = n) .^ power
+            disc = MOLFiniteDifference(
+                [x => dx, y => dx], t; advection_scheme = UpwindScheme(2)
+            )
+            prob = DAEProblem(pdesys, disc; initializealg = SciMLBase.NoInit())
+            residual = similar(prob.u0)
+            prob.f(residual, zero(prob.u0), prob.u0, prob.p, 0.7)
+            @test maximum(abs, residual) < 1.0e-9
+            length(get_eqs(first(symbolic_discretize(pdesys, disc))))
+        end
+        @test counts[1] == counts[2]
     end
 end
 
