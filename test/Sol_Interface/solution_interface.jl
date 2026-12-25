@@ -64,7 +64,6 @@ include(joinpath(@__DIR__, "..", "shared", "ode_discretize.jl"))
     # so replace here
     traditional_sol[:, :, 1] = traditional_sol[:, :, end]
     traditional_sol[:, 1, :] = traditional_sol[:, end, :]
-    traditional_sol[:, 1, 1] .= 0.0 #corners pinned to zero
 
     @test sol[u(t, x, y)] == traditional_sol
     @test sol[u(t, x, y), 2, :, :] == traditional_sol[2, :, :]
