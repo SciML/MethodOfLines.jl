@@ -148,3 +148,93 @@ function CompleteHalfCenteredDifference(
         coefficients, nothing
     )
 end
+
+"""
+Outer difference for `Dx(c * Dx(u))` on a nonuniform node grid `nodes`.
+
+Face fluxes are sampled at the midpoints between neighboring nodes. The two-point
+difference of those fluxes, divided by the distance between the faces, is a
+second-order derivative at the point halfway between the faces. That point is
+`x_i + (h_right - h_left) / 4`, not the node. When neighboring spacings differ by
+`O(h)` the offset is `O(h)` and the truncation error at the node is first order.
+
+The weights below differentiate the face fluxes at the node. The centered stencil
+is two points wider than the uniform half-offset stencil, so an off-center
+evaluation still meets `approximation_order`.
+Boundary stencils stay at length `1 + approximation_order`, which is already enough
+for that order at a node inside the stencil. `get_half_offset_weights_and_stencil`
+indexes this operator at `node_index - 1` on a grid of length `length(nodes) - 1`.
+"""
+function nonuniform_nonlinlap_outer(nodes::AbstractVector, approximation_order::Int)
+    @assert approximation_order > 1 "approximation_order must be greater than 1."
+    # Same even length the uniform half-offset rule uses for a first derivative,
+    # plus two points. An odd length would be truncated by `div(stencil_length, 2)`.
+    base_length = approximation_order + (approximation_order % 2)
+    centered_stencil_length = base_length + 2
+    boundary_stencil_length = 1 + approximation_order
+    endpoint = div(centered_stencil_length, 2)
+    n = length(nodes)
+    faces = [(nodes[i] + nodes[i + 1]) / 2 for i in 1:(n - 1)]
+    T = eltype(faces)
+    if length(faces) < boundary_stencil_length
+        throw(
+            ArgumentError(
+                "A nonuniform grid with $n points is too short for a nonlinear Laplacian at approx_order = $approximation_order. The one-sided outer stencil needs at least $(boundary_stencil_length + 1) points."
+            )
+        )
+    end
+
+    function weights_at(x0, sample)
+        return convert(
+            SVector{length(sample), T},
+            calculate_weights(1, convert(T, x0), sample)
+        )
+    end
+
+    # Query q = node - 1. Interior queries run from `endpoint + 1` through
+    # `length(faces) - endpoint`, stored at index `q - endpoint`. Taps are the
+    # faces `(node - endpoint):(node - 1 + endpoint)`. A short grid has no
+    # interior query; the one-sided tables cover every node that is evaluated.
+    ninterior = max(0, length(faces) - 2 * endpoint)
+    stencil_coefs = Vector{SVector{centered_stencil_length, T}}(undef, ninterior)
+    for i in 1:ninterior
+        q = i + endpoint
+        node = q + 1
+        lo = node - endpoint
+        hi = node - 1 + endpoint
+        stencil_coefs[i] = weights_at(nodes[node], @view faces[lo:hi])
+    end
+
+    low_boundary_coefs = Vector{SVector{boundary_stencil_length, T}}(undef, endpoint)
+    low_faces = @view faces[1:boundary_stencil_length]
+    for q in 1:endpoint
+        # `low_boundary_coefs[q]` is node `q + 1` on the first boundary faces.
+        low_boundary_coefs[q] = weights_at(nodes[q + 1], low_faces)
+    end
+
+    # `high_boundary_coefs[h]` is node `n - h` on the last boundary faces.
+    # The rightmost interior node is `h = 1`.
+    high_boundary_coefs = Vector{SVector{boundary_stencil_length, T}}(undef, endpoint)
+    high_faces = @view faces[(end - boundary_stencil_length + 1):end]
+    for h in 1:endpoint
+        high_boundary_coefs[h] = weights_at(nodes[n - h], high_faces)
+    end
+
+    dx = [faces[i + 1] - faces[i] for i in 1:(length(faces) - 1)]
+    offside = 0
+    coefficients = nothing
+    return DerivativeOperator{
+        T, Nothing, false, typeof(dx), typeof(stencil_coefs),
+        typeof(low_boundary_coefs), typeof(high_boundary_coefs),
+        typeof(coefficients), Nothing,
+    }(
+        1, approximation_order,
+        dx, 1, centered_stencil_length,
+        stencil_coefs,
+        boundary_stencil_length,
+        endpoint,
+        low_boundary_coefs,
+        high_boundary_coefs, offside,
+        coefficients, nothing
+    )
+end
