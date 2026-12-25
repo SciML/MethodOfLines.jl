@@ -89,11 +89,12 @@ it depends on the form of the equations and not the number of grid points. Pass
 about 60,000 in total for the Brusselator at `dx = 1/8` (the extra 9.4 s divided by the
 157 μs saved per call), and leave it off otherwise.
 
-`sparse = true` is another of these keywords. ModelingToolkit then works out which entries of the
-Jacobian can be nonzero, and the solver stores and factorizes a sparse matrix instead of a dense
-one. The solution is the same up to the tolerances. Time per solve after the first one
-(Julia 1.13.4, ModelingToolkitBase 1.85.5, OrdinaryDiffEqBDF 2.7.1, default solver,
-`abstol = reltol = 1e-6`):
+With ModelingToolkitBase 1.85.1 or later, `sparse = true` is another of these keywords.
+ModelingToolkit then works out which entries of the Jacobian can be nonzero, and the solver stores
+and factorizes a sparse matrix instead of a dense one. The solution is the same up to the
+tolerances. Earlier releases miss most of these entries, and the solve stops with the return code
+`InitialFailure`. Time per solve after the first one (Julia 1.13.4, ModelingToolkitBase 1.85.5,
+OrdinaryDiffEqBDF 2.7.1, default solver, `abstol = reltol = 1e-6`):
 
 | problem                                  | unknowns | default | `sparse = true` |
 |:-----------------------------------------| --------:| -------:| ---------------:|
@@ -103,8 +104,9 @@ one. The solution is the same up to the tolerances. Time per solve after the fir
 | heat equation, 64 × 64                   |     4096 |    11 s |          0.29 s |
 | [Brusselator](@ref brusselator), 32 × 32 |     2048 |    17 s |           2.0 s |
 
-The first solve compiles about 3 s longer. So a single solve gains from a few thousand unknowns
-on, and a fit with hundreds of solves from a few hundred:
+The first solve in a session compiles longer: for the 32 × 32 heat equation it takes 19 s
+instead of 13 s. So a single solve gains from a few thousand unknowns on, and a fit with
+hundreds of solves from a few hundred:
 
 ```julia
 prob = discretize(pdesys, disc; sparse = true)
