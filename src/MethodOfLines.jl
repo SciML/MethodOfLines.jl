@@ -113,6 +113,7 @@ include("discretization/schemes/callbacks/callback_rules.jl")
 
 # System Parsing
 include("system_parsing/pde_system_transformation.jl")
+include("system_parsing/expand_unhandled_derivatives.jl")
 
 # Interface handling
 include("discretization/interface_boundary.jl")
