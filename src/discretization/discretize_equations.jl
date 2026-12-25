@@ -3290,10 +3290,29 @@ function array_broadcast_call(op, newargs)
         end
         throw(ArrayFormFallback("unhandled vector parameter in $op"))
     end
+    any(a -> Symbolics.unwrap(a) isa SymbolicUtils.BasicSymbolic, (op, newargs...)) ||
+        return array_call_numbers(op, newargs)
     any(is_array_valued, newargs) || return op(newargs...)
     # `[u]` has no slice form; broadcasting the literal would wrap each point.
     is_array_literal_op(op) && throw(ArrayFormFallback("unhandled array literal of a field"))
-    return broadcast(op, newargs...)
+    # Grid values go in as one constant: next to a symbolic scalar (time, a parameter) or
+    # in a call of a callable parameter `broadcast` would write out an expression per point.
+    constants = map(newargs) do a
+        a isa AbstractArray{<:Real} && !(eltype(a) <: Num) || return a
+        return Symbolics.wrap(SymbolicUtils.Const{SymbolicUtils.SymReal}(a))
+    end
+    return broadcast(op, constants...)
+end
+
+# `op` at numbers and grid values. When it fails at one of them (`sqrt(x - 1)` behind an
+# `ifelse`) the calls stay symbolic, as in the pointwise path.
+function array_call_numbers(op, args)
+    try
+        any(a -> eltype(a) <: Num, args) || return broadcast(op, args...)
+    catch e
+        e isa InterruptException && rethrow(e)
+    end
+    return broadcast(op, map(a -> Num.(a), args)...)
 end
 
 function array_shape_donor(rules)
@@ -3360,7 +3379,8 @@ function arrayify(expr, ctx)
             array_integral_keys_equal(expr, k) && return v
         end
     end
-    iscall(expr) || return Symbolics.wrap(expr)
+    # A number stays a plain number, so that what is computed from grid values does too.
+    iscall(expr) || return (v = unwrap_const(expr); v isa Number ? v : Symbolics.wrap(expr))
     op = operation(expr)
     if op isa Differential
         isequal(op.x, ctx.time) ||

@@ -1884,6 +1884,48 @@ end
     @test fine.size == coarse.size
 end
 
+@testset "Coefficients that depend on the place do not grow with the grid" begin
+    @parameters t x y
+    @parameters (f::typeof(sin))(..) = sin
+    @variables u(..)
+    Dt = Differential(t)
+    Dxx = Differential(x)^2
+    Dyy = Differential(y)^2
+    domains = [
+        t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0),
+    ]
+
+    # Differences of second order are exact for this one, and it is zero in the corners,
+    # which no stencil reads.
+    exact(x, y) = x * (1 - x) + y * (1 - y)
+    a = cos(t) + exp(x) * y
+    b = f(3x) - y / 2
+    eq = Dt(u(t, x, y)) ~ a * Dxx(u(t, x, y)) + b * Dyy(u(t, x, y)) + 2a + 2b
+    bcs = [
+        u(0, x, y) ~ exact(x, y),
+        u(t, 0, y) ~ exact(0, y), u(t, 1, y) ~ exact(1, y),
+        u(t, x, 0) ~ exact(x, 0), u(t, x, 1) ~ exact(x, 1),
+    ]
+    @named pdesys = PDESystem(eq, bcs, domains, [t, x, y], [u(t, x, y)], [f])
+    sizes = map([10, 20]) do n
+        disc = MOLFiniteDifference([x => 1 / (n - 1), y => 1 / (n - 1)], t)
+        prob = DAEProblem(pdesys, disc; initializealg = SciMLBase.NoInit())
+        residual = similar(prob.u0)
+        prob.f(residual, zero(prob.u0), prob.u0, prob.p, 0.7)
+        @test maximum(abs, residual) < 1.0e-9
+        interior_treesize(first(symbolic_discretize(pdesys, disc)))
+    end
+    @test sizes[1] == sizes[2]
+
+    # A root that is not defined at every point still has an array form.
+    for root in (sqrt(x - 1 // 2), sqrt((x - 1 // 2) * cos(t)))
+        eq = Dt(u(t, x, y)) ~ Dxx(u(t, x, y)) + Dyy(u(t, x, y)) + ifelse(x > 1 // 2, root, 0)
+        @named pdesys = PDESystem(eq, bcs, domains, [t, x, y], [u(t, x, y)])
+        disc = MOLFiniteDifference([x => 0.1, y => 0.1], t)
+        @test narrayeqs_interior(first(symbolic_discretize(pdesys, disc))) == 1
+    end
+end
+
 @testset "unsupported patterns fall back to pointwise equations" begin
     @parameters t x
     @variables u(..)
