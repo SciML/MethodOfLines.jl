@@ -8,6 +8,7 @@ Given an internal multiplying expression `expr`, return the correct finite diffe
 The inner derivative is discretized with the half offset centered scheme, giving the derivative at interpolated grid points offset by dx/2 from the regular grid.
 
 The outer derivative is discretized with the centered scheme, giving the nonlinear laplacian at the grid point `II`.
+On a nonuniform grid those weights come from `nonuniform_nonlinlap_outer` and are evaluated at the node. The midpoint between the neighboring faces is offset from the node, so the two-point face difference is only first order there.
 For first order returns something like this:
 `d/dx( a du/dx ) ~ (a(x+1/2) * (u[i+1] - u[i]) - a(x-1/2) * (u[i] - u[i-1]) / dx^2`
 

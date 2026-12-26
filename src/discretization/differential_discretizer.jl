@@ -62,11 +62,11 @@ function PDEBase.construct_differential_discretizer(
         elseif s.grid[x] isa AbstractVector # The nonuniform grid case
             dx = s.grid[x]
 
+            # The two-point difference of the face fluxes is centered between the
+            # faces, which is not the node when neighboring spacings differ.
             nonlinlap_outer = push!(
                 nonlinlap_outer,
-                Differential(x) => CompleteHalfCenteredDifference(
-                    1, approx_order, [(dx[i + 1] + dx[i]) / 2 for i in 1:(length(dx) - 1)]
-                )
+                Differential(x) => nonuniform_nonlinlap_outer(dx, approx_order)
             )
         else
             error("s.grid contains nonvectors")

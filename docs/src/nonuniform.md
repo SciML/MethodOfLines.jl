@@ -34,3 +34,9 @@ discretization = MOLFiniteDifference([discx], t)
 
 prob = discretize(pdesys, discretization)
 ```
+
+## Nonlinear Laplacians
+
+A nonlinear Laplacian `Dx(c * Dx(u))` is built from fluxes at the midpoints between nodes, then an outer difference of those fluxes. On a uniform grid the midpoint between the two neighboring faces is the node, so the usual two-point difference is second order there. On a non-uniform grid that midpoint sits at `x_i + (h_right - h_left) / 4`. When neighboring spacings differ by `O(h)`, the offset is `O(h)` and the two-point difference is only first order at the node.
+
+MethodOfLines differentiates the face fluxes at the node. The centered outer stencil is two points wider than the uniform half-offset rule, which keeps the requested `approx_order` when the node is not the center of the stencil. A sum of these discrete residuals does not telescope to the boundary fluxes alone.

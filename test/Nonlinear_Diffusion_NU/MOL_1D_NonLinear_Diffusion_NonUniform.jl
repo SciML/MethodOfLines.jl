@@ -6,7 +6,7 @@
 # Packages and inclusions
 using ModelingToolkit, MethodOfLines, LinearAlgebra, Test, OrdinaryDiffEq, DomainSets
 using SciMLBase
-using ModelingToolkit: Differential
+using ModelingToolkit: Differential, mtkcompile
 using StableRNGs
 
 # Tests
@@ -587,4 +587,88 @@ end
     #plot!(r_space, sol′, label="Numeric solution")
     #savefig("MOL_NonLinear_Diffusion_1D_Test03.png")
 
+end
+
+# Spacings h, 2h, h, 2h, ... on [0, 1], as in the nonuniform nonlinear-laplacian report.
+# `3m * h = 1`, and the final assignment removes the accumulated roundoff.
+function alternating_laplacian_grid(m)
+    h = 1 / (3m)
+    grid = [0.0; cumsum(repeat([h, 2h], m))]
+    grid[end] = 1.0
+    return grid
+end
+
+# Maximum |f(u0) - exact(u0)|. With `u(0, x) = x` the initial state is the
+# coordinate of each unknown, so `exact` is the analytic right-hand side at that node.
+# `iv` is the spatial independent variable; it is an argument because this helper
+# is defined outside the test set that creates it.
+function nonlinear_laplacian_rhs_error(pdesys, time, iv, grid; approx_order = 2, exact)
+    disc = MOLFiniteDifference([iv => grid], time; approx_order = approx_order)
+    sys, tspan = symbolic_discretize(pdesys, disc)
+    prob = ODEProblem(mtkcompile(sys), nothing, tspan)
+    du = if SciMLBase.isinplace(prob.f)
+        out = similar(prob.u0)
+        prob.f(out, prob.u0, prob.p, 0.0)
+        out
+    else
+        prob.f(prob.u0, prob.p, 0.0)
+    end
+    @test all(xi -> 0 <= xi <= 1, prob.u0)
+    errs = [abs(du[i] - exact(prob.u0[i])) for i in eachindex(du, prob.u0)]
+    return maximum(errs)
+end
+
+@testset "Nonuniform nonlinear Laplacian right-hand side order" begin
+    # u = x. Then Dx(x^2 * Dx(u)) = 2x and Dx(exp(x) * Dx(u)) = exp(x).
+    @parameters t x
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    bcs = [u(0.0, x) ~ x, u(t, 0.0) ~ 0.0, u(t, 1.0) ~ 1.0]
+    domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)]
+    @named quad = PDESystem(
+        Dt(u(t, x)) ~ Dx(x^2 * Dx(u(t, x))), bcs, domains, [t, x], [u(t, x)]
+    )
+    @named exponential = PDESystem(
+        Dt(u(t, x)) ~ Dx(exp(x) * Dx(u(t, x))), bcs, domains, [t, x], [u(t, x)]
+    )
+
+    # A quadratic flux sampled at the faces is differentiated exactly by any
+    # stencil of at least three points. The tolerance is roundoff, far below the
+    # first-order error h/2 of the two-point face difference on this grid
+    # (about 1.7e-2 at m = 10, where h = 1/30).
+    quad_exact(xi) = 2xi
+    alternating = alternating_laplacian_grid(10)
+    uniform = collect(range(0.0, 1.0; length = 21))
+    @test nonlinear_laplacian_rhs_error(quad, t, x, uniform; exact = quad_exact) < 1.0e-8
+    @test nonlinear_laplacian_rhs_error(quad, t, x, alternating; exact = quad_exact) <
+        1.0e-8
+    @test nonlinear_laplacian_rhs_error(
+        quad, t, x, alternating; approx_order = 4, exact = quad_exact
+    ) < 1.0e-8
+
+    # exp(x) is not a low-degree polynomial. Halving h must reduce the interior
+    # error by more than 3. A first-order scheme reduces it by about 2, and a
+    # second-order scheme by about 4. The window drops the one-sided nodes.
+    function window_error(grid; approx_order = 2)
+        disc = MOLFiniteDifference([x => grid], t; approx_order = approx_order)
+        sys, tspan = symbolic_discretize(exponential, disc)
+        prob = ODEProblem(mtkcompile(sys), nothing, tspan)
+        du = if SciMLBase.isinplace(prob.f)
+            out = similar(prob.u0)
+            prob.f(out, prob.u0, prob.p, 0.0)
+            out
+        else
+            prob.f(prob.u0, prob.p, 0.0)
+        end
+        errs = [
+            abs(du[i] - exp(prob.u0[i]))
+                for i in eachindex(du, prob.u0) if 0.2 <= prob.u0[i] <= 0.8
+        ]
+        @test !isempty(errs)
+        return maximum(errs)
+    end
+    e = [window_error(alternating_laplacian_grid(m)) for m in (8, 16, 32)]
+    @test e[1] / e[2] > 3
+    @test e[2] / e[3] > 3
 end
