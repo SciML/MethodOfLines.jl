@@ -4283,6 +4283,25 @@ end
     @test any(eq -> occursin("axis_sum", string(eq)), get_eqs(sys4))
 end
 
+@testset "Integral array registrations promote to concrete array types" begin
+    # `@register_array_symbolic` warns at load time when the rank cannot be inferred:
+    # `promote_symtype` then returns a `UnionAll` (`Array{Real}`), which breaks IR
+    # substitution (Symbolics.jl#1845). These registrations have dynamic `size`s, so
+    # the rank has to come from `ndims`.
+    cases = (
+        (MethodOfLines.axis_cumsum_pad_1, (Matrix{Real},), Matrix{Real}),
+        (MethodOfLines.axis_cumsum_pad_2, (Matrix{Real},), Matrix{Real}),
+        (MethodOfLines.axis_cumsum_pad_3, (Array{Real, 3},), Array{Real, 3}),
+        (MethodOfLines.axis_sum_1, (Matrix{Real},), Vector{Real}),
+        (MethodOfLines.axis_sum_2, (Matrix{Real},), Vector{Real}),
+        (MethodOfLines.axis_sum_3, (Array{Real, 3},), Matrix{Real}),
+        (MethodOfLines.array_weight_scale, (Vector{Real}, Matrix{Real}), Matrix{Real}),
+    )
+    for (f, args, expected) in cases
+        @test SymbolicUtils.promote_symtype(f, args...) == expected
+    end
+end
+
 @testset "SIR-age: 0D lift keeps the spatial equation in slice form" begin
     β = 0.0005
     γ = 0.25
