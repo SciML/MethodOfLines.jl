@@ -3260,12 +3260,46 @@ end
 function array_noinline_broadcasts(eq::Equation)
     return Equation(array_noinline_broadcasts(eq.lhs), array_noinline_broadcasts(eq.rhs))
 end
+# Reorder the operands of a commutative broadcast so they follow
+# `sorted_arguments`. `arguments` of `+`/`*` is SymbolicUtils storage order,
+# which is not stable across sessions.
+function array_canonical_commutative_args(newargs)
+    length(newargs) <= 2 && return newargs
+    f = unwrap_const(safe_unwrap(newargs[1]))
+    (f === (+) || f === (*)) || return newargs
+    ops = newargs[2:end]
+    rebuilt = try
+        f(map(safe_unwrap, ops)...)
+    catch
+        return newargs
+    end
+    ru = safe_unwrap(rebuilt)
+    iscall(ru) && operation(ru) === f || return newargs
+    sorted = collect(sorted_arguments(ru))
+    if length(sorted) == length(ops) + 1 &&
+            unwrap_const(safe_unwrap(sorted[1])) isa Number
+        sorted = sorted[2:end]
+    end
+    length(sorted) == length(ops) || return newargs
+    remaining = collect(Any, ops)
+    ordered = Any[]
+    sizehint!(ordered, length(ops))
+    for s in sorted
+        i = findfirst(op -> isequal(safe_unwrap(op), safe_unwrap(s)), remaining)
+        i === nothing && return newargs
+        push!(ordered, remaining[i])
+        deleteat!(remaining, i)
+    end
+    return Any[newargs[1]; ordered]
+end
+
 function array_noinline_broadcasts(ex)
     ex = safe_unwrap(ex)
     ex isa SymbolicUtils.BasicSymbolic && iscall(ex) || return ex
     args = arguments(ex)
     newargs = map(array_noinline_broadcasts, args)
-    if operation(ex) === broadcast
+    if operation(ex) === broadcast || operation(ex) === mol_broadcast
+        newargs = array_canonical_commutative_args(newargs)
         return SymbolicUtils.Term{SymbolicUtils.SymReal}(
             mol_broadcast, collect(Any, newargs);
             type = SymbolicUtils.symtype(ex), shape = SymbolicUtils.shape(ex)
@@ -3407,7 +3441,15 @@ function arrayify(expr, ctx)
         X, θ, _ = inputs
         return array_map_callable_stacked(op, X, θ)
     end
-    return array_broadcast_call(op, [arrayify(a, ctx) for a in arguments(expr)])
+    # `arguments` of `+`/`*` follows SymbolicUtils storage order, which can
+    # change within a session and from session to session. Walk the canonical
+    # `sorted_arguments` order so the generated broadcasts stay `isequal`.
+    args = if op === (+) || op === (*)
+        sorted_arguments(expr)
+    else
+        arguments(expr)
+    end
+    return array_broadcast_call(op, [arrayify(a, ctx) for a in args])
 end
 
 ####
