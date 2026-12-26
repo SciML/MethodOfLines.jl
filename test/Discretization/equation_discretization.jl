@@ -1121,7 +1121,8 @@ end
 
     sol_arr, sys_arr = solve_discretized(pdesys, [r => 0.1], t)
     @test sol_arr.retcode == SciMLBase.ReturnCode.Success
-    @test narrayeqs_interior(sys_arr) == 1
+    # core 4:9, and the frame points 2 and 3, which differ in their numbers only
+    @test narrayeqs_interior(sys_arr) == 2
 
     rdisc = sol_arr[r][2:(end - 1)]
     for (i, ti) in enumerate(sol_arr[t])
@@ -1181,7 +1182,7 @@ end
 
     sol_arr, sys_arr = solve_discretized(pdesys, [r => 0.1], t)
     @test sol_arr.retcode == SciMLBase.ReturnCode.Success
-    @test narrayeqs_interior(sys_arr) == 1
+    @test narrayeqs_interior(sys_arr) == 2
 
     rdisc = sol_arr[r][2:(end - 1)]
     for (i, ti) in enumerate(sol_arr[t])
@@ -1209,7 +1210,7 @@ end
 
     sol_arr, sys_arr = solve_discretized(pdesys, [r => 0.1], t)
     @test sol_arr.retcode == SciMLBase.ReturnCode.Success
-    @test narrayeqs_interior(sys_arr) == 1
+    @test narrayeqs_interior(sys_arr) == 2
 end
 
 @testset "1D spherical laplacian, grid-varying factor multiplying the laplacian" begin
@@ -3635,6 +3636,101 @@ end
         @test all(e -> isarrayeq(e) || issinglepointeq(e), get_eqs(sys))
         @test any(issinglepointeq, get_eqs(sys))
         @test scalar_state_reads(pdesys, disc) == 0
+    end
+end
+
+@testset "Points next to the edge merge when their coefficients differ" begin
+    @parameters t x y
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    Dy = Differential(y)
+
+    # A scheme of second order is exact for this one, and it is zero in the corners, which
+    # no stencil reads.
+    exact(x, y) = x * (1 - x) + y * (1 - y)
+    a = cos(t) + x * y
+    b = sin(3x) - (1 - y) / 2
+    eq = Dt(u(t, x, y)) + a * Dx(u(t, x, y)) + b * Dy(u(t, x, y)) ~
+        Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y))) + a * (1 - 2x) + b * (1 - 2y) + 4
+    bcs = [
+        u(0, x, y) ~ exact(x, y),
+        u(t, 0, y) ~ exact(0, y), u(t, 1, y) ~ exact(1, y),
+        u(t, x, 0) ~ exact(x, 0), u(t, x, 1) ~ exact(x, 1),
+    ]
+    domains = [
+        t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0),
+    ]
+    @named pdesys = PDESystem(eq, bcs, domains, [t, x, y], [u(t, x, y)])
+
+    @testset "$name grid" for (name, power) in [("uniform", 1), ("nonuniform", 1.2)]
+        counts = map([10, 20]) do n
+            dx = power == 1 ? 1 / (n - 1) : range(0.0, 1.0, length = n) .^ power
+            disc = MOLFiniteDifference(
+                [x => dx, y => dx], t; advection_scheme = UpwindScheme(2)
+            )
+            prob = DAEProblem(pdesys, disc; initializealg = SciMLBase.NoInit())
+            residual = similar(prob.u0)
+            prob.f(residual, zero(prob.u0), prob.u0, prob.p, 0.7)
+            @test maximum(abs, residual) < 1.0e-9
+            length(get_eqs(first(symbolic_discretize(pdesys, disc))))
+        end
+        @test counts[1] == counts[2]
+    end
+end
+
+# Points next to an edge merge into one equation, and each has to keep its own numbers.
+rate_by_type(u, y) = y isa Rational ? 2u : 10u
+@register_symbolic rate_by_type(u, y)
+
+@testset "Merged points keep their own numbers" begin
+    @parameters t x y z r s
+    @variables u(..) w(..)
+    Dt = Differential(t)
+    Dr = Differential(r)
+    laplacian(v, dims...) = sum(d -> Differential(d)(Differential(d)(v)), dims)
+    unit(v) = v ∈ Interval(0.0, 1.0)
+
+    # With all fields at one, only the sources are left of the residual.
+    function sources(pdesys, dxs)
+        disc = MOLFiniteDifference(dxs, t; advection_scheme = UpwindScheme(2))
+        prob = DAEProblem(pdesys, disc; initializealg = SciMLBase.NoInit())
+        residual = similar(prob.u0)
+        prob.f(residual, zero(prob.u0), one.(prob.u0), prob.p, 0.0)
+        return abs.(residual)
+    end
+
+    @testset "next to a field with more directions" begin
+        eqs = [
+            Dt(u(t, x, y, z)) ~ laplacian(u(t, x, y, z), x, y, z),
+            Dt(w(t, r, s)) + Dr(w(t, r, s)) ~
+                laplacian(w(t, r, s), r, s) + (1 + 10s) * u(t, 0, 0, 0),
+        ]
+        bcs = [
+            u(0, x, y, z) ~ 1.0, w(0, r, s) ~ 1.0,
+            u(t, 0, y, z) ~ 1.0, u(t, 1, y, z) ~ 1.0, u(t, x, 0, z) ~ 1.0,
+            u(t, x, 1, z) ~ 1.0, u(t, x, y, 0) ~ 1.0, u(t, x, y, 1) ~ 1.0,
+            w(t, 0, s) ~ 1.0, w(t, 1, s) ~ 1.0, w(t, r, 0) ~ 1.0, w(t, r, 1) ~ 1.0,
+        ]
+        @named pdesys = PDESystem(
+            eqs, bcs, unit.([t, x, y, z, r, s]), [t, x, y, z, r, s],
+            [u(t, x, y, z), w(t, r, s)]
+        )
+        found = sources(pdesys, [x => 0.25, y => 0.25, z => 0.25, r => 1 / 6, s => 1 / 6])
+        @test [count(≈(1 + 10j / 6), found) for j in 1:5] == fill(5, 5)
+    end
+
+    @testset "of different types" begin
+        eq = Dt(u(t, x, y)) + Differential(x)(u(t, x, y)) ~
+            laplacian(u(t, x, y), x, y) + rate_by_type(u(t, x, y), y)
+        bcs = [
+            u(0, x, y) ~ 1.0, u(t, 0, y) ~ 1.0, u(t, 1, y) ~ 1.0,
+            u(t, x, 0) ~ 1.0, u(t, x, 1) ~ 1.0,
+        ]
+        @named pdesys = PDESystem(eq, bcs, unit.([t, x, y]), [t, x, y], [u(t, x, y)])
+        grid = Real[isodd(i) ? i // 8 : i / 8 for i in 0:8]
+        found = sources(pdesys, [x => 0.125, y => grid])
+        @test [count(≈(v), found) for v in (2, 10)] == [7 * 4, 7 * 3]
     end
 end
 
