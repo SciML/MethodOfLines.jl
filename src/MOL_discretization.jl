@@ -192,9 +192,7 @@ function SciMLBase.symbolic_discretize(
     generic(disc, checks) = invoke(
         SciMLBase.symbolic_discretize,
         Tuple{PDESystem, AbstractEquationSystemDiscretization},
-        disc isa MOLFiniteDifference ?
-            expand_unhandled_spatial_derivatives(pdesys, disc) : pdesys,
-        disc; checks
+        pdesys, disc; checks
     )
     ports = point_port_systems(pdesys)
     isempty(ports) && return generic(discretization, checks)

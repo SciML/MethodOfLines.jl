@@ -1,27 +1,36 @@
 """
-    expand_unhandled_spatial_derivatives(pdesys, disc)
+    expand_unhandled_spatial_derivatives!(v, boundarymap, pdesys, disc)
 
 Rewrite spatial derivatives that the finite-difference schemes cannot match, such as
 `Dx(c * Dy(u))` or `Dx(x * u)`, into expanded form. Nested derivatives of a dependent
 variable, nonlinear Laplacians, and spherical Laplacians are left unchanged so their
 dedicated stencils still apply.
 
-This is needed when [`should_transform`](@ref) is skipped: periodic interfaces, or
-`should_transform = false`. Without the rewrite, substitution replaces the inner
-derivative and the independent variables, and `expand_derivatives` then turns the
-outer derivative into zero. When the transformation does run, the original system
-is left unchanged so that path can still expand or introduce auxiliary variables.
+This is the fallback of `PDEBase.transform_pde_system!` when the full transformation is
+skipped: periodic interfaces, or `should_transform = false`. Without the rewrite,
+substitution replaces the inner derivative and the independent variables, and
+`expand_derivatives` then turns the outer derivative into zero.
+
+`v`, `boundarymap` and `pdesys` are the normalized variable map, parsed boundary map and
+system. The rewritten wall conditions replace their entries in `boundarymap`.
 """
-function expand_unhandled_spatial_derivatives(pdesys::PDESystem, disc::MOLFiniteDifference)
+function expand_unhandled_spatial_derivatives!(
+        v::PDEBase.VariableMap, boundarymap, pdesys::PDESystem, disc::MOLFiniteDifference
+    )
     disc.advection_scheme isa HermiteScheme && return pdesys
-    depvar_ops = get_ops(get_dvs(pdesys))
-    _transformation_skipped(pdesys, disc, depvar_ops) || return pdesys
-    xs = _spatial_ivs(pdesys, disc)
-    eqs = _map_equations(get_eqs(pdesys)) do eq
-        _rewrite_equation(eq, depvar_ops, xs)
-    end
-    bcs = _map_equations(get_bcs(pdesys)) do eq
-        _rewrite_equation(eq, depvar_ops, xs)
+    depvar_ops = v.depvar_ops
+    xs = v.x̄
+    eqs = map(eq -> _rewrite_equation(eq, depvar_ops, xs), get_eqs(pdesys))
+    bcs = copy(get_bcs(pdesys))
+    for byx in values(boundarymap), list in values(byx), k in eachindex(list)
+        b = list[k]
+        b isa Union{LowerBoundary, UpperBoundary} || continue
+        eq = _rewrite_equation(b.eq, depvar_ops, xs)
+        isequal(eq, b.eq) && continue
+        i = findfirst(isequal(b.eq), bcs)
+        i === nothing || (bcs[i] = eq)
+        list[k] = b isa UpperBoundary ? UpperBoundary(b.u, v.time, b.x, b.order, eq, v) :
+            LowerBoundary(b.u, v.time, b.x, b.order, eq, v)
     end
     return PDESystem(
         eqs, bcs, pdesys.domain, pdesys.ivs, get_dvs(pdesys), pdesys.ps;
@@ -29,36 +38,10 @@ function expand_unhandled_spatial_derivatives(pdesys::PDESystem, disc::MOLFinite
     )
 end
 
-# Match `should_transform` without parsing boundary maps: that parse runs later,
-# after `lower_boundaries`, and unlowered Rectangle traces are not valid input yet.
-# Periodic and other interface conditions put a dependent variable on both sides.
-function _transformation_skipped(pdesys, disc::MOLFiniteDifference, depvar_ops)
-    disc.should_transform || return true
-    return _has_interface_bc(get_bcs(pdesys), depvar_ops)
-end
-
-_has_interface_bc(bc::Equation, depvar_ops) =
-    !isempty(get_depvars(bc.lhs, depvar_ops)) && !isempty(get_depvars(bc.rhs, depvar_ops))
-_has_interface_bc(bcs::AbstractArray, depvar_ops) =
-    any(bc -> _has_interface_bc(bc, depvar_ops), bcs)
-_has_interface_bc(bc, depvar_ops) = false
-
-function _spatial_ivs(pdesys, disc)
-    ivs = collect(get_ivs(pdesys))
-    t = disc.time
-    t === nothing && return ivs
-    return filter(x -> !isequal(safe_unwrap(x), safe_unwrap(t)), ivs)
-end
-
-_map_equations(f, eqs::Equation) = f(eqs)
-_map_equations(f, eqs::AbstractArray) = map(eq -> _map_equations(f, eq), eqs)
-_map_equations(f, eqs) = f(eqs)
-
 function _rewrite_equation(eq::Equation, depvar_ops, xs)
     return _rewrite_unhandled_derivatives(eq.lhs, depvar_ops, xs) ~
         _rewrite_unhandled_derivatives(eq.rhs, depvar_ops, xs)
 end
-_rewrite_equation(eq, depvar_ops, xs) = eq
 
 function _isequal_any(x, xs)
     xu = safe_unwrap(x)
