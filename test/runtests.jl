@@ -82,6 +82,9 @@ run_tests(;
             @safetestset "Undiscretized derivative error" begin
                 include(joinpath(@__DIR__, "Components", "undiscretized_derivative.jl"))
             end
+            @safetestset "Divergence-form mixed derivatives" begin
+                include(joinpath(@__DIR__, "Components", "divergence_form_derivatives.jl"))
+            end
             @safetestset "Zero-extent BC extrapolation on small grids" begin
                 include(joinpath(@__DIR__, "Components", "bc_extrap_zero_extent.jl"))
             end

@@ -7,6 +7,9 @@ Modified copilot explanation:
 function PDEBase.transform_pde_system!(
         v::PDEBase.VariableMap, boundarymap, sys::PDESystem, disc::MOLDiscretization
     )
+    if disc isa MOLFiniteDifference && !_full_transformation(disc, boundarymap)
+        return expand_unhandled_spatial_derivatives!(v, boundarymap, sys, disc)
+    end
     eqs = copy(get_eqs(sys))
     bcs = copy(get_bcs(sys))
 
@@ -63,13 +66,19 @@ function PDEBase.should_transform(pdesys::PDESystem, disc::MOLFiniteDifference, 
                     "`HermiteScheme(deriv_var = u => v)`."
             )
         )
-        return false
+        return true
     end
     if has_interfaces(boundarymap) && !(disc.advection_scheme isa HermiteScheme)
         @warn "The system contains interface boundaries, which are not compatible with system transformation. The system will not be transformed. Please post an issue if you need this feature."
-        return false
     end
     return true
+end
+
+# Whether `transform_pde_system!` runs the full transformation rather than only expanding
+# the derivatives the stencils cannot match.
+function _full_transformation(disc::MOLFiniteDifference, boundarymap)
+    disc.should_transform || return false
+    return disc.advection_scheme isa HermiteScheme || !has_interfaces(boundarymap)
 end
 
 """
