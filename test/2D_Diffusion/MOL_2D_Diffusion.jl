@@ -143,3 +143,37 @@ end
     #savefig("MOL_NonLinear_Diffusion_2D_Test01.png")
 
 end
+
+# u(t, x, y) = exp(-t) sin(x) solves ∂ₜu = ∂ₓ((2 + cos x) ∂ₓu) + f with periodic x.
+# The array-form half-offset interpolant must use the translated seam coordinate.
+@testset "Periodic x Dx((2+cos(x))*Dx(u)) converges at second order" begin
+    @parameters t x y
+    @variables u(..)
+    Dx = Differential(x)
+    Dt = Differential(t)
+    U = u(t, x, y)
+    f = exp(-t) * (sin(x) + sin(2x))
+    exact(t, x, y) = exp(-t) * sin(x)
+    domains = [t ∈ Interval(0.0, 0.2), x ∈ Interval(0.0, 2π), y ∈ Interval(0.0, 1.0)]
+    bcs = [
+        u(0, x, y) ~ sin(x),
+        u(t, 0, y) ~ u(t, 2π, y),
+        u(t, x, 0) ~ exp(-t) * sin(x),
+        u(t, x, 1) ~ exp(-t) * sin(x),
+    ]
+    rhs = Dx((2 + cos(x)) * Dx(U))
+
+    function max_error(N)
+        @named pdesys = PDESystem([Dt(U) ~ rhs + f], bcs, domains, [t, x, y], [U])
+        disc = MOLFiniteDifference([x => 2π / N, y => 1 / N], t)
+        sol = solve(SciMLBase.discretize(pdesys, disc); abstol = 1.0e-8, reltol = 1.0e-8)
+        @test SciMLBase.successful_retcode(sol)
+        xs = sol[x]
+        ys = sol[y]
+        return maximum(abs.(sol[U][end, :, :] .- [exact(0.2, X, Y) for X in xs, Y in ys]))
+    end
+
+    e = [max_error(N) for N in (8, 16, 32)]
+    @test e[1] / e[2] > 3
+    @test e[2] / e[3] > 3
+end

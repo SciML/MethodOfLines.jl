@@ -2794,8 +2794,9 @@ end
 
 """
 Numeric grid values of `x` interpolated to the half-offset point at offset `o`, shaped
-to broadcast along the dimension of `x` (slice form of `map_ivs_to_interpolated`, with
-`_wrapperiodic`-style wrapping).
+to broadcast along the dimension of `x` (slice form of `map_ivs_to_interpolated`).
+Self-periodic taps take the translated coordinate `array_periodic_coord`, matching
+`bcoord` on the pointwise path.
 """
 function array_interp_grid_vals(interp, o, s, x, ranges, indexmap, periodic, N)
     j = indexmap[x]
@@ -2803,14 +2804,14 @@ function array_interp_grid_vals(interp, o, s, x, ranges, indexmap, periodic, N)
     grid = s.grid[x]
     n = length(s, x)
     taps = half_offset_taps(interp)
-    wrap(i) = if haskey(periodic, x) && !array_wrap_is_twodomain(periodic[x])
-        i <= 1 ? i + n - 1 : (i > n ? i - n + 1 : i)
+    coord(i) = if haskey(periodic, x) && !array_wrap_is_twodomain(periodic[x])
+        array_periodic_coord(grid, i, n)
     else
-        i
+        grid[i]
     end
     getweights(i) = interp.dx isa Number ? interp.stencil_coefs :
         interp.stencil_coefs[i + o - interp.boundary_point_count]
-    vals = [dot(getweights(i), [grid[wrap(i + o + q)] for q in taps]) for i in rng]
+    vals = [dot(getweights(i), [coord(i + o + q) for q in taps]) for i in rng]
     N == 1 && return vals
     return reshape(vals, ntuple(k -> k == j ? length(vals) : 1, N))
 end

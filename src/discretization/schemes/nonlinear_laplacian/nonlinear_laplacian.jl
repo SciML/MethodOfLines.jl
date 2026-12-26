@@ -71,12 +71,13 @@ function cartesian_nonlinear_laplacian(
 
     # Map parameters to interpolated values. Using simplistic extrapolation/interpolation for now as grids are uniform
     #TODO: make this more efficient
+    # Independent-variable taps use `bcoord` on the unwrapped stencil so a periodic
+    # or interface wrap keeps a strictly increasing chart. Wrapped indices are only
+    # for looking up discrete dependent variables, whose endpoint values match.
     function map_ivs_to_interpolated(stencil, weights)
         return safe_vcat(
             [
-                x => dot(
-                    weights, getindex.((s.grid[x],), getindex.(interface_wrap(stencil), (j,)))
-                ),
+                x => dot(weights, [bcoord(I, bs, s, jx) for I in stencil]),
             ],
             transverse_iv_substitutions(s, u, II, x)
         )

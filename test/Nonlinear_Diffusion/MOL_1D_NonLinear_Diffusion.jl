@@ -553,3 +553,39 @@ end
     #plot!(r_space, sol′, label="Numeric solution")
     #savefig("MOL_NonLinear_Diffusion_1D_Test03.png")
 end
+
+# u(t, x) = exp(-t) sin(x) solves ∂ₜu = ∂ₓ((2 + cos x) ∂ₓu) + f on [0, 2π].
+# Periodic wrapping must evaluate c at the half-point h/2 across the seam, not at
+# the midpoint of the untranslated endpoint coordinates.
+@testset "Periodic Dx((2+cos(x))*Dx(u)) converges at second order" begin
+    @parameters t x
+    @variables u(..)
+    Dx = Differential(x)
+    Dt = Differential(t)
+    U = u(t, x)
+    f = exp(-t) * (sin(x) + sin(2x))
+    exact(t, x) = exp(-t) * sin(x)
+    domains = [t ∈ Interval(0.0, 0.5), x ∈ Interval(0.0, 2π)]
+    rhs = Dx((2 + cos(x)) * Dx(U))
+
+    function max_error(bcs, N)
+        @named pdesys = PDESystem([Dt(U) ~ rhs + f], bcs, domains, [t, x], [U])
+        disc = MOLFiniteDifference([x => 2π / N], t)
+        prob = SciMLBase.discretize(pdesys, disc)
+        sol = solve(prob; abstol = 1.0e-10, reltol = 1.0e-10)
+        @test SciMLBase.successful_retcode(sol)
+        return maximum(abs.(sol[U][end, :] .- exact.(0.5, sol[x])))
+    end
+
+    periodic_bcs = [u(0, x) ~ sin(x), u(t, 0) ~ u(t, 2π)]
+    dirichlet_bcs = [u(0, x) ~ sin(x), u(t, 0) ~ 0.0, u(t, 2π) ~ 0.0]
+
+    e_per = [max_error(periodic_bcs, N) for N in (16, 32, 64)]
+    e_dir = [max_error(dirichlet_bcs, N) for N in (16, 32)]
+
+    # Second-order: the error drops by about 4 when h is halved. First-order seam
+    # coefficients only drop by about 2, and the seam residual grows like 1/h.
+    @test e_per[1] / e_per[2] > 3
+    @test e_per[2] / e_per[3] > 3
+    @test e_dir[1] / e_dir[2] > 3
+end
