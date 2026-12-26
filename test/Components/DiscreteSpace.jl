@@ -142,8 +142,8 @@ end
         @test first(s_edge.axies[x1]) == d1[1] && last(s_edge.axies[x1]) == d1[2]
         @test s_edge.dxs[x1] isa Number
         @test length(s_edge.grid[x1]) == n1 + 2
-        @test isapprox((s_edge.grid[x1][1] + s_edge.grid[x1][2]) / 2, d1[1]; atol = 1e-14)
-        @test isapprox((s_edge.grid[x1][end - 1] + s_edge.grid[x1][end]) / 2, d1[2]; atol = 1e-14)
+        @test isapprox((s_edge.grid[x1][1] + s_edge.grid[x1][2]) / 2, d1[1]; atol = 1.0e-14)
+        @test isapprox((s_edge.grid[x1][end - 1] + s_edge.grid[x1][end]) / 2, d1[2]; atol = 1.0e-14)
     end
 
     # Regression: EdgeAlignedGrid integer-count axes where start:step:stop would drop the right ghost node
@@ -157,7 +157,7 @@ end
         v_edge = MethodOfLines.VariableMap(pdesys, disc_edge)
         s_edge = MethodOfLines.construct_discrete_space(v_edge, disc_edge)
         @test length(s_edge.grid[x]) == n + 2
-        @test isapprox((s_edge.grid[x][1] + s_edge.grid[x][2]) / 2, dom[1]; atol = 1e-14)
-        @test isapprox((s_edge.grid[x][end - 1] + s_edge.grid[x][end]) / 2, dom[2]; atol = 1e-14)
+        @test isapprox((s_edge.grid[x][1] + s_edge.grid[x][2]) / 2, dom[1]; atol = 1.0e-14)
+        @test isapprox((s_edge.grid[x][end - 1] + s_edge.grid[x][end]) / 2, dom[2]; atol = 1.0e-14)
     end
 end
