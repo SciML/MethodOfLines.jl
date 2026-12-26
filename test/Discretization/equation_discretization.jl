@@ -1925,6 +1925,102 @@ end
     @test fine.size == coarse.size
 end
 
+@testset "Coefficients that depend on the place do not grow with the grid" begin
+    @parameters t x y
+    @parameters (f::typeof(sin))(..) = sin
+    @variables u(..)
+    Dt = Differential(t)
+    Dxx = Differential(x)^2
+    Dyy = Differential(y)^2
+    domains = [
+        t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0),
+    ]
+
+    # Differences of second order are exact for this one, and it is zero in the corners,
+    # which no stencil reads.
+    exact(x, y) = x * (1 - x) + y * (1 - y)
+    a = cos(t) + exp(x) * y
+    b = f(3x) - y / 2
+    eq = Dt(u(t, x, y)) ~ a * Dxx(u(t, x, y)) + b * Dyy(u(t, x, y)) + 2a + 2b
+    bcs = [
+        u(0, x, y) ~ exact(x, y),
+        u(t, 0, y) ~ exact(0, y), u(t, 1, y) ~ exact(1, y),
+        u(t, x, 0) ~ exact(x, 0), u(t, x, 1) ~ exact(x, 1),
+    ]
+    @named pdesys = PDESystem(eq, bcs, domains, [t, x, y], [u(t, x, y)], [f])
+    sizes = map([10, 20]) do n
+        disc = MOLFiniteDifference([x => 1 / (n - 1), y => 1 / (n - 1)], t)
+        prob = DAEProblem(pdesys, disc; initializealg = SciMLBase.NoInit())
+        residual = similar(prob.u0)
+        prob.f(residual, zero(prob.u0), prob.u0, prob.p, 0.7)
+        @test maximum(abs, residual) < 1.0e-9
+        interior_treesize(first(symbolic_discretize(pdesys, disc)))
+    end
+    @test sizes[1] == sizes[2]
+
+    # A root that is not defined at every point still has an array form.
+    for root in (sqrt(x - 1 // 2), sqrt((x - 1 // 2) * cos(t)))
+        eq = Dt(u(t, x, y)) ~ Dxx(u(t, x, y)) + Dyy(u(t, x, y)) + ifelse(x > 1 // 2, root, 0)
+        @named pdesys = PDESystem(eq, bcs, domains, [t, x, y], [u(t, x, y)])
+        disc = MOLFiniteDifference([x => 0.1, y => 0.1], t)
+        @test narrayeqs_interior(first(symbolic_discretize(pdesys, disc))) == 1
+    end
+end
+
+struct ValueTable
+    nodes::Vector{Float64}
+    values::Vector{Float64}
+end
+table_value(table::ValueTable, z) = table_value(table.nodes, table.values, z)
+function table_value(nodes, values, z)
+    k = clamp(searchsortedlast(nodes, z), 1, length(nodes) - 1)
+    return values[k] + (z - nodes[k]) * (values[k + 1] - values[k]) / (nodes[k + 1] - nodes[k])
+end
+(table::ValueTable)(z) = table_value(table, z)
+@register_symbolic (table::ValueTable)(z)
+table_value(name::String, z) = table_value(value_tables[name], z)
+const value_tables = Dict{String, ValueTable}()
+@register_symbolic table_value(table::ValueTable, z)
+@register_symbolic table_value(nodes::Vector{Float64}, values::Vector{Float64}, z)
+@register_symbolic table_value(name::String, z)
+
+@testset "Tables of values in the coefficients" begin
+    @parameters t x y
+    @variables u(..)
+    Dt = Differential(t)
+    Dxx = Differential(x)^2
+    Dyy = Differential(y)^2
+    domains = [
+        t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0),
+    ]
+    disc = MOLFiniteDifference([x => 0.1, y => 0.1], t)
+
+    # The table holds `1 + 2z`. An argument that `broadcast` would iterate over needs an
+    # equation per point.
+    nodes = [0.0, 0.3, 2.0]
+    table = value_tables["line"] = ValueTable(nodes, 1 .+ 2 .* nodes)
+    exact(x, y) = x * (1 - x) + y * (1 - y)
+    calls = [
+        table => 1, (z -> table_value("line", z)) => 1, (z -> table_value(table, z)) => 0,
+        (z -> table_value(table.nodes, table.values, z)) => 0,
+    ]
+    for (k, narr) in calls
+        w = u(t, x, y)
+        eq = Dt(w) ~ k(x) * Dxx(w) + k(w) * Dyy(w) + k(t) + 3 + 4x + 4w - 2t
+        bcs = [
+            u(0, x, y) ~ exact(x, y),
+            u(t, 0, y) ~ k(exact(0, y)) - 1 - exact(0, y), u(t, 1, y) ~ exact(1, y),
+            u(t, x, 0) ~ exact(x, 0), u(t, x, 1) + k(t * x) ~ exact(x, 1) + 1 + 2t * x,
+        ]
+        @named pdesys = PDESystem(eq, bcs, domains, [t, x, y], [w])
+        prob = DAEProblem(pdesys, disc; initializealg = SciMLBase.NoInit())
+        residual = similar(prob.u0)
+        prob.f(residual, zero(prob.u0), prob.u0, prob.p, 0.7)
+        @test maximum(abs, residual) < 1.0e-9
+        @test narrayeqs_interior(first(symbolic_discretize(pdesys, disc))) == narr
+    end
+end
+
 @testset "unsupported patterns fall back to pointwise equations" begin
     @parameters t x
     @variables u(..)
