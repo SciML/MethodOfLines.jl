@@ -24,7 +24,7 @@ domain = [your domain, a vector of Intervals i.e. x ∈ Interval(x_min, x_max)]
 
 discretization = MOLFiniteDifference(dxs,
                                       <your choice of continuous variable, usually time>;
-                                      advection_scheme = <UpwindScheme() or WENOScheme()>,
+                                      advection_scheme = <UpwindScheme(), WENOScheme() or HermiteScheme()>,
                                       approx_order = <Order of derivative approximation, starting from 2>,
                                       grid_align = <your grid type choice>,
                                       should_transform = <Whether to automatically transform the PDESystem (see below)>)
@@ -36,7 +36,7 @@ For a non-uniform rectilinear grid, replace any or all of the step sizes with th
 
 Note that the second argument to `MOLFiniteDifference` is optional, all parameters can be discretized if all required boundary conditions are specified.
 
-Currently, implemented options for `advection_scheme` are `UpwindScheme()` and `WENOScheme()`, defaults to upwind. See [advection schemes](@ref adschemes) for more information, and the [WENO tutorial](@ref weno_tutorial) for a worked comparison of the two.
+Currently, implemented options for `advection_scheme` are `UpwindScheme()`, `WENOScheme()` and `HermiteScheme()`, defaults to upwind. See [advection schemes](@ref adschemes) for more information, the [WENO tutorial](@ref weno_tutorial) for a worked comparison of the first two, and [Hermite finite differences](@ref hermite_scheme) for `HermiteScheme()`.
 
 Currently supported options are `grid_align`: `center_align` and `edge_align`. Edge align will give better accuracy with Neumann boundary conditions. Defaults to `center_align`.
 
@@ -88,6 +88,29 @@ it depends on the form of the equations and not the number of grid points. Pass
 `fuse_broadcasts = true` when the compiled residual is reused for many evaluations, more than
 about 60,000 in total for the Brusselator at `dx = 1/8` (the extra 9.4 s divided by the
 157 μs saved per call), and leave it off otherwise.
+
+With ModelingToolkitBase 1.85.1 or later, `sparse = true` is another of these keywords.
+ModelingToolkit then works out which entries of the Jacobian can be nonzero, and the solver stores
+and factorizes a sparse matrix instead of a dense one. The solution is the same up to the
+tolerances. Earlier releases miss most of these entries, and the solve stops with the return code
+`InitialFailure`. Time per solve after the first one (Julia 1.13.4, ModelingToolkitBase 1.85.5,
+OrdinaryDiffEqBDF 2.7.1, default solver, `abstol = reltol = 1e-6`):
+
+| problem                                  | unknowns | default | `sparse = true` |
+|:-----------------------------------------| --------:| -------:| ---------------:|
+| heat equation, 51 points                 |       51 |  0.9 ms |          0.5 ms |
+| heat equation, 401 points                |      401 |   33 ms |          2.9 ms |
+| heat equation, 32 × 32                   |     1024 |  0.34 s |           65 ms |
+| heat equation, 64 × 64                   |     4096 |    11 s |          0.29 s |
+| [Brusselator](@ref brusselator), 32 × 32 |     2048 |    17 s |           2.0 s |
+
+The first solve in a session compiles longer: for the 32 × 32 heat equation it takes 19 s
+instead of 13 s. So a single solve gains from a few thousand unknowns on, and a fit with
+hundreds of solves from a few hundred:
+
+```julia
+prob = discretize(pdesys, disc; sparse = true)
+```
 
 `initializealg` defaults to `BrownFullBasicInit()`, chosen only when the discretized
 system's initialization equations are ones that algorithm preserves.

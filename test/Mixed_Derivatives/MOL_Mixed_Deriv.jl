@@ -87,7 +87,7 @@ end
     @test SciMLBase.successful_retcode(sol)
 end
 
-# g = x^2 y + 2t solves Dt(u) = Dxxy(u) exactly (Dxxy g = 2), so every discrete right-hand side at
+# g = x^2 y + 2t + 1 solves Dt(u) = Dxxy(u) exactly (Dxxy g = 2), so every discrete right-hand side at
 # the initial condition is 2 up to roundoff. Nine points per axis give seven interior points, enough for
 # the five interior taps that corner extrapolation needs; the precompile workload uses this same fixture.
 @testset "Dt(u) ~ Dxxy(u) manufactured solution, corner extrapolation" begin
@@ -96,7 +96,7 @@ end
     Dt = Differential(t)
     Dxxy = Differential(x)^2 * Differential(y)
 
-    g(t, x, y) = x^2 * y + 2t
+    g(t, x, y) = x^2 * y + 2t + 1
     eq = [Dt(u(t, x, y)) ~ Dxxy(u(t, x, y))]
     bcs = [
         u(0, x, y) ~ g(0, x, y),
@@ -172,6 +172,41 @@ end
     solu = sol[u(x, y)]
     exact = [analytic_u(xi, yi) for xi in grid, yi in grid]
     @test maximum(abs, (solu .- exact)[2:(end - 1), 2:(end - 1)]) < sqrt(eps(Float64))
+end
+
+# The pointwise path only builds mixed derivative rules for equations that contain one, so
+# every way of writing one has to be detected. Stationary systems are discretized pointwise.
+@testset "Mixed derivative detection" begin
+    @parameters x y
+    @variables u(..)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    U = u(x, y)
+
+    domain = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    bcs = [u(0, y) ~ 0, u(1, y) ~ y, u(x, 0) ~ 0, u(x, 1) ~ x]
+    disc = MOLFiniteDifference([x => 8, y => 8], approx_order = 2)
+    function discretized_derivatives(eq)
+        @named pdesys = PDESystem(eq, bcs, domain, [x, y], [U])
+        sys, _ = symbolic_discretize(pdesys, disc)
+        return count(e -> occursin("Differential", string(e)), equations(sys))
+    end
+
+    mixed = [
+        Dx(Dy(U)),
+        Dy(Dx(U)),
+        (Dx * Dy)(U),
+        (Dx^2 * Dy)(U),
+        (Dx * Dy^2)(U),
+        (Dx^2 * Dy^2)(U),
+        x * y * Dx(Dy(U)),
+        U * Dy(Dx(U)),
+        sin(1 + Dx(Dy(U))^2),
+    ]
+    @testset "$term" for term in mixed
+        @test discretized_derivatives((Dx^2)(U) + (Dy^2)(U) + term ~ 1) == 0
+        @test discretized_derivatives((Dx^2)(U) + (Dy^2)(U) ~ term) == 0
+    end
 end
 
 @testset "Wave Equation u_tt ~ u_xx" begin
