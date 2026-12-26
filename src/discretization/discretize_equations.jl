@@ -475,7 +475,7 @@ function array_lift_equations(eqs, s)
     return mapreduce(vcat, runs; init = Equation[]) do run
         length(run.forms) == 1 && return [array_lift_or_keep(only(run.forms).eq, s)]
         try
-            eq, numberrules = array_run_numbers(run, arrays)
+            eq, numberrules = array_run_numbers(run)
             return [array_lift_point_equation(eq, s; run.spans, numberrules)]
         catch e
             e isa InterruptException && rethrow(e)
@@ -496,18 +496,16 @@ function array_merge_translates(runs, x)
     end
     for members in values(bykey)
         sort!(members; by = first)
-        base, cur = first(members)
-        for (b, run) in members[2:end]
-            if b == base + get(cur.spans, x, 1)
-                spans = copy(cur.spans)
-                spans[x] = get(cur.spans, x, 1) + 1
-                cur = (; forms = vcat(cur.forms, run.forms), spans)
+        next = nothing
+        for (b, run) in members
+            if b == next
+                append!(last(out).forms, run.forms)
+                last(out).spans[x] = get(last(out).spans, x, 1) + 1
             else
-                push!(out, cur)
-                base, cur = b, run
+                push!(out, (; forms = copy(run.forms), spans = copy(run.spans)))
             end
+            next = b + 1
         end
-        push!(out, cur)
     end
     return out
 end
@@ -517,37 +515,39 @@ end
 
 What the translates of `eq` share, the `key` of its structure, and what tells them apart:
 the `lowest` index along each direction, and the `numbers` in an order that they share
-(`places` tells where each stands in `eq`). A direction is left out of `lowest` when the
-arrays that `eq` reads hold it at different index positions, since their slices would not
-broadcast together, and all are when `eq` has no slice spelling.
+(`places` tells where each stands in `eq`). `positions` has the index position of each
+direction in the arrays that `eq` reads, or zero if they hold it at different ones. Such a
+direction is left out of `lowest`, since their slices would not broadcast together, and all
+are when `eq` has no slice spelling.
 """
 function array_translate_form(eq, arrays)
     lowest = Dict{Any, Int}()
+    positions = Dict{Any, Int}()
     numbers = Real[]
     places = Int[]
     elements = try
         array_point_elements(eq, arrays)
     catch e
         e isa ArrayFormFallback || rethrow(e)
-        return (; eq, key = zero(UInt), lowest, numbers, places)
+        return (; eq, key = zero(UInt), lowest, positions, numbers, places)
     end
-    positions = Dict{Any, Set{Int}}()
     for (_, array, idxs) in elements, (p, d) in enumerate(last(arrays[array]))
-        push!(get!(Set{Int}, positions, d), p)
+        get!(positions, d, p) == p || (positions[d] = 0)
         lowest[d] = min(idxs[p], get(lowest, d, idxs[p]))
     end
-    filter!(((d, _),) -> length(positions[d]) == 1, lowest)
+    filter!(((d, _),) -> positions[d] > 0, lowest)
     lhs = array_structure!(numbers, places, eq.lhs, arrays, lowest)
     rhs = array_structure!(numbers, places, eq.rhs, arrays, lowest)
-    return (; eq, key = hash(rhs, lhs), lowest, numbers, places)
+    return (; eq, key = hash(rhs, lhs), lowest, positions, numbers = numbers[places], places)
 end
 
 is_plain_number(v) = v isa Real && !(v isa Bool)
 
-# Hash of the structure of `ex`, with its indices relative to `lowest` and without the
-# values of its numbers, which are pushed to `numbers`, and where they stand to `places`.
+# Hash of the structure of `ex`, with its indices relative to `lowest`, and with the types of
+# its numbers but not their values, which are pushed to `numbers`, and where they stand to
+# `places`.
 # The order of `+` and `*` arguments depends on the absolute indices, so they are compared
-# as sets, and their numbers sorted with them. Arguments of equal structure may trade
+# as sets, and the `places` sorted with them. Arguments of equal structure may trade
 # places between translates, which changes neither the sum nor the product.
 # Hashed rather than nested tuples: a tuple type per expression shape would compile
 # `hash`, `isless` and `get!` afresh for every shape.
@@ -556,9 +556,11 @@ function array_structure!(numbers, places, ex, arrays, lowest)::UInt
     if !iscall(ex)
         v = unwrap_const(ex)
         is_plain_number(v) || return hash(v)
+        # A product that comes out as 1.0 is kept as the integer 1.
+        v === 1 && (v = 1.0)
         push!(numbers, v)
         push!(places, length(numbers))
-        return hash(Real)
+        return hash(typeof(v))
     end
     op = operation(ex)
     args = arguments(ex)
@@ -579,41 +581,35 @@ function array_structure!(numbers, places, ex, arrays, lowest)::UInt
     end
     if op === (+) || op === (*)
         p = sortperm(parts)
-        block = first(first(blocks)):length(numbers)
-        order = reduce(vcat, blocks[p])
-        numbers[block] = numbers[order]
-        places[block] = places[order]
+        places[first(first(blocks)):end] = places[reduce(vcat, blocks[p])]
         parts = parts[p]
     end
     return hash(parts, hash(op isa Function ? op : string(op)))
 end
 
 """
-    array_run_numbers(run, arrays)
+    array_run_numbers(run)
 
 The first equation of `run` with a placeholder for every number that is not the same in all
 of its equations, and the rules placeholder => values, shaped like the slices of the run.
 """
-function array_run_numbers(run, arrays)
-    (; eq, lowest, places) = first(run.forms)
+function array_run_numbers(run)
+    (; eq, positions, places) = first(run.forms)
+    allunique(positions[d] for d in keys(run.spans)) ||
+        throw(ArrayFormFallback("two directions of a run share an index position"))
     allequal(form.numbers for form in run.forms) && return eq, Pair[]
-    # The slices have the directions of the field with the most of them, and a point its
-    # index in the run by how far it is from the first.
-    dirs = argmax(length, [last(arrays[a]) for (_, a, _) in array_point_elements(eq, arrays)])
-    points = map(run.forms) do form
-        CartesianIndex((get(form.lowest, d, 1) - get(lowest, d, 1) + 1 for d in dirs)...)
-    end
+    # A direction of the run is an axis of the slices, at its index position.
+    dirs = Any[nothing for _ in 1:maximum(values(positions))]
+    foreach(d -> dirs[positions[d]] = d, keys(run.spans))
+    order = sortperm(run.forms; by = form -> [get(form.lowest, d, 1) for d in reverse(dirs)])
     rules = Pair[]
     slots = Iterators.Stateful(invperm(places))
     function placeholder(ex)
         i = popfirst!(slots)
         found = [form.numbers[i] for form in run.forms]
         allequal(found) && return ex
-        T = mapreduce(typeof, promote_type, found)
-        values = zeros(T, (get(run.spans, d, 1) for d in dirs)...)
-        values[points] = found
         sym = safe_unwrap(Symbolics.variable(Symbol("##mol_number"), i))
-        push!(rules, sym => values)
+        push!(rules, sym => reshape(found[order], (get(run.spans, d, 1) for d in dirs)...))
         return sym
     end
     lhs = array_map_numbers(placeholder, eq.lhs)
