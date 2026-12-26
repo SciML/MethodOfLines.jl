@@ -5505,9 +5505,9 @@ end
     @test log2(e17 / e33) > 1.8
     @test c33 ≈ uexact(0.0, 0.0, T) atol = 3.0e-2
 
-    # Without a mixed derivative nothing reads the corners, and they stay 0
+    # Without a mixed derivative the corners hold the solution too
     _, c0 = corner_run(plain, 17)
-    @test c0 == 0
+    @test c0 ≈ uexact(0.0, 0.0, T) atol = 3.0e-2
 
     # 3D: corners, edges and vertices keep their array form, so the number of equations
     # does not depend on the grid (1 interior, 6 faces, 12 edges, 8 vertices)
@@ -5532,6 +5532,105 @@ end
         disc3 = MOLFiniteDifference([x => dx, y => dx, z => dx], t)
         sys3, _ = symbolic_discretize(pdesys3, disc3)
         @test length(equations(sys3)) == 27
+    end
+end
+
+@testset "Corner points hold the solution without a mixed derivative" begin
+    @parameters t x y
+    @variables u(..)
+    Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
+    U = u(t, x, y)
+    T = 0.02
+    domains = [t ∈ Interval(0.0, T), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    lin(t, x, y) = 1 + x + 2y
+    perx(t, x, y) = exp(-4π^2 * t) * cos(2π * x) + y
+    perxy(t, x, y) = exp(-8π^2 * t) * cos(2π * x) * cos(2π * y)
+    dirichlet(f, v) = isequal(v, x) ?
+        [u(t, 0, y) ~ f(t, 0, y), u(t, 1, y) ~ f(t, 1, y)] :
+        [u(t, x, 0) ~ f(t, x, 0), u(t, x, 1) ~ f(t, x, 1)]
+    neumann = [Dx(u(t, 0, y)) ~ 1.0, Dx(u(t, 1, y)) ~ 1.0, Dy(u(t, x, 0)) ~ 2.0, Dy(u(t, x, 1)) ~ 2.0]
+    cases = [
+        (lin, [dirichlet(lin, x); dirichlet(lin, y)], true),
+        (lin, neumann, true),
+        (lin, [dirichlet(lin, x); neumann[3:4]], true),
+        (perx, [u(t, 0, y) ~ u(t, 1, y); dirichlet(perx, y)], false),
+        (perxy, [u(t, 0, y) ~ u(t, 1, y), u(t, x, 0) ~ u(t, x, 1)], false),
+    ]
+    for (uexact, bcs, islinear) in cases
+        @named pdesys = PDESystem(
+            [Dt(U) ~ Dx(Dx(U)) + Dy(Dy(U))], [u(0, x, y) ~ uexact(0, x, y); bcs],
+            domains, [t, x, y], [U]
+        )
+        sys, tspan = symbolic_discretize(pdesys, MOLFiniteDifference([x => 1 / 16, y => 1 / 16], t))
+        prob = ODEProblem(mtkcompile(sys), nothing, tspan)
+        sol = solve(prob, Tsit5(); abstol = 1.0e-10, reltol = 1.0e-10)
+        @test SciMLBase.successful_retcode(sol)
+        S, xs, ys = sol[U][end, :, :], sol[x], sol[y]
+        n = length(xs)
+        E = [abs(S[i, j] - uexact(T, xs[i], ys[j])) for i in 1:n, j in 1:n]
+        corner = [E[i, j] for i in (1, n), j in (1, n)]
+        rest = maximum(E[i, j] for i in 1:n, j in 1:n if !(i in (1, n) && j in (1, n)))
+        if islinear
+            @test maximum(corner) < 1.0e-6
+            @test sol(T, 0.01, 0.01; dv = U) ≈ uexact(T, 0.01, 0.01) atol = 1.0e-6
+        else
+            @test maximum(corner) <= rest + 1.0e-8
+        end
+    end
+    uadv(t, x, y) = 1 + x + 2y - 2t
+    uper(t, x, y) = 1 + 2y - t
+    advcases = [
+        (uadv, [dirichlet(uadv, x); dirichlet(uadv, y)]),
+        (uadv, [dirichlet(uadv, x); neumann[3:4]]),
+        (uper, [u(t, 0, y) ~ u(t, 1, y); dirichlet(uper, y)]),
+        (uper, [u(t, 0, y) ~ u(t, 1, y); neumann[3:4]]),
+    ]
+    for (fadv, bcs) in advcases
+        @named advsys = PDESystem(
+            [Dt(U) ~ -Dx(U) - Dy(U) / 2 + (Dx(Dx(U)) + Dy(Dy(U))) / 10],
+            [u(0, x, y) ~ fadv(0, x, y); bcs], domains, [t, x, y], [U]
+        )
+        disc = MOLFiniteDifference([x => 1 / 16, y => 1 / 16], t; advection_scheme = WENOScheme())
+        sys, tspan = symbolic_discretize(advsys, disc)
+        sol = solve(ODEProblem(mtkcompile(sys), nothing, tspan), Rodas4(); abstol = 1.0e-10, reltol = 1.0e-10)
+        @test SciMLBase.successful_retcode(sol)
+        S, xs, ys = sol[U][end, :, :], sol[x], sol[y]
+        @test maximum(abs(S[i, j] - fadv(T, xs[i], ys[j])) for i in eachindex(xs), j in eachindex(ys)) < 1.0e-6
+    end
+    @named clash = PDESystem(
+        [Dt(U) ~ Dx(Dx(U)) + Dy(Dy(U))],
+        [u(0, x, y) ~ 2.0, u(t, 0, y) ~ 1.0, u(t, 1, y) ~ 1.0, u(t, x, 0) ~ 3.0, u(t, x, 1) ~ 3.0],
+        domains, [t, x, y], [U]
+    )
+    sys, tspan = symbolic_discretize(clash, MOLFiniteDifference([x => 1 / 8, y => 1 / 8], t))
+    sol = solve(ODEProblem(mtkcompile(sys), nothing, tspan), Rodas4())
+    @test SciMLBase.successful_retcode(sol)
+    S = sol[U][end, :, :]
+    @test all(S[i, j] ≈ 2.0 for i in (1, 9), j in (1, 9))
+    @parameters z
+    Dz = Differential(z)
+    U3 = u(t, x, y, z)
+    dom3 = [t ∈ Interval(0.0, T), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0), z ∈ Interval(0.0, 1.0)]
+    bcs3 = (
+        [
+            u(t, 0, y, z) ~ 1.0, u(t, 1, y, z) ~ 1.0, u(t, x, 0, z) ~ 1.0,
+            u(t, x, 1, z) ~ 1.0, u(t, x, y, 0) ~ 1.0, u(t, x, y, 1) ~ 1.0,
+        ],
+        [u(t, 0, y, z) ~ u(t, 1, y, z), u(t, x, 0, z) ~ u(t, x, 1, z), u(t, x, y, 0) ~ u(t, x, y, 1)],
+    )
+    for bcs in bcs3
+        @named sys3 = PDESystem(
+            [Dt(U3) ~ Dx(Dx(U3)) + Dy(Dy(U3)) + Dz(Dz(U3))], [u(0, x, y, z) ~ 1.0; bcs],
+            dom3, [t, x, y, z], [U3]
+        )
+        neqs = map((5, 9)) do n
+            d, ts = symbolic_discretize(sys3, MOLFiniteDifference([x => 1 / (n - 1), y => 1 / (n - 1), z => 1 / (n - 1)], t))
+            sol3 = solve(ODEProblem(mtkcompile(d), nothing, ts), Rodas4())
+            @test SciMLBase.successful_retcode(sol3)
+            @test all(v -> isapprox(v, 1.0; atol = 1.0e-8), sol3[U3][end, :, :, :])
+            length(equations(d))
+        end
+        @test neqs[1] == neqs[2]
     end
 end
 
