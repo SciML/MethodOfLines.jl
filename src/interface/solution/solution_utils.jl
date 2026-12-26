@@ -56,8 +56,9 @@ function build_interpolation(
         # the grid (`sol(t, :)`) reaches half a step past the first point
         shifted = arg -> !isequal(arg, discretespace.time) &&
             !iszero(staggered_shift(discretespace, k.val, arg))
+        # the interpolant shares `data` with the solution's fields instead of copying it
         gridded(nodes, data) = begin
-            interp = interpolate(nodes, data, Gridded(Linear()))
+            interp = interpolate!(nodes, data, Gridded(Linear()))
             any(shifted, args) ? Interpolations.extrapolate(interp, Interpolations.Line()) : interp
         end
         ti = findfirst(isequal(discretespace.time), args)
