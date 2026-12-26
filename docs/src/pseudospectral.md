@@ -184,8 +184,12 @@ activates the `MethodOfLinesAbstractFFTsExt` extension. From then on the
 whole-direction derivatives of the array form are applied with FFTs along their
 axis, at `O(n log n)` instead of `O(n^2)` per application:
 
-- `FourierCollocation`: `irfft((ik)^d .* rfft(u))`, with the Nyquist mode zeroed so
-  that the result equals the dense matrix `D1^d` to roundoff.
+- `FourierCollocation`: `irfft((ik)^d .* rfft(u))`, with the Nyquist mode of an even
+  `n` zeroed for odd `d` only. This equals the dense differentiation matrix to
+  roundoff. For even `d` the Nyquist mode is left out if its coefficient `k^d / n`,
+  `k = πn/L`, exceeds `floatmax(T) / 2n` for the element type `T`, and from any value
+  that including it would make non-finite. The pointwise (symbolic) form, which
+  stationary systems use, does not include it.
 - `ChebyshevCollocation`: the Chebyshev transform. The DCT-I of each line is the
   real FFT of its even extension, the derivative's Chebyshev coefficients follow
   from the backward recurrence `b[k-1] = b[k+1] + 2k a[k]` applied `d` times, and
