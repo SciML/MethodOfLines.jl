@@ -47,7 +47,7 @@ using MethodOfLines, ModelingToolkit, DomainSets, Test
             # EdgeAlignedGrid averages boundary neighbors along x (indices 7:10) at y index 3
             matches = filter(
                 eq -> occursin("[3:3, 10:10]", string(eq.lhs)) &&
-                      occursin("[3:3, 9:9]", string(eq.lhs)),
+                    occursin("[3:3, 9:9]", string(eq.lhs)),
                 coupling
             )
             @test length(matches) == 1
