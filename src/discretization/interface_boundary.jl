@@ -111,8 +111,16 @@ function check_interface_layout(s, b, j)
     return nothing
 end
 
+# Adjacent 1D edge-aligned domains overlap at two ghost/physical nodes,
+# not one shared boundary node. Keep in-range taps on their own grid.
+function edge_aligned_interface_overlap(s, b, I)
+    return length(I) == 1 && get_grid_type(s) <: EdgeAlignedGrid &&
+        !isequal(depvar(b.u, s), depvar(b.u2, s)) ? 2 : 1
+end
+
 function _wrapinterface(I, s, b::InterfaceBoundary{Val{false}(), Val{true}()}, j)
-    if I[j] <= 1
+    overlap = edge_aligned_interface_overlap(s, b, I)
+    if I[j] < 1 || (overlap == 1 && I[j] == 1)
         check_interface_layout(s, b, j)
         u = b.u
         u2 = b.u2
@@ -120,7 +128,7 @@ function _wrapinterface(I, s, b::InterfaceBoundary{Val{false}(), Val{true}()}, j
         l2 = length(s, b.x2)
         N = ndims(u, s)
         I1 = unitindex(N, j)
-        I = I + (l2 - 1) * I1
+        I = I + (l2 - overlap) * I1
         I = RefCartesianIndex(I, discu2)
     else
         return RefCartesianIndex(I)
@@ -136,7 +144,7 @@ function _wrapinterface(I, s, b::InterfaceBoundary{Val{true}(), Val{false}()}, j
         discu2 = s.discvars[depvar(u2, s)]
         N = ndims(u, s)
         I1 = unitindex(N, j)
-        I = I + (1 - l1) * I1
+        I = I + (edge_aligned_interface_overlap(s, b, I) - l1) * I1
         return RefCartesianIndex(I, discu2)
     else
         return RefCartesianIndex(I)

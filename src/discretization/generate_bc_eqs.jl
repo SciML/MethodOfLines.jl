@@ -22,7 +22,8 @@ end
 edge(s, b, interiormap) = edge(interiormap, s, b.u, x2i(s, b.u, b.x), !isupper(b))
 
 @inline function generate_bc_eqs!(
-        disc_state, s, boundaryvalfuncs, interiormap, boundary::AbstractTruncatingBoundary
+        disc_state, s, boundaryvalfuncs, interiormap, boundary::AbstractTruncatingBoundary,
+        derivweights
     )
     args = ivs(depvar(boundary.u, s), s)
     indexmap = Dict([args[i] => i for i in 1:length(args)])
@@ -34,7 +35,7 @@ end
 
 function generate_bc_eqs!(
         disc_state, s::DiscreteSpace, boundaryvalfuncs,
-        interiormap, boundary::InterfaceBoundary
+        interiormap, boundary::InterfaceBoundary, derivweights
     )
     isupper(boundary) && return
     u_ = boundary.u
@@ -48,10 +49,31 @@ function generate_bc_eqs!(
     )
     # Partner is indexed at the same CartesianIndex plus a shift along `j`.
     check_interface_layout(s, boundary, j)
-    # * Assume that the interface BC is of the simple form u(t,0) ~ u(t,1)
-    Ioffset = unitindex(N, j) * (length(s, x__) - 1)
-    disc1 = s.discvars[depvar(u_, s)]
-    disc2 = s.discvars[depvar(u__, s)]
+    # The lower and upper ghost nodes on an edge-aligned grid aren't on
+    # the shared face. Compare the interpolated values at that face instead.
+    u = depvar(u_, s)
+    otheru = depvar(u__, s)
+    outward = unitindex(N, j)
+    Ioffset = outward * (length(s, x__) - 1)
+    disc1 = s.discvars[u]
+    disc2 = s.discvars[otheru]
+    if N == 1 && get_grid_type(s) <: EdgeAlignedGrid && !isequal(u, otheru)
+        ufunc(v, I, x) = s.discvars[v][I]
+        return vcat!(
+            disc_state.bceqs, vec(
+                map(edge(s, boundary, interiormap)) do II
+                    left = half_offset_centered_difference(
+                        derivweights.interpmap[x_], II, s, [], (j, x_), u, ufunc
+                    )
+                    right = half_offset_centered_difference(
+                        derivweights.interpmap[x__], II + Ioffset - outward,
+                        s, [], (j, x__), otheru, ufunc
+                    )
+                    left ~ right
+                end
+            )
+        )
+    end
 
     return vcat!(
         disc_state.bceqs, vec(
@@ -150,9 +172,9 @@ function boundary_value_maps(
         check_interface_layout(s, boundary, j)
 
         j = x2i(s, otheru, x__)
-        is = [II[i] for i in 1:length(II)]
-        is = [is[1:(j - 1)]..., 1, is[j:end]...]
-        II = CartesianIndex(is...)
+        # Layout validation guarantees the partner uses the same axis position.
+        coords = Tuple(II)
+        II = CartesianIndex(ntuple(k -> k == j ? 1 : coords[k], length(coords)))
 
         otherderivmaps = [
             (Differential(x__)^d)(u__) => half_offset_centered_difference(

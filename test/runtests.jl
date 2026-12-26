@@ -85,6 +85,9 @@ run_tests(;
             @safetestset "Zero-extent BC extrapolation on small grids" begin
                 include(joinpath(@__DIR__, "Components", "bc_extrap_zero_extent.jl"))
             end
+            @safetestset "Edge-aligned flux interfaces" begin
+                include(joinpath(@__DIR__, "Components", "edge_aligned_flux_interface.jl"))
+            end
             @safetestset "Box discretization supertype" begin
                 include(joinpath(@__DIR__, "Components", "box_discretization_supertype.jl"))
             end
