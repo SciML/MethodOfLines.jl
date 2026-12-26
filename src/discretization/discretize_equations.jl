@@ -3290,11 +3290,15 @@ function array_broadcast_call(op, newargs)
         end
         throw(ArrayFormFallback("unhandled vector parameter in $op"))
     end
+    onslices = any(is_array_valued, newargs)
+    # `[u]` has no slice form; broadcasting the literal would wrap each point.
+    onslices && is_array_literal_op(op) &&
+        throw(ArrayFormFallback("unhandled array literal of a field"))
     any(a -> Symbolics.unwrap(a) isa SymbolicUtils.BasicSymbolic, (op, newargs...)) ||
         return array_call_numbers(op, newargs)
-    any(is_array_valued, newargs) || return op(newargs...)
-    # `[u]` has no slice form; broadcasting the literal would wrap each point.
-    is_array_literal_op(op) && throw(ArrayFormFallback("unhandled array literal of a field"))
+    onslices || return op((a isa Ref ? a[] : a for a in newargs)...)
+    # A symbolic `broadcast` drops the `Ref`, and the generated code would iterate the object.
+    any(a -> a isa Ref, newargs) && throw(ArrayFormFallback("unhandled object in a call of $op"))
     # Grid values go in as one constant: next to a symbolic scalar (time, a parameter) or
     # in a call of a callable parameter `broadcast` would write out an expression per point.
     constants = map(newargs) do a
@@ -3312,7 +3316,17 @@ function array_call_numbers(op, args)
     catch e
         e isa InterruptException && rethrow(e)
     end
-    return broadcast(op, map(a -> Num.(a), args)...)
+    return broadcast(op, (a isa Union{Number, AbstractArray} ? Num.(a) : a for a in args)...)
+end
+
+# Whether `broadcast` takes `x` as one value, like a function or a string. It would iterate
+# over a vector of nodes, and cannot iterate over a table.
+function broadcasts_as_value(x)
+    return try
+        Broadcast.broadcastable(x) isa Ref
+    catch
+        false
+    end
 end
 
 function array_shape_donor(rules)
@@ -3379,8 +3393,13 @@ function arrayify(expr, ctx)
             array_integral_keys_equal(expr, k) && return v
         end
     end
-    # A number stays a plain number, so that what is computed from grid values does too.
-    iscall(expr) || return (v = unwrap_const(expr); v isa Number ? v : Symbolics.wrap(expr))
+    if !iscall(expr)
+        v = unwrap_const(expr)
+        v isa SymbolicUtils.BasicSymbolic && return Symbolics.wrap(v)
+        # A number stays a plain number, so that what is computed from grid values does too.
+        # Any other constant (a table, a vector of nodes) goes into a call as a whole.
+        return v isa Number || broadcasts_as_value(v) ? v : Ref(v)
+    end
     op = operation(expr)
     if op isa Differential
         isequal(op.x, ctx.time) ||
@@ -3411,8 +3430,10 @@ function arrayify(expr, ctx)
             end
         end
     end
-    if !(op isa Function) && !is_symbolic_parameter(op)
-        # Symbolic operators (`Integral`, ...) cannot be broadcast over slices.
+    if op isa Union{SymbolicUtils.Operator, Integral} ||
+            op isa SymbolicUtils.BasicSymbolic && !is_symbolic_parameter(op)
+        # Symbolic operators (`Integral`, ...) cannot be broadcast over slices. Any other
+        # object that can be called (a table of values) can, like a function.
         throw(ArrayFormFallback("unhandled operation $op in $expr"))
     end
     if length(arguments(expr)) == 2 && is_array_literal(arguments(expr)[1])
