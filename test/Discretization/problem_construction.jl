@@ -73,6 +73,32 @@ end
     @test dae_vals ≈ ode_vals rtol = 1.0e-6
 end
 
+@testset "sparse Jacobian pattern" begin
+    @parameters t x
+    @variables u(..)
+    Dt = Differential(t)
+    Dxx = Differential(x)^2
+    n = 21
+
+    eq = Dt(u(t, x)) ~ Dxx(u(t, x))
+    bcs = [u(0, x) ~ sinpi(x), u(t, 0) ~ 0.0, u(t, 1) ~ 0.0]
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+    @named pdesys = PDESystem(eq, bcs, domains, [t, x], [u(t, x)])
+    disc = mol_disc([x => n], t)
+
+    # earlier releases read the pattern from the right-hand sides only, which are zero here
+    if pkgversion(ModelingToolkitBase) >= v"1.85.1"
+        prob = discretize(pdesys, disc; sparse = true, fallback = false)
+        @test prob isa SciMLBase.DAEProblem
+        # three entries for an inner point and one for each boundary point
+        @test length(prob.f.jac_prototype.nzval) == 3 * (n - 2) + 2
+        sol = solve(prob; reltol = 1.0e-10, abstol = 1.0e-10)
+        @test SciMLBase.successful_retcode(sol)
+        dense = solve(discretize(pdesys, disc); reltol = 1.0e-10, abstol = 1.0e-10)
+        @test sol[u(t, x)][end, :] ≈ dense[u(t, x)][end, :] rtol = 1.0e-6
+    end
+end
+
 @testset "1D advection" begin
     @parameters t x
     @variables u(..)
