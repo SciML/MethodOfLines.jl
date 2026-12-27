@@ -3248,68 +3248,84 @@ end
     SymbolicUtils.Code.is_elementwise_call(::typeof(mol_broadcast)) = true
 end
 
+struct BroadcastOperandKey
+    label::String
+    children::Union{Tuple{}, Vector{BroadcastOperandKey}}
+end
+
+function Base.cmp(a::BroadcastOperandKey, b::BroadcastOperandKey)
+    a === b && return 0
+    order = cmp(a.label, b.label)
+    iszero(order) || return order
+    for (left, right) in zip(a.children, b.children)
+        order = cmp(left, right)
+        iszero(order) || return order
+    end
+    return cmp(length(a.children), length(b.children))
+end
+
+Base.isless(a::BroadcastOperandKey, b::BroadcastOperandKey) = cmp(a, b) < 0
+
+function broadcast_operand_key(x, cache)
+    @nospecialize x
+    return BroadcastOperandKey(string(typeof(x), ':', repr(x)), ())
+end
+
+function broadcast_operand_key(x::SymbolicUtils.BasicSymbolic, cache)
+    return get!(cache, x) do
+        value = unwrap_const(x)
+        value === x || return broadcast_operand_key(value, cache)
+        label = string(SymbolicUtils.symtype(x), ':', SymbolicUtils.shape(x))
+        if !iscall(x)
+            return BroadcastOperandKey(string("symbol:", label, ':', nameof(x)), ())
+        end
+
+        children = BroadcastOperandKey[broadcast_operand_key(arg, cache) for arg in arguments(x)]
+        if SymbolicUtils.isadd(x) || SymbolicUtils.ismul(x)
+            sort!(children)
+        end
+        pushfirst!(children, broadcast_operand_key(operation(x), cache))
+        return BroadcastOperandKey(string("call:", label), children)
+    end
+end
+
 """
     array_noinline_broadcasts(ex)
 
 `ex` (an expression or an equation) with each symbolic `broadcast` spelled as
 [`mol_broadcast`](@ref).
 """
-function array_noinline_broadcasts(eq::Equation)
-    return Equation(array_noinline_broadcasts(eq.lhs), array_noinline_broadcasts(eq.rhs))
-end
-# Reorder the operands of a commutative broadcast so they follow
-# `sorted_arguments`. `arguments` of `+`/`*` is SymbolicUtils storage order,
-# which is not stable across sessions.
-function array_canonical_commutative_args(newargs)
-    length(newargs) <= 2 && return newargs
-    f = unwrap_const(safe_unwrap(newargs[1]))
-    (f === (+) || f === (*)) || return newargs
-    ops = newargs[2:end]
-    rebuilt = try
-        f(map(safe_unwrap, ops)...)
-    catch
-        return newargs
-    end
-    ru = safe_unwrap(rebuilt)
-    iscall(ru) && operation(ru) === f || return newargs
-    sorted = collect(sorted_arguments(ru))
-    if length(sorted) == length(ops) + 1 &&
-            unwrap_const(safe_unwrap(sorted[1])) isa Number
-        sorted = sorted[2:end]
-    end
-    length(sorted) == length(ops) || return newargs
-    remaining = collect(Any, ops)
-    ordered = Any[]
-    sizehint!(ordered, length(ops))
-    for s in sorted
-        i = findfirst(op -> isequal(safe_unwrap(op), safe_unwrap(s)), remaining)
-        i === nothing && return newargs
-        push!(ordered, remaining[i])
-        deleteat!(remaining, i)
-    end
-    return Any[newargs[1]; ordered]
+array_noinline_broadcasts(ex) =
+    array_noinline_broadcasts(ex, IdDict{SymbolicUtils.BasicSymbolic, BroadcastOperandKey}())
+
+function array_noinline_broadcasts(eq::Equation, keys)
+    return Equation(array_noinline_broadcasts(eq.lhs, keys), array_noinline_broadcasts(eq.rhs, keys))
 end
 
-function array_noinline_broadcasts(ex)
+function array_noinline_broadcasts(ex, keys)
     ex = safe_unwrap(ex)
     ex isa SymbolicUtils.BasicSymbolic && iscall(ex) || return ex
     args = arguments(ex)
-    newargs = map(array_noinline_broadcasts, args)
-    if operation(ex) === broadcast || operation(ex) === mol_broadcast
-        newargs = array_canonical_commutative_args(newargs)
+    op = operation(ex)
+    newargs = Any[array_noinline_broadcasts(arg, keys) for arg in args]
+    if op === broadcast || op === mol_broadcast
+        f = unwrap_const(first(newargs))
+        if length(newargs) > 2 && (f === (+) || f === (*))
+            # Sort without evaluating the operator on whole slices.
+            sort!(view(newargs, 2:length(newargs)); by = arg -> broadcast_operand_key(arg, keys))
+        end
         return SymbolicUtils.Term{SymbolicUtils.SymReal}(
-            mol_broadcast, collect(Any, newargs);
-            type = SymbolicUtils.symtype(ex), shape = SymbolicUtils.shape(ex)
+            mol_broadcast, newargs; type = SymbolicUtils.symtype(ex), shape = SymbolicUtils.shape(ex)
         )
     end
     all(map(===, args, newargs)) && return ex
     # A term keeps its own type: registered array functions can carry a `UnionAll`
     # symtype that `maketerm` cannot re-derive.
     SymbolicUtils.isterm(ex) && return SymbolicUtils.Term{SymbolicUtils.SymReal}(
-        operation(ex), collect(Any, newargs); type = SymbolicUtils.symtype(ex),
+        op, newargs; type = SymbolicUtils.symtype(ex),
         shape = SymbolicUtils.shape(ex), metadata = TermInterface.metadata(ex)
     )
-    return TermInterface.maketerm(typeof(ex), operation(ex), newargs, TermInterface.metadata(ex))
+    return TermInterface.maketerm(typeof(ex), op, newargs, TermInterface.metadata(ex))
 end
 
 array_iszero(x) = (v = unwrap_const(safe_unwrap(x)); v isa Number && iszero(v))
@@ -3435,15 +3451,7 @@ function arrayify(expr, ctx)
         X, θ, _ = inputs
         return array_map_callable_stacked(op, X, θ)
     end
-    # `arguments` of `+`/`*` follows SymbolicUtils storage order, which can
-    # change within a session and from session to session. Walk the canonical
-    # `sorted_arguments` order so the generated broadcasts stay `isequal`.
-    args = if op === (+) || op === (*)
-        sorted_arguments(expr)
-    else
-        arguments(expr)
-    end
-    return array_broadcast_call(op, [arrayify(a, ctx) for a in args])
+    return array_broadcast_call(op, [arrayify(a, ctx) for a in arguments(expr)])
 end
 
 ####

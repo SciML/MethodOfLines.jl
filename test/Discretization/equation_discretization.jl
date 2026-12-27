@@ -5546,56 +5546,31 @@ bc_closure_allocations(f::F, II) where {F} = @allocated f(II)
     @test length(f2(CartesianIndex(3, 3))) > length(direct2(CartesianIndex(3, 3)))
 end
 
-# `arguments` of a symbolic `+`/`*` follows SymbolicUtils storage order, which is not a
-# session-stable order. The array form must emit commutative `mol_broadcast` operands in
-# `sorted_arguments` order so repeated discretizations are `isequal`.
-function mol_broadcast_function(ex)
-    args = SymbolicUtils.arguments(ex)
-    isempty(args) && return nothing
-    f = first(args)
-    f = f isa SymbolicUtils.BasicSymbolic ? Symbolics.unwrap(f) : f
-    return SymbolicUtils.unwrap_const(f)
-end
-
-function commutative_broadcast_operands(ex)
-    ex = Symbolics.unwrap(ex)
-    SymbolicUtils.iscall(ex) || return nothing
-    op = SymbolicUtils.operation(ex)
-    op in (broadcast, MethodOfLines.mol_broadcast) || return nothing
-    f = mol_broadcast_function(ex)
-    f in (+, *) || return nothing
-    ops = collect(SymbolicUtils.arguments(ex))[2:end]
-    # Two-operand broadcasts are built in a fixed call order; mixed scalar/array
-    # shapes also cannot be recombined with `+`/`*`.
-    length(ops) < 3 && return nothing
-    return ops
-end
-
-function operands_match_sorted_arguments(ops, f)
-    rebuilt = try
-        f(Symbolics.unwrap.(ops)...)
-    catch
-        return false
+@testset "Commutative slice broadcasts preserve operands in a fixed order" begin
+    @variables A[1:8, 1:8] B[1:8, 1:8] C[1:8, 1:8] v[1:8] w[1:8]
+    a, b = A[1:4, 4:7], A[4:7, 4:7]
+    c, d = A[1:4, 1:4], A[4:7, 1:4]
+    stencil = (
+        broadcast(*, -729.0, a), broadcast(*, 729.0, b),
+        broadcast(*, -2187.0, c), broadcast(*, 2187.0, d),
+    )
+    finalize = MethodOfLines.array_noinline_broadcasts
+    for (f, ops) in (
+            (+, stencil), (+, (a, b, a)), (+, (0.0, 1.0, 2.0, a, b)),
+            (+, (1.0, a)), (*, (v, w, v)), (*, (A, B, C)),
+            (*, (A[:, 1:1], B[1:1, :])), (+, (A, B[:, 1:1], C[1:1, :])),
+        )
+        expr = Symbolics.unwrap(broadcast(f, ops...))
+        canonical = finalize(expr)
+        @test isequal(canonical, finalize(broadcast(f, reverse(ops)...)))
+        @test isequal(canonical, finalize(broadcast(f, Base.tail(ops)..., first(ops))))
+        input = SymbolicUtils.arguments(expr)
+        output = SymbolicUtils.arguments(canonical)
+        @test length(output) == length(input)
+        @test all(arg -> count(isequal(arg), input) == count(isequal(arg), output), input)
+        @test size(canonical) == size(expr)
     end
-    ru = Symbolics.unwrap(rebuilt)
-    SymbolicUtils.iscall(ru) && SymbolicUtils.operation(ru) === f || return false
-    sorted = collect(SymbolicUtils.sorted_arguments(ru))
-    current = Symbolics.unwrap.(ops)
-    if length(sorted) == length(current) + 1 &&
-            SymbolicUtils.unwrap_const(first(sorted)) isa Number
-        sorted = sorted[2:end]
-    end
-    return isequal(current, sorted)
-end
-
-function commutative_broadcasts_canonical(ex)
-    ex = Symbolics.unwrap(ex)
-    SymbolicUtils.iscall(ex) || return true
-    ops = commutative_broadcast_operands(ex)
-    if ops !== nothing
-        operands_match_sorted_arguments(ops, mol_broadcast_function(ex)) || return false
-    end
-    return all(commutative_broadcasts_canonical, SymbolicUtils.arguments(ex))
+    @test !isequal(finalize(broadcast(-, a, b)), finalize(broadcast(-, b, a)))
 end
 
 function discretized_third_derivative_eqs(rhs)
@@ -5626,8 +5601,4 @@ end
         @test isequal(discretized_third_derivative_eqs(rhs_a), eqs)
     end
     @test isequal(discretized_third_derivative_eqs(rhs_b), eqs)
-    @test all(
-        eq -> commutative_broadcasts_canonical(eq.lhs) &&
-            commutative_broadcasts_canonical(eq.rhs), eqs
-    )
 end
