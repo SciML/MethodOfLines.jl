@@ -3248,45 +3248,60 @@ end
     SymbolicUtils.Code.is_elementwise_call(::typeof(mol_broadcast)) = true
 end
 
-struct BroadcastOperandKey
-    label::String
-    children::Union{Tuple{}, Vector{BroadcastOperandKey}}
+function compare_broadcast_operands(a, b, cache)::Int
+    @nospecialize a b
+    a === b && return 0
+    typeof(a) === typeof(b) || return cmp(string(typeof(a)), string(typeof(b)))
+    return cmp(repr(a), repr(b))
 end
 
-function Base.cmp(a::BroadcastOperandKey, b::BroadcastOperandKey)
-    a === b && return 0
-    order = cmp(a.label, b.label)
-    iszero(order) || return order
-    for (left, right) in zip(a.children, b.children)
-        order = cmp(left, right)
+compare_broadcast_operands(a::T, b::T, cache) where {T <: Union{Integer, AbstractFloat}} =
+    cmp(a, b)
+
+compare_broadcast_operands(a::T, b::T, cache) where {T <: AbstractUnitRange{Int}} =
+    cmp((first(a), last(a)), (first(b), last(b)))
+
+function broadcast_order_arguments(ex, cache)
+    if SymbolicUtils.isadd(ex) || SymbolicUtils.ismul(ex)
+        return get!(cache, ex) do
+            sort!(collect(arguments(ex)); lt = (a, b) -> compare_broadcast_operands(a, b, cache) < 0)
+        end
+    end
+    return arguments(ex)
+end
+
+function compare_broadcast_arguments(args_a, args_b, cache)::Int
+    for (left, right) in zip(args_a, args_b)
+        order = compare_broadcast_operands(left, right, cache)
         iszero(order) || return order
     end
-    return cmp(length(a.children), length(b.children))
+    return cmp(length(args_a), length(args_b))
 end
 
-Base.isless(a::BroadcastOperandKey, b::BroadcastOperandKey) = cmp(a, b) < 0
-
-function broadcast_operand_key(x, cache)
-    @nospecialize x
-    return BroadcastOperandKey(string(typeof(x), ':', repr(x)), ())
-end
-
-function broadcast_operand_key(x::SymbolicUtils.BasicSymbolic, cache)
-    return get!(cache, x) do
-        value = unwrap_const(x)
-        value === x || return broadcast_operand_key(value, cache)
-        label = string(SymbolicUtils.symtype(x), ':', SymbolicUtils.shape(x))
-        if !iscall(x)
-            return BroadcastOperandKey(string("symbol:", label, ':', nameof(x)), ())
-        end
-
-        children = BroadcastOperandKey[broadcast_operand_key(arg, cache) for arg in arguments(x)]
-        if SymbolicUtils.isadd(x) || SymbolicUtils.ismul(x)
-            sort!(children)
-        end
-        pushfirst!(children, broadcast_operand_key(operation(x), cache))
-        return BroadcastOperandKey(string("call:", label), children)
+function compare_broadcast_operands(
+        a::SymbolicUtils.BasicSymbolic, b::SymbolicUtils.BasicSymbolic, cache
+    )::Int
+    a === b && return 0
+    call_a, call_b = iscall(a), iscall(b)
+    call_a == call_b || return cmp(call_a, call_b)
+    if call_a
+        order = compare_broadcast_operands(operation(a), operation(b), cache)
+        iszero(order) || return order
+        order = compare_broadcast_arguments(
+            broadcast_order_arguments(a, cache), broadcast_order_arguments(b, cache), cache
+        )
+    else
+        sym_a, sym_b = SymbolicUtils.issym(a), SymbolicUtils.issym(b)
+        sym_a == sym_b || return cmp(sym_a, sym_b)
+        sym_a || return compare_broadcast_operands(unwrap_const(a), unwrap_const(b), cache)
+        order = cmp(nameof(a), nameof(b))
     end
+    iszero(order) || return order
+
+    type_a, type_b = SymbolicUtils.symtype(a), SymbolicUtils.symtype(b)
+    type_a === type_b || return cmp(string(type_a), string(type_b))
+    shape_a, shape_b = SymbolicUtils.shape(a), SymbolicUtils.shape(b)
+    return isequal(shape_a, shape_b) ? 0 : cmp(repr(shape_a), repr(shape_b))
 end
 
 """
@@ -3296,23 +3311,26 @@ end
 [`mol_broadcast`](@ref).
 """
 array_noinline_broadcasts(ex) =
-    array_noinline_broadcasts(ex, IdDict{SymbolicUtils.BasicSymbolic, BroadcastOperandKey}())
+    array_noinline_broadcasts(ex, IdDict{SymbolicUtils.BasicSymbolic, Vector{SymbolicUtils.BasicSymbolic}}())
 
-function array_noinline_broadcasts(eq::Equation, keys)
-    return Equation(array_noinline_broadcasts(eq.lhs, keys), array_noinline_broadcasts(eq.rhs, keys))
+function array_noinline_broadcasts(eq::Equation, cache)
+    return Equation(array_noinline_broadcasts(eq.lhs, cache), array_noinline_broadcasts(eq.rhs, cache))
 end
 
-function array_noinline_broadcasts(ex, keys)
+function array_noinline_broadcasts(ex, cache)
     ex = safe_unwrap(ex)
     ex isa SymbolicUtils.BasicSymbolic && iscall(ex) || return ex
     args = arguments(ex)
     op = operation(ex)
-    newargs = Any[array_noinline_broadcasts(arg, keys) for arg in args]
+    newargs = [array_noinline_broadcasts(arg, cache) for arg in args]
     if op === broadcast || op === mol_broadcast
         f = unwrap_const(first(newargs))
         if length(newargs) > 2 && (f === (+) || f === (*))
             # Sort without evaluating the operator on whole slices.
-            sort!(view(newargs, 2:length(newargs)); by = arg -> broadcast_operand_key(arg, keys))
+            sort!(
+                view(newargs, 2:length(newargs));
+                lt = (a, b) -> compare_broadcast_operands(a, b, cache) < 0
+            )
         end
         return SymbolicUtils.Term{SymbolicUtils.SymReal}(
             mol_broadcast, newargs; type = SymbolicUtils.symtype(ex), shape = SymbolicUtils.shape(ex)

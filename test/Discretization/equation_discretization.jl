@@ -5554,7 +5554,7 @@ end
         broadcast(*, -729.0, a), broadcast(*, 729.0, b),
         broadcast(*, -2187.0, c), broadcast(*, 2187.0, d),
     )
-    finalize = MethodOfLines.array_noinline_broadcasts
+    finalize(expr) = MethodOfLines.array_noinline_broadcasts(Symbolics.unwrap(expr))
     for (f, ops) in (
             (+, stencil), (+, (a, b, a)), (+, (0.0, 1.0, 2.0, a, b)),
             (+, (1.0, a)), (*, (v, w, v)), (*, (A, B, C)),
@@ -5564,7 +5564,7 @@ end
         canonical = finalize(expr)
         @test isequal(canonical, finalize(broadcast(f, reverse(ops)...)))
         @test isequal(canonical, finalize(broadcast(f, Base.tail(ops)..., first(ops))))
-        input = SymbolicUtils.arguments(expr)
+        input = map(finalize, SymbolicUtils.arguments(expr))
         output = SymbolicUtils.arguments(canonical)
         @test length(output) == length(input)
         @test all(arg -> count(isequal(arg), input) == count(isequal(arg), output), input)
