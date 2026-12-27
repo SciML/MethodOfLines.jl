@@ -357,8 +357,7 @@ end
 """
 `generate_extrap_eqs`
 
-Pads the boundaries with extrapolation equations, extrapolated with 6th order lagrangian polynomials.
-Reuses `central_difference` as this already dispatches the correct stencil, given a `DerivativeOperator` which contains the correct weights.
+Pads the boundaries with polynomial extrapolation equations.
 """
 function generate_extrap_eqs!(disc_state, pde, u, s, derivweights, interiormap, bcmap)
     args = ivs(u, s)
@@ -367,44 +366,52 @@ function generate_extrap_eqs!(disc_state, pde, u, s, derivweights, interiormap, 
     lowerextents, upperextents = interiormap.stencil_extents[pde]
     vlower = interiormap.lower[pde]
     vupper = interiormap.upper[pde]
+    interior = interiormap.I[pde]
     ufunc(u, I, x) = s.discvars[u][I]
 
     eqmap = [[] for _ in CartesianIndices(s.discvars[u])]
     for (j, x) in enumerate(args)
-        ninterp = lowerextents[j] - vlower[j]
         I1 = unitindex(length(args), j)
-        bs = bcmap[operation(u)][x]
+        bs = filter_interfaces(bcmap[operation(u)][x])
         haslower, hasupper = haslowerupper(bs, x)
-        while lowerextents[j] > 0 && ninterp >= vlower[j]
-            if haslower
-                break
+        boundary = derivweights.boundary[x]
+        for (islower, extent, nbc, interface) in (
+                (true, lowerextents[j], vlower[j], haslower),
+                (false, upperextents[j], vupper[j], hasupper),
+            )
+            offsets = nbc:min(extent - nbc, extent - 1)
+            (interface || isempty(offsets)) && continue
+            direction = islower ? 1 : -1
+            face = edge(interiormap, s, u, j, islower)
+            if length(offsets) == 1
+                for I in face
+                    II = I + direction * only(offsets) * I1
+                    push!(eqmap[II], central_difference(boundary, II, s, bs, (j, x), u, ufunc))
+                end
+                continue
             end
-            for Il in (edge(interiormap, s, u, j, true) .+ (ninterp * I1,))
-                expr = central_difference(
-                    derivweights.boundary[x], Il, s,
-                    filter_interfaces(bcmap[operation(u)][x]), (j, x), u, ufunc
-                )
-                push!(eqmap[Il], expr)
+
+            # Extrapolating each ghost point from the others can give dependent
+            # equations. Use the same interior points for every row on this face.
+            grid = s.grid[x]
+            ntaps = min(boundary.boundary_stencil_length - 1, size(interior, j))
+            start = islower ? first(interior)[j] : last(interior)[j] - ntaps + 1
+            taps = start:(start + ntaps - 1)
+            coords = grid[taps]
+            for offset in offsets
+                shift = direction * offset * I1
+                target = first(face)[j] + direction * offset
+                weights = calculate_weights(0, grid[target], coords)
+                shifts = [(tap - target) * I1 for tap in taps]
+                for I in face
+                    II = I + shift
+                    push!(eqmap[II], sym_dot(weights, ufunc(u, II .+ shifts, x)))
+                end
             end
-            ninterp = ninterp - 1
-        end
-        ninterp = upperextents[j] - vupper[j]
-        while upperextents[j] > 0 && ninterp >= vupper[j]
-            if hasupper
-                break
-            end
-            for Iu in (edge(interiormap, s, u, j, false) .- (ninterp * I1,))
-                expr = central_difference(
-                    derivweights.boundary[x], Iu, s,
-                    filter_interfaces(bcmap[operation(u)][x]), (j, x), u, ufunc
-                )
-                push!(eqmap[Iu], expr)
-            end
-            ninterp = ninterp - 1
         end
     end
     # Overlap handling
-    for II in setdiff(collect(CartesianIndices(eqmap)), interiormap.I[pde])
+    for II in setdiff(collect(CartesianIndices(eqmap)), interior)
         rhss = eqmap[II]
         if length(rhss) == 0
             continue
