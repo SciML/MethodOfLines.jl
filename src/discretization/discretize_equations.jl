@@ -2804,14 +2804,15 @@ function array_interp_grid_vals(interp, o, s, x, ranges, indexmap, periodic, N)
     grid = s.grid[x]
     n = length(s, x)
     taps = half_offset_taps(interp)
-    coord(i) = if haskey(periodic, x) && !array_wrap_is_twodomain(periodic[x])
-        array_periodic_coord(grid, i, n)
-    else
-        grid[i]
-    end
+    self_periodic = haskey(periodic, x) && !array_wrap_is_twodomain(periodic[x])
+    coord(i) = self_periodic ? array_periodic_coord(grid, i, n) : grid[i]
     getweights(i) = interp.dx isa Number ? interp.stencil_coefs :
         interp.stencil_coefs[i + o - interp.boundary_point_count]
-    vals = [dot(getweights(i), [coord(i + o + q) for q in taps]) for i in rng]
+    vals = map(rng) do i
+        face = i + o
+        anchor = self_periodic ? mod1(face, n - 1) : face
+        dot(getweights(i), [coord(anchor + q) for q in taps])
+    end
     N == 1 && return vals
     return reshape(vals, ntuple(k -> k == j ? length(vals) : 1, N))
 end
