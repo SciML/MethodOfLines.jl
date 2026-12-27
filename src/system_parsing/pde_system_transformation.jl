@@ -835,11 +835,9 @@ function create_aux_variable!(eqs, bcs, boundarymap, v, term)
     # generate the replacement rule
     rule = term => newvar
 
-    # apply the replacement rule to the equations and boundary conditions;
-    # `substitute` does not descend into the argument of a `Differential`, so a
-    # term nested as `Dx(Dy(Dx(u)))` would be found again on every pass
+    # Descend into derivative arguments while caching shared subexpressions.
     for eqs_ in (eqs, bcs)
-        map!(eq -> pde_substitute(eq.lhs, Dict(rule)) ~ pde_substitute(eq.rhs, Dict(rule)), eqs_, eqs_)
+        map!(eq -> Symbolics.substitute_in_deriv(eq, rule), eqs_, eqs_)
     end
 
     # add the new equation

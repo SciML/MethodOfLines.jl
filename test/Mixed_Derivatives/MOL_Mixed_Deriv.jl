@@ -270,6 +270,35 @@ end
     sys, _ = @test_logs (:warn,) match_mode = :any symbolic_discretize(pdesys, disc)
     @test sys isa ModelingToolkit.System
 
+    @testset "Auxiliary substitution reuses shared expressions" begin
+        function auxiliary_rewrite_allocations(depth)
+            forcing = x
+            for _ in 1:depth
+                forcing = sin(forcing) + cos(forcing)
+            end
+            mol = MethodOfLines
+            vmap = mol.VariableMap(pdesys, disc)
+            equations = [Dx(Dy(Dx(u(x, y)))) ~ forcing]
+            boundaries = copy(bcs)
+            orders = Dict(iv => mol.d_orders(iv, boundaries) for iv in mol.all_ivs(vmap))
+            boundarymap = mol.PDEBase.parse_bcs(boundaries, vmap, orders)
+            inner_derivative = mol.unwrap(Dx(u(x, y)))
+            allocated = @test_logs (:warn,) match_mode = :any begin
+                @allocated mol.create_aux_variable!(
+                    equations, boundaries, boundarymap, vmap, inner_derivative
+                )
+            end
+            auxiliary = mol.diff2term(inner_derivative)
+            @test isequal(first(equations), Dx(Dy(auxiliary)) ~ forcing)
+            return allocated
+        end
+
+        auxiliary_rewrite_allocations(4)
+        small = auxiliary_rewrite_allocations(12)
+        large = auxiliary_rewrite_allocations(16)
+        @test large < 4 * small
+    end
+
     @parameters t
     @variables v(..)
     Dt = Differential(t)
