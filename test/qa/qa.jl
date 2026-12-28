@@ -29,8 +29,6 @@ run_qa(
                 :reorder_parameters,
                 # the Julia manual documents extending it for custom broadcasts
                 :broadcasted,
-                # the element type `copy` gives a broadcast, without evaluating it
-                :combine_eltypes,
             ),
         ),
     ),

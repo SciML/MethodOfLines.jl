@@ -258,7 +258,7 @@ function residual_block(eqs, regions, dims)
     return zeros(prod(dims)) ~ place_blocks_term(Any[place, values...])
 end
 
-# `ex` with its outermost elementwise operation left to the write into the output, which
+# `ex`, if it is a sum, with the outermost addition left to the write into the output, which
 # saves an array of the size of `ex`.
 function lazy_outermost(ex)
     iscall(ex) || return ex
@@ -267,7 +267,7 @@ function lazy_outermost(ex)
         # The two terms of a residual come in either order, each of which would compile anew.
         length(args) == 2 && sort!(args; by = is_product)
         pushfirst!(args, +)
-    elseif op !== mol_broadcast
+    elseif op !== mol_broadcast || unwrap_const(first(args)) !== +
         return ex
     end
     return SymbolicUtils.Term{SymbolicUtils.SymReal}(
@@ -278,13 +278,13 @@ end
 is_product(ex) = iscall(ex) && operation(ex) === (*)
 
 """
-    lazy_broadcast(f, As...)
+    lazy_broadcast(+, As...)
 
-`broadcast(f, As...)` as a [`LazyBlock`](@ref), for a block of [`place_blocks`](@ref).
+`broadcast(+, As...)` as a [`LazyBlock`](@ref), for a block of [`place_blocks`](@ref).
 """
-@inline function lazy_broadcast(f, As...)
-    bc = Base.Broadcast.broadcasted(f, As...)
-    T = Base.Broadcast.combine_eltypes(bc.f, bc.args)
+@inline function lazy_broadcast(::typeof(+), As...)
+    bc = Base.Broadcast.broadcasted(+, As...)
+    T = typeof(+(map(zero ∘ eltype, As)...))
     return LazyBlock{T, length(axes(bc)), typeof(bc)}(bc)
 end
 
