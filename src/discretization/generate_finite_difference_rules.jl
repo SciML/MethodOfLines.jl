@@ -49,6 +49,7 @@ function generate_finite_difference_rules(
         derivweights::DifferentialDiscretizer, bmap, indexmap
     )
     terms = split_terms(pde, s.x̄)
+    contains_integral = has_integral(pde)
     if length(II) != 0
         # Whole-domain integrals may drop rank; stencil generators and running
         # (dummy-upper-bound) integrals cannot — those need every IV in `indexmap`.
@@ -103,7 +104,7 @@ function generate_finite_difference_rules(
         )
         # The running-integral rules cost O(index) symbolic terms each, so building them at
         # every point is quadratic in the grid size.
-        integration_rules = has_integral(pde) ?
+        integration_rules = contains_integral ?
             vec(generate_euler_integration_rules(II, s, stencilvars, indexmap, terms)) : []
     else
         central_deriv_rules_cartesian = []
@@ -116,7 +117,7 @@ function generate_finite_difference_rules(
 
     cb_rules = generate_cb_rules(II, s, depvars, derivweights, bmap, indexmap, terms)
 
-    has_integral(pde) && (
+    contains_integral && (
         integration_rules = vcat(
             integration_rules,
             vec(generate_whole_domain_integration_rules(II, s, depvars, indexmap, terms))
