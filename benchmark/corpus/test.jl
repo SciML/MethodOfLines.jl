@@ -77,6 +77,20 @@ include("profiling.jl")
     end
 end
 
+@testset "a package is identified by what was resolved or checked out" begin
+    mktempdir() do dir
+        git(args...) = run(pipeline(`git -C $dir -c user.name=t -c user.email=t@t -c commit.gpgsign=false $args`; stdout = devnull))
+        git("init")
+        developed = (; tree_hash = nothing, source = dir, git_revision = nothing)
+        git("commit", "--allow-empty", "-m", "a")
+        first_commit = revision(developed)
+        git("commit", "--allow-empty", "-m", "b")
+        @test revision(developed) == commit(dir)[1:7] != first_commit
+        # a tracked branch name does not stand in for the resolved tree
+        @test revision((; tree_hash = "0123456789abcdef", source = dir, git_revision = "main")) == "0123456"
+    end
+end
+
 @testset "idle samples are not attributed" begin
     # A sample block is: instruction pointers, thread, task, clock, sleep state (1 running,
     # 2 sleeping), 0, 0.
@@ -130,7 +144,7 @@ end
             @test contains(read(joinpath(dir, "s-$ph-skipped.txt"), String), "buffer filled")
             @test isfile(joinpath(dir, "s-$ph-allocs.txt"))
         end
-        cold = Dict{String, Any}("solve" => Dict{String, Any}("cold" => (; wall_s = 0.01, bytes = 10 * 2^30), "warm" => nothing))
+        cold = Dict{String, Any}("solve" => Dict{String, Any}("cold" => (; wall_s = 0.01, bytes = 10 * Int64(2)^30), "warm" => nothing))
         profile_phases("s", dir, Dict{String, Function}("solve" => calls()["solve"]), cold)
         @test isfile(joinpath(dir, "s-solve.json")) && !isfile(joinpath(dir, "s-solve-skipped.txt"))
         @test startswith(read(joinpath(dir, "s-solve-allocs.txt"), String), "# skipped: the cold call allocates 10.0 GiB")

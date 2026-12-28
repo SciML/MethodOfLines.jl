@@ -13,8 +13,18 @@ const PROFILE_MAX_REPS = 50
 # Profile.Allocs keeps a stack trace per sampled allocation, so its memory grows with the
 # number of allocations of the profiled call. Skip phases that allocate more than this per
 # call and size the sample rate so about ALLOC_TARGET_SAMPLES allocations are recorded.
-const ALLOC_MAX_BYTES = 8 * 2^30
+const ALLOC_MAX_BYTES = 8 * Int64(2)^30
 const ALLOC_TARGET_SAMPLES = 50_000
+
+commit(path) = try
+    readchomp(`git -C $path rev-parse HEAD`)
+catch
+    "unknown"
+end
+
+# What of a package was measured: its resolved tree, or for a developed one (which has none)
+# its checkout's commit. Not the tracked revision, which may be a branch name.
+revision(info) = first(info.tree_hash === nothing ? commit(info.source) : info.tree_hash, 7)
 
 # Peak resident set since the last reset (clear_refs "5" resets VmHWM), in MiB.
 function peak_rss_mb()

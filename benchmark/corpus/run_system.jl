@@ -25,14 +25,10 @@ realpath(dirname(dirname(pathof(MethodOfLines)))) == realpath(CHECKOUT) || error
     "MethodOfLines is loaded from $(pathof(MethodOfLines)), not from this checkout ($CHECKOUT). ",
     "Run `Pkg.develop(path = \".\")` in the benchmark/corpus project from the repository root first."
 )
-const CHECKOUT_SHA = try
-    readchomp(`git -C $CHECKOUT rev-parse HEAD`)
-catch
-    "unknown"
-end
-
 include("systems.jl")
 include("profiling.jl")
+
+const CHECKOUT_SHA = commit(CHECKOUT)
 
 const SKIP_WARM_AFTER_S = 300.0   # do not repeat a phase whose first call took longer
 
@@ -108,7 +104,7 @@ function package_versions()
         "MethodOfLines", "ModelingToolkit", "ModelingToolkitBase", "Symbolics", "SymbolicUtils",
         "PDEBase", "SciMLBase", "DiffEqBase", "OrdinaryDiffEqCore", "OrdinaryDiffEqSSPRK", "SymbolicIndexingInterface",
     )
-    return Dict(d.name => string(d.version, "#", first(something(d.git_revision, d.tree_hash, "local"), 7)) for (_, d) in Pkg.dependencies() if d.name in keep && d.version !== nothing)
+    return Dict(d.name => string(d.version, "#", revision(d)) for (_, d) in Pkg.dependencies() if d.name in keep && d.version !== nothing)
 end
 
 # A short fixed-step solve: five steps of `dt`.
@@ -179,14 +175,14 @@ function main(name, out, profile_dir; retry)
 end
 
 function finish(name, out, prob, odeprob, profile_dir; retry)
+    peaks = [p["peak_rss_mb"] for p in values(PHASES) if haskey(p, "peak_rss_mb")]
     meta = Dict(
         "julia" => string(VERSION), "threads" => Threads.nthreads(),
         "n_unknowns" => prob === nothing ? nothing : length(prob.u0),
         "problem_type" => prob === nothing ? nothing : string(nameof(typeof(prob))),
         "large" => name in LARGE, "scale" => SCALE, "stack" => get(ENV, "CORPUS_STACK", "registered"),
-        "mol_path" => dirname(dirname(pathof(MethodOfLines))), "mol_checkout_sha" => CHECKOUT_SHA, "peak_rss_mb" => maximum(
-            (p["peak_rss_mb"] for p in values(PHASES) if haskey(p, "peak_rss_mb")); init = 0.0
-        ), "versions" => package_versions(),
+        "mol_path" => dirname(dirname(pathof(MethodOfLines))), "mol_checkout_sha" => CHECKOUT_SHA, "peak_rss_mb" => isempty(peaks) ? nothing : maximum(peaks),
+        "versions" => package_versions(),
     )
     write_atomic(out) do io
         JSON.print(io, Dict("system" => name, "meta" => meta, "phases" => PHASES, "errors" => ERRORS), 1)
