@@ -62,8 +62,6 @@ function PDEBase.construct_differential_discretizer(
         elseif s.grid[x] isa AbstractVector # The nonuniform grid case
             dx = s.grid[x]
 
-            # The two-point difference of the face fluxes is centered between the
-            # faces, which is not the node when neighboring spacings differ.
             nonlinlap_outer = push!(
                 nonlinlap_outer,
                 Differential(x) => nonuniform_nonlinlap_outer(dx, approx_order)
