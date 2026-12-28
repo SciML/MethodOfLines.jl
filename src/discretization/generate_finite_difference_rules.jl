@@ -46,10 +46,10 @@ Please submit an issue if you know of any special cases which impact stability o
 """
 function generate_finite_difference_rules(
         II::CartesianIndex, s::DiscreteSpace, depvars, pde::Equation,
-        derivweights::DifferentialDiscretizer, bmap, indexmap
+        derivweights::DifferentialDiscretizer, bmap, indexmap;
+        contains_integral = has_integral(pde)
     )
     terms = split_terms(pde, s.x̄)
-    contains_integral = has_integral(pde)
     if length(II) != 0
         # Whole-domain integrals may drop rank; stencil generators and running
         # (dummy-upper-bound) integrals cannot — those need every IV in `indexmap`.
@@ -133,7 +133,7 @@ end
 function generate_finite_difference_rules(
         II::CartesianIndex, s::DiscreteSpace{W, M, G}, depvars,
         pde::Equation, derivweights::DifferentialDiscretizer,
-        bmap, indexmap
+        bmap, indexmap; contains_integral = has_integral(pde)
     ) where {W, M, G <: StaggeredGrid}
     terms = split_terms(pde, s.x̄)
     if length(II) != 0
@@ -150,7 +150,7 @@ function generate_finite_difference_rules(
     spherical_diffusion_rules = []
     integration_rules = []
 
-    has_integral(pde) && (
+    contains_integral && (
         integration_rules = vcat(
             integration_rules,
             vec(generate_whole_domain_integration_rules(II, s, depvars, indexmap, terms))

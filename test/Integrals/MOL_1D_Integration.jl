@@ -1,6 +1,7 @@
 using MethodOfLines, ModelingToolkit, LinearAlgebra, Test, OrdinaryDiffEq, DomainSets
 import NonlinearSolve
-using Symbolics: Symbolics
+using Symbolics: Symbolics, @register_symbolic
+using SymbolicUtils: SymbolicUtils
 
 @testset "Test 00: Test simple integration case (0 .. x), no transformation" begin
     # test integrals
@@ -235,4 +236,28 @@ end
     @test integral(BigInt[0, big(2)^54, big(2)^54 + 2], [1, -1, 0]) == -1
     # the long interval's terms cancel only if each interval is weighted on its own
     @test integral([-2.0, 0.0, 2.0^54], [0.0, 1.0, -1.0]) == 1.0
+end
+
+struct IntegralProfile
+    c::Float64
+end
+(p::IntegralProfile)(t) = p.c * (1 + t)
+integral_profile(c) = IntegralProfile(c)
+@register_symbolic integral_profile(c)::SymbolicUtils.FnType{Tuple{Real}, Real, Nothing}
+
+@testset "Test 05: Whole domain integral inside a symbolic call operation" begin
+    @parameters t x
+    @variables u(..) w(..)
+    Dt = Differential(t)
+    Ix = Integral(x in DomainSets.ClosedInterval(0.0, 1.0))
+    eqs = [u(t, x) ~ 2x, Dt(w(t, x)) ~ integral_profile(Ix(u(t, x)))(t)]
+    bcs = [w(0, x) ~ 0.0, u(t, 0.0) ~ 0.0, u(t, 1.0) ~ 2.0]
+    domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)]
+    @named pde_system = PDESystem(eqs, bcs, domains, [t, x], [u(t, x), w(t, x)])
+
+    prob = discretize(pde_system, MOLFiniteDifference([x => 0.1], t))
+    sol = solve(prob; abstol = 1.0e-10, reltol = 1.0e-10)
+
+    # the integral of 2x over (0, 1) is 1, so w = t + t^2/2
+    @test sol[w(t, x)][end, :] ≈ fill(1.5, length(sol[x])) atol = 1.0e-6
 end

@@ -5586,3 +5586,23 @@ bc_closure_allocations(f::F, II) where {F} = @allocated f(II)
     f2, direct2, _ = closures(heat2, hdisc, [x, y])
     @test length(f2(CartesianIndex(3, 3))) > length(direct2(CartesianIndex(3, 3)))
 end
+
+struct BoundaryProfile
+    c::Float64
+end
+(p::BoundaryProfile)(x) = p.c * (1 + x)
+boundary_profile(c) = BoundaryProfile(c)
+@register_symbolic boundary_profile(c)::SymbolicUtils.FnType{Tuple{Real}, Real, Nothing}
+
+@testset "boundary value inside a symbolic call operation" begin
+    @parameters x
+    @variables u(..) v(..)
+    eqs = [u(x) ~ 1 + x, v(x) ~ boundary_profile(u(1.0))(x)]
+    bcs = [u(0.0) ~ 1.0, u(1.0) ~ 2.0, v(0.0) ~ 2.0, v(1.0) ~ 4.0]
+    @named pdesys = PDESystem(eqs, bcs, [x ∈ Interval(0.0, 1.0)], [x], [u(x), v(x)])
+    prob = discretize(pdesys, MOLFiniteDifference([x => 0.1], nothing))
+    sol = solve(prob, NewtonRaphson(); abstol = 1.0e-12)
+    @test successful_retcode(sol)
+    # u(1) = 2, so v = 2(1 + x)
+    @test sol[v(x)] ≈ 2 .* (1 .+ sol[x])
+end

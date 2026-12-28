@@ -79,17 +79,35 @@ struct ArrayFormFallback <: Exception
     msg::String
 end
 
+# Calls such as `profile(u(t, 1))(x)`, whose operation `pde_substitute` also rewrites
+has_call_operation(ex) = iscall(ex) &&
+    (iscall(operation(ex)) || any(has_call_operation, arguments(ex)))
+
+"""
+Which optional rules the pointwise equations of `pde` can match. Scans the whole equation,
+so compute it once per PDE rather than at every grid point.
+"""
+function rule_eligibility(pde, s)
+    contains_integral = has_integral(pde)
+    # Every boundary value map is keyed on a boundary value or an integral. A boundary
+    # value inside a call operation is not looked for, so any such call is eligible.
+    needs_boundary_rules = contains_integral ||
+        !isempty(array_numeric_arg_depvars(pde, s)) ||
+        has_call_operation(safe_unwrap(pde.lhs)) || has_call_operation(safe_unwrap(pde.rhs))
+    return (; contains_integral, needs_boundary_rules)
+end
+
 function discretize_equation_at_point(
         II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs;
-        extra_rules = []
+        extra_rules = [], eligibility = rule_eligibility(pde, s)
     )
-    # Every boundary value map is keyed on a boundary value or an integral
-    boundaryrules = has_integral(pde) || !isempty(array_numeric_arg_depvars(pde, s)) ?
+    boundaryrules = eligibility.needs_boundary_rules ?
         mapreduce(f -> f(II), vcat, boundaryvalfuncs, init = []) : []
     # extra_rules last: Dict last-key-wins, and before expand_derivatives.
     rules = vcat(
         generate_finite_difference_rules(
-            II, s, depvars, pde, derivweights, bcmap, indexmap
+            II, s, depvars, pde, derivweights, bcmap, indexmap;
+            eligibility.contains_integral
         ),
         boundaryrules,
         valmaps(s, eqvar, depvars, II, indexmap),
@@ -187,18 +205,20 @@ function PDEBase.discretize_equation!(
     end
 
     interior = interiormap.I[pde]
+    eligibility = rule_eligibility(pde, s)
     eqs = if length(interior) == 0
         II = CartesianIndex()
         [
             discretize_equation_at_point(
-                II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs
+                II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs;
+                eligibility
             ),
         ]
     else
         try
             discretize_equation_array_form(
                 pde, interior, s, depvars, derivweights, bcmap,
-                eqvar, indexmap, boundaryvalfuncs
+                eqvar, indexmap, boundaryvalfuncs; eligibility
             )
         catch e
             e isa InterruptException && rethrow(e)
@@ -213,7 +233,7 @@ function PDEBase.discretize_equation!(
                 map(interior) do II
                     discretize_equation_at_point(
                         II, s, depvars, pde, derivweights, bcmap,
-                        eqvar, indexmap, boundaryvalfuncs
+                        eqvar, indexmap, boundaryvalfuncs; eligibility
                     )
                 end
             )
@@ -243,7 +263,7 @@ stencils differ from the translation-invariant interior stencil. Throws
 """
 function discretize_equation_array_form(
         pde, interior, s, depvars, derivweights, bcmap,
-        eqvar, indexmap, boundaryvalfuncs
+        eqvar, indexmap, boundaryvalfuncs; eligibility = rule_eligibility(pde, s)
     )
     isstag = get_grid_type(s) <: StaggeredGrid
     # Stationary: PDEBase emits `0 ~ residual`; Symbolics rejects scalar ~ array.
@@ -339,7 +359,8 @@ function discretize_equation_array_form(
             II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs;
             extra_rules = array_point_boundary_derivative_rules(
                 pde, s, ranges, indexmap, derivweights, periodic, bcmap
-            )
+            ),
+            eligibility
         )
         return array_substitute_boundary_values(
             eq, pde, s, ranges, indexmap, derivweights, periodic, bcmap
