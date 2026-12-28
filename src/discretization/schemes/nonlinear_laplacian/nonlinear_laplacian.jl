@@ -300,9 +300,8 @@ end
     nonlinlap_rules = []
     for t in terms
         for r in rules
-            if r(t) !== nothing
-                push!(nonlinlap_rules, t => r(t))
-            end
+            rhs = r(t)
+            rhs === nothing || push!(nonlinlap_rules, t => rhs)
         end
     end
     return nonlinlap_rules

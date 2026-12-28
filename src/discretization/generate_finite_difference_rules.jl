@@ -116,9 +116,11 @@ function generate_finite_difference_rules(
 
     cb_rules = generate_cb_rules(II, s, depvars, derivweights, bmap, indexmap, terms)
 
-    integration_rules = vcat(
-        integration_rules,
-        vec(generate_whole_domain_integration_rules(II, s, depvars, indexmap, terms))
+    has_integral(pde) && (
+        integration_rules = vcat(
+            integration_rules,
+            vec(generate_whole_domain_integration_rules(II, s, depvars, indexmap, terms))
+        )
     )
     return vcat(
         cb_rules, vec(spherical_diffusion_rules), vec(nonlinlap_rules),
@@ -147,9 +149,11 @@ function generate_finite_difference_rules(
     spherical_diffusion_rules = []
     integration_rules = []
 
-    integration_rules = vcat(
-        integration_rules,
-        vec(generate_whole_domain_integration_rules(II, s, depvars, indexmap, terms))
+    has_integral(pde) && (
+        integration_rules = vcat(
+            integration_rules,
+            vec(generate_whole_domain_integration_rules(II, s, depvars, indexmap, terms))
+        )
     )
     return vcat(
         vec(spherical_diffusion_rules), vec(nonlinlap_rules),

@@ -83,7 +83,9 @@ function discretize_equation_at_point(
         II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs;
         extra_rules = []
     )
-    boundaryrules = mapreduce(f -> f(II), vcat, boundaryvalfuncs, init = [])
+    # Every boundary value map is keyed on a boundary value or an integral
+    boundaryrules = has_integral(pde) || !isempty(array_numeric_arg_depvars(pde, s)) ?
+        mapreduce(f -> f(II), vcat, boundaryvalfuncs, init = []) : []
     # extra_rules last: Dict last-key-wins, and before expand_derivatives.
     rules = vcat(
         generate_finite_difference_rules(
