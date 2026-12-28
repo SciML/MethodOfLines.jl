@@ -153,7 +153,7 @@ end_slices(c, ::Nothing) = ()
 function end_slices((k, region), row::SpectralApply{J}) where {J}
     r = region.indices[J]
     length(r) == size(row.mat, 2) || return ()
-    layer(i) = (k, CartesianIndices(Base.setindex(region.indices, i:i, J)))
+    layer(i) = (k, CartesianIndices(ntuple(d -> d == J ? (i:i) : region.indices[d], ndims(region))))
     return ((layer(first(r)), abs(row.mat[1, 1])), (layer(last(r)), abs(row.mat[1, end])))
 end
 
