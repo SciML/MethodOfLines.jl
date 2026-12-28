@@ -155,6 +155,73 @@ end
     @test updates_match(prob, sg)
 end
 
+# Time-only states have no grid. `q` is uncoupled and `r`, `s` are an oscillator, so the
+# groups mix them with the fields; with the fields held fixed, each group is one scalar.
+@testset "Scalar states next to staggered fields" begin
+    @parameters t x
+    @variables ρ(..) ϕ(..) q(..) r(..) s(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(-8.0, 8.0)]
+    function wave(eqs, bcs, dvs)
+        bcs = [
+            ρ(0, x) ~ exp(-x^2), ϕ(0.0, x) ~ 0.0,
+            Dx(ρ(t, 8.0)) ~ 0.0, ϕ(t, -8.0) ~ 0.0, bcs...,
+        ]
+        @named pdesys = PDESystem(eqs, bcs, domains, [t, x], [ρ(t, x), ϕ(t, x), dvs...])
+        disc = MOLFiniteDifference(
+            [x => 0.5], t, grid_align = MethodOfLines.StaggeredGrid(),
+            edge_aligned_var = ϕ(t, x)
+        )
+        return DAEProblem(pdesys, disc)
+    end
+
+    @testset "mixed with fields in both groups" begin
+        prob = wave(
+            [
+                Dt(ρ(t, x)) + Dx(ϕ(t, x)) ~ 0, Dt(ϕ(t, x)) + 25 * Dx(ρ(t, x)) ~ 0,
+                Dt(q(t)) ~ 1, Dt(r(t)) ~ s(t), Dt(s(t)) ~ -r(t),
+            ],
+            [q(0) ~ 0.0, r(0) ~ 1.0, s(0) ~ 0.0], [q(t), r(t), s(t)]
+        )
+        sg = MethodOfLines.staggered_groups(prob)
+        @test variable_names(prob, sg.groups[1].states) == Set([:ρ, :q, :r])
+        @test variable_names(prob, sg.groups[2].states) == Set([:ϕ, :s])
+        @test groups_residual(prob, sg) < 1.0e-14
+        @test updates_match(prob, sg)
+        @test updates_match(prob, MethodOfLines.staggered_groups(prob; lossy = true); lossy = true)
+
+        # leapfrog: `q = t` exactly, and the oscillator turns at the discrete frequency
+        index(name) = only(
+            variable_index(prob.f.sys, u) for u in unknowns(prob.f.sys)
+                if nameof(operation(u)) == name
+        )
+        first_group, second_group = sg.groups
+        u = copy(prob.u0)
+        dt, nsteps = 1 / 64, 64
+        for _ in 1:nsteps
+            first_group.update!(u, prob.p, 0.0, dt / 2)
+            second_group.update!(u, prob.p, 0.0, dt)
+            first_group.update!(u, prob.p, 0.0, dt / 2)
+        end
+        @test u[index(:q)] == 1.0
+        @test u[index(:r)] ≈ cos(nsteps * 2 * asin(dt / 2)) rtol = 1.0e-12
+    end
+
+    @testset "groups of scalar states only" begin
+        prob = wave(
+            [Dt(ρ(t, x)) ~ 0, Dt(ϕ(t, x)) ~ 0, Dt(r(t)) ~ s(t), Dt(s(t)) ~ -r(t)],
+            [r(0) ~ 1.0, s(0) ~ 0.0], [r(t), s(t)]
+        )
+        sg = MethodOfLines.staggered_groups(prob)
+        @test variable_names(prob, sg.groups[1].states) == Set([:r])
+        @test variable_names(prob, sg.groups[2].states) == Set([:s])
+        @test groups_residual(prob, sg) < 1.0e-14
+        @test updates_match(prob, sg)
+        @test updates_match(prob, MethodOfLines.staggered_groups(prob; lossy = true); lossy = true)
+    end
+end
+
 @testset "A coupling graph with an odd cycle has no two groups" begin
     t = ModelingToolkit.t_nounits
     @parameters x

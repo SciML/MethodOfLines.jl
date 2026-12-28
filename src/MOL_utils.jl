@@ -4,22 +4,6 @@
 @inline clip(II::CartesianIndex{M}, j, N) where {M} = II[j] > N ? II - unitindices(M)[j] :
     II
 half_range(x) = (-div(x, 2)):div(x, 2)
-index(i::Int, N::Int) = i + div(N, 2) + 1
-
-function generate_coordinates(
-        i::Int, stencil_x, dummy_x,
-        dx::AbstractVector{T}
-    ) where {T <: Real}
-    len = length(stencil_x)
-    stencil_x .= stencil_x .* zero(T)
-    for idx in 1:div(len, 2)
-        shifted_idx1 = index(idx, len)
-        shifted_idx2 = index(-idx, len)
-        stencil_x[shifted_idx1] = stencil_x[shifted_idx1 - 1] + dx[i + idx - 1]
-        stencil_x[shifted_idx2] = stencil_x[shifted_idx2 + 1] - dx[i - idx]
-    end
-    return stencil_x
-end
 
 function _get_gridloc(s, ut, is...)
     target_name = nameof(operation(ut))

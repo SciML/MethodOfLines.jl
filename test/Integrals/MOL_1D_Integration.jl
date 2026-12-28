@@ -1,4 +1,6 @@
 using MethodOfLines, ModelingToolkit, LinearAlgebra, Test, OrdinaryDiffEq, DomainSets
+import NonlinearSolve
+using Symbolics: Symbolics
 
 @testset "Test 00: Test simple integration case (0 .. x), no transformation" begin
     # test integrals
@@ -180,4 +182,57 @@ end
     # exact = [asf(t_, 3.0) - asf(t_, 0.5) for t_ in tdisc]
 
     # @test cumuSumsol ≈ exact atol = 0.36
+end
+
+# A stationary system takes the pointwise running sum, which must be the trapezoid rule.
+@testset "Test 03: Stationary running integral equals the cumulative trapezoid rule" begin
+    @parameters x
+    @variables integrand(..) cumuSum(..)
+    xmax = 2.0 * pi
+    Ix = Integral(x in DomainSets.ClosedInterval(0.0, x))
+
+    eqs = [cumuSum(x) ~ Ix(integrand(x)), integrand(x) ~ cos(x)]
+    bcs = [cumuSum(0.0) ~ 0.0, integrand(0.0) ~ 1.0]
+    domains = [x ∈ Interval(0.0, xmax)]
+    @named pde_system = PDESystem(eqs, bcs, domains, [x], [integrand(x), cumuSum(x)])
+
+    @testset "$name grid" for (name, dx) in (
+            ("uniform", xmax / 32), ("nonuniform", xmax .* range(0, 1, 33) .^ 1.7),
+        )
+        prob = discretize(pde_system, MOLFiniteDifference([x => dx], nothing))
+        sol = NonlinearSolve.solve(prob, NonlinearSolve.NewtonRaphson(); abstol = 1.0e-12)
+        xs = sol[x]
+        u = cos.(xs)
+        trapezoid = cumsum([0.0; diff(xs) .* (u[1:(end - 1)] .+ u[2:end]) ./ 2])
+
+        @test sol[cumuSum(x)] ≈ trapezoid atol = 1.0e-10
+    end
+end
+
+@testset "Test 04: Pointwise running integral on integer grids" begin
+    @parameters x
+    @variables u(..)
+    @named pde_system = PDESystem(
+        [u(x) ~ 0], [u(0) ~ 0], [x ∈ Interval(0.0, 1.0)], [x], [u(x)]
+    )
+    disc = MOLFiniteDifference([x => 0.25], nothing)
+    s = MethodOfLines.construct_discrete_space(
+        MethodOfLines.VariableMap(pde_system, disc), disc
+    )
+    v = only(keys(s.discvars))
+    # integral up to the last sample, over the gaps of `grid`
+    function integral(grid, samples)
+        ufunc(u, I, x) = [Num(samples[i[1]]) for i in I]
+        II = CartesianIndex(length(samples))
+        return Symbolics.value(
+            MethodOfLines._euler_integral(II, s, (1, x), v, ufunc, diff(grid))
+        )
+    end
+
+    # adjacent gaps of 90 sum past `typemax(Int8)`
+    @test integral(Int8[-120, -100, -10, 80], [1, 1, 1, 1]) == 200
+    # the weights 2^53 and 2^53 + 1 are the same `Float64`
+    @test integral(BigInt[0, big(2)^54, big(2)^54 + 2], [1, -1, 0]) == -1
+    # the long interval's terms cancel only if each interval is weighted on its own
+    @test integral([-2.0, 0.0, 2.0^54], [0.0, 1.0, -1.0]) == 1.0
 end
