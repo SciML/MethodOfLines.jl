@@ -7,8 +7,12 @@ Modified copilot explanation:
 function PDEBase.transform_pde_system!(
         v::PDEBase.VariableMap, boundarymap, sys::PDESystem, disc::MOLDiscretization
     )
-    if disc isa MOLFiniteDifference && !_full_transformation(disc, boundarymap)
-        return expand_unhandled_spatial_derivatives!(v, boundarymap, sys, disc)
+    if disc isa MOLFiniteDifference
+        if disc.advection_scheme isa HermiteScheme
+            disc.should_transform || return sys
+        elseif !disc.should_transform || has_interfaces(boundarymap)
+            return expand_unhandled_spatial_derivatives!(v, boundarymap, sys)
+        end
     end
     eqs = copy(get_eqs(sys))
     bcs = copy(get_bcs(sys))
@@ -74,11 +78,44 @@ function PDEBase.should_transform(pdesys::PDESystem, disc::MOLFiniteDifference, 
     return true
 end
 
-# Whether `transform_pde_system!` runs the full transformation rather than only expanding
-# the derivatives the stencils cannot match.
-function _full_transformation(disc::MOLFiniteDifference, boundarymap)
-    disc.should_transform || return false
-    return disc.advection_scheme isa HermiteScheme || !has_interfaces(boundarymap)
+function expand_unhandled_spatial_derivatives!(v, boundarymap, sys)
+    rewrite = SymbolicUtils.Rewriters.Postwalk() do ex
+        iscall(ex) || return nothing
+        op = operation(ex)
+        op isa Differential && any(isequal(op.x), v.x̄) || return nothing
+        arg = only(arguments(ex))
+        nonlinlap_check(arg, op) === nothing || return nothing
+        while iscall(arg) && operation(arg) isa Differential
+            any(isequal(operation(arg).x), v.x̄) || break
+            arg = only(arguments(arg))
+        end
+        iscall(arg) && any(isequal(operation(arg)), v.depvar_ops) && return nothing
+        expanded = expand_derivatives(ex)
+        isequal(expanded, ex) && throw(
+            ArgumentError(
+                lazy"The derivative $(Num(ex)) could not be discretized. Write it in expanded form or register the derivative of its symbolic coefficient."
+            )
+        )
+        return expanded
+    end
+    expand = SymbolicUtils.Rewriters.Fixpoint(rewrite)
+    rewrite_eq(eq) = expand(safe_unwrap(eq.lhs)) ~ expand(safe_unwrap(eq.rhs))
+
+    eqs = map(rewrite_eq, get_eqs(sys))
+    bcs = copy(get_bcs(sys))
+    for byx in values(boundarymap), list in values(byx), k in eachindex(list)
+        b = list[k]
+        b isa Union{LowerBoundary, UpperBoundary} || continue
+        eq = rewrite_eq(b.eq)
+        isequal(eq, b.eq) && continue
+        i = findfirst(isequal(b.eq), bcs)
+        i === nothing || (bcs[i] = eq)
+        list[k] = typeof(b)(b.u, v.time, b.x, b.order, eq, v)
+    end
+    return PDESystem(
+        eqs, bcs, sys.domain, sys.ivs, get_dvs(sys), sys.ps;
+        name = sys.name, initial_conditions = sys.initial_conditions
+    )
 end
 
 """
