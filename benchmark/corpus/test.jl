@@ -22,7 +22,7 @@ function result(; discretize = 9.0, pipeline = 20.0)
         "ode_problem" => phase(5.0), "solve" => phase(7.0)
     )
     pipeline === nothing || (phases["pipeline"] = phase(pipeline))
-    meta = Dict("n_unknowns" => 10, "versions" => Dict(), "julia" => "1")
+    meta = Dict("n_unknowns" => 10, "versions" => Dict(), "julia" => "1", "mol_checkout_sha" => "a")
     return Dict("system" => "s", "meta" => meta, "phases" => phases, "errors" => Dict())
 end
 
@@ -110,7 +110,7 @@ timings(calls) = Dict{String, Any}(
         @test !isfile(file("-allocs.txt")) && isfile(file(".inprogress"))
 
         profile_phases("s", dir, calls(), timings(calls()); retry = true)
-        @test isfile(file("-allocs.txt")) && isfile(file("-rss.json")) && !isfile(file(".inprogress"))
+        @test isfile(file("-allocs.txt")) && !isfile(file(".inprogress"))
         @test JSON.parsefile(file(".json"))["samples"] > 0   # a live profile survives `awake_samples`
 
         write(file("-allocs.txt"), "kept")
@@ -121,12 +121,19 @@ end
 
 @testset "a profile that filled the buffer is not ranked" begin
     mktempdir() do dir
+        # what an earlier attempt may have written is replaced, whichever outcome it had
+        write(joinpath(dir, "s-solve.json"), "{}")
+        write(joinpath(dir, "s-solve.txt"), "stale")
         profile_phases("s", dir, calls(), timings(calls()); buffer = 100)
         for ph in ("mtkcompile", "solve")
             @test !isfile(joinpath(dir, "s-$ph.json")) && !isfile(joinpath(dir, "s-$ph.txt"))
             @test contains(read(joinpath(dir, "s-$ph-skipped.txt"), String), "buffer filled")
             @test isfile(joinpath(dir, "s-$ph-allocs.txt"))
         end
+        cold = Dict{String, Any}("solve" => Dict{String, Any}("cold" => (; wall_s = 0.01, bytes = 10 * 2^30), "warm" => nothing))
+        profile_phases("s", dir, Dict{String, Function}("solve" => calls()["solve"]), cold)
+        @test isfile(joinpath(dir, "s-solve.json")) && !isfile(joinpath(dir, "s-solve-skipped.txt"))
+        @test startswith(read(joinpath(dir, "s-solve-allocs.txt"), String), "# skipped: the cold call allocates 10.0 GiB")
     end
 end
 
@@ -240,6 +247,9 @@ end
         other["system"], other["meta"]["julia"] = "t", "2"
         open(io -> JSON.print(io, other), joinpath(dir, "old.json"), "w")
         @test_throws "different Julia or package versions" Aggregate.main(dir, joinpath(dir, "all"), joinpath(dir, "md"))
+        other["meta"]["julia"], other["meta"]["mol_checkout_sha"] = "1", "b"
+        open(io -> JSON.print(io, other), joinpath(dir, "old.json"), "w")
+        @test_throws "checkout commits" Aggregate.main(dir, joinpath(dir, "all"), joinpath(dir, "md"))
     end
 end
 

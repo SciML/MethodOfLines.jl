@@ -8,7 +8,6 @@
 using JSON, Profile
 
 const PROFILED = ("discretize", "dae_problem", "mtkcompile", "ode_problem", "solve")
-const PROFILE_PEAK_RSS = Ref(0.0)   # max VmHWM over all profiling intervals of this process
 const PROFILE_SECONDS = 2.0      # sample for at least this long per phase
 const PROFILE_MAX_REPS = 50
 # Profile.Allocs keeps a stack trace per sampled allocation, so its memory grows with the
@@ -52,13 +51,6 @@ function profile_phases(system, dir, calls, phases; retry = false, buffer = 20_0
         haskey(calls, ph) || continue
         # Profiling can segfault in the Julia runtime; a retry continues after the phases already written.
         if retry && isfile(joinpath(dir, "$system-$ph-allocs.txt"))
-            # Completed in an earlier attempt: keep its recorded peaks in this process's max.
-            rss = joinpath(dir, "$system-$ph-rss.json")
-            if isfile(rss)
-                for v in values(JSON.parsefile(rss))
-                    PROFILE_PEAK_RSS[] = max(PROFILE_PEAK_RSS[], v)
-                end
-            end
             continue
         end
         # A marker survives a crash; a phase that crashed twice is skipped rather than retried forever.
@@ -78,16 +70,16 @@ function profile_phases(system, dir, calls, phases; retry = false, buffer = 20_0
         reps = clamp(ceil(Int, PROFILE_SECONDS / wall), 1, PROFILE_MAX_REPS)
         GC.gc()
         Profile.clear()
-        reset_peak_rss()
         elapsed = @elapsed Profile.@profile for _ in 1:reps
             f()
         end
         # Without a warm timing, scale by the profiled (warm) calls, not by the cold one.
         warm === nothing && (wall = elapsed / reps)
         base = joinpath(dir, "$system-$ph")
+        # An earlier attempt may have left either outcome.
+        foreach(suffix -> rm(base * suffix; force = true), (".txt", ".json", "-skipped.txt"))
         # A full buffer holds only the start of the calls, which would rank as the whole.
         if Profile.is_buffer_full()
-            rm(base * ".json"; force = true)
             write_atomic(io -> print(io, "the profile buffer filled before the calls ended: no CPU profile"), base * "-skipped.txt")
         else
             data, lidict = Profile.retrieve()
@@ -98,21 +90,15 @@ function profile_phases(system, dir, calls, phases; retry = false, buffer = 20_0
             end
             write_function_counts(base * ".json", wall, data, lidict)
         end
-        cpu_rss = peak_rss_mb()
-        PROFILE_PEAK_RSS[] = max(PROFILE_PEAK_RSS[], cpu_rss)
-        reset_peak_rss()
         bytes = something(phases[ph]["warm"], phases[ph]["cold"]).bytes
         # The allocation report marks the phase complete, so it gets its name only after
         # everything else of the phase is on disk.
         allocs = base * "-allocs.txt"
         if bytes > ALLOC_MAX_BYTES
-            write(allocs * ".partial", "# skipped: warm call allocates $(round(bytes / 2^30; digits = 1)) GiB (> cap)\n")
+            write(allocs * ".partial", "# skipped: the $(warm === nothing ? "cold" : "warm") call allocates $(round(bytes / 2^30; digits = 1)) GiB (> cap)\n")
         else
             alloc_profile(allocs * ".partial", f, bytes)
         end
-        PROFILE_PEAK_RSS[] = max(PROFILE_PEAK_RSS[], peak_rss_mb())
-        rss = """{"cpu_profile_peak_rss_mb": $cpu_rss, "alloc_profile_peak_rss_mb": $(peak_rss_mb())}\n"""
-        write_atomic(io -> print(io, rss), base * "-rss.json")
         mv(allocs * ".partial", allocs; force = true)
         rm(marker)
     end

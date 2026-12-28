@@ -192,13 +192,7 @@ function finish(name, out, prob, odeprob, profile_dir; retry)
         JSON.print(io, Dict("system" => name, "meta" => meta, "phases" => PHASES, "errors" => ERRORS), 1)
     end
     if profile_dir !== nothing
-        reset_peak_rss()
         profile_phases(name, profile_dir, WARM_CALLS, PHASES; retry)
-        # Rewrite the result with the profiling pass's own peak (the max over every CPU and
-        # Allocs interval, which profiling.jl resets between) so it never hides in the phase numbers.
-        d = JSON.parsefile(out)
-        d["meta"]["profile_peak_rss_mb"] = max(peak_rss_mb(), PROFILE_PEAK_RSS[])
-        write_atomic(io -> JSON.print(io, d, 1), out)
     end
     # Exit 3 when a phase threw so the scheduler records a failure; CORPUS_ALLOW_ERRORS
     # (comma-separated phase names) lists errors that are expected for a system.

@@ -19,8 +19,9 @@ function load_dir(dir)
         haskey(systems, d["system"]) && error("$dir has more than one result for $(d["system"])")
         systems[d["system"]] = d
     end
-    allequal((d["meta"]["julia"], d["meta"]["versions"]) for d in values(systems)) ||
-        error("$dir mixes results from different Julia or package versions")
+    # developed checkouts all have the version `#local`: only the commit tells them apart
+    allequal((d["meta"]["julia"], d["meta"]["versions"], d["meta"]["mol_checkout_sha"]) for d in values(systems)) ||
+        error("$dir mixes results from different Julia or package versions, or checkout commits")
     return systems
 end
 
@@ -61,15 +62,15 @@ function markdown(systems)
         end
         println(io, "| $n | ", join(row, " | "), " |")
     end
-    println(io, "\n### Peak RSS while each phase ran (MiB); CORPUS_SCALE; peak over completed profiling intervals\n")
+    println(io, "\n### Peak RSS while each phase ran (MiB); CORPUS_SCALE\n")
     rss_phases = ["pipeline"; WALL_PHASES; RHS_PHASES]
-    println(io, "| system | scale | ", join(rss_phases, " | "), " | max of phases | profiling pass |")
-    println(io, "|", join(fill("---", length(rss_phases) + 4), "|"), "|")
+    println(io, "| system | scale | ", join(rss_phases, " | "), " | max of phases |")
+    println(io, "|", join(fill("---", length(rss_phases) + 3), "|"), "|")
     for n in names
         d = systems[n]
         vals = [(c = get(get(d, "phases", Dict()), p, nothing); c === nothing ? nothing : get(c, "peak_rss_mb", nothing)) for p in rss_phases]
         m = d["meta"]
-        println(io, "| $n | $(get(m, "scale", 1)) | ", join(fmt.(vals), " | "), " | $(fmt(get(m, "peak_rss_mb", nothing))) | $(fmt(get(m, "profile_peak_rss_mb", nothing))) |")
+        println(io, "| $n | $(get(m, "scale", 1)) | ", join(fmt.(vals), " | "), " | $(fmt(get(m, "peak_rss_mb", nothing))) |")
     end
     errs = [(n, k, v) for n in names for (k, v) in systems[n]["errors"]]
     if !isempty(errs)

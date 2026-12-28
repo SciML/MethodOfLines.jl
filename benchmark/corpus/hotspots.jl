@@ -35,7 +35,7 @@ function main(dir, out, top = 40)
         push!(skipped, (sysname, phase, read(f, String)))
     end
     for f in files
-        (endswith(f, ".json") && !endswith(f, "-rss.json")) || continue
+        endswith(f, ".json") || continue
         base = splitext(basename(f))[1]
         d = JSON.parsefile(f)
         haskey(d, "samples") || continue   # a result file, not a profile
