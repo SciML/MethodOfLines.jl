@@ -280,12 +280,18 @@ is_product(ex) = iscall(ex) && operation(ex) === (*)
 """
     lazy_broadcast(+, As...)
 
-`broadcast(+, As...)` as a [`LazyBlock`](@ref), for a block of [`place_blocks`](@ref).
+`broadcast(+, As...)` for a block of [`place_blocks`](@ref), as a [`LazyBlock`](@ref) if
+the element types of `As` determine that of the sum.
 """
 @inline function lazy_broadcast(::typeof(+), As...)
+    has_concrete_numbers(typeof(As)) || return broadcast(+, As...)
     bc = Base.Broadcast.broadcasted(+, As...)
     T = typeof(+(map(zero ∘ eltype, As)...))
     return LazyBlock{T, length(axes(bc)), typeof(bc)}(bc)
+end
+
+Base.@assume_effects :foldable function has_concrete_numbers(::Type{As}) where {As <: Tuple}
+    return all(A -> eltype(A) <: Number && isconcretetype(eltype(A)), fieldtypes(As))
 end
 
 """
@@ -339,9 +345,10 @@ function place_blocks(place::PlaceBlocks, blocks...)
     return BlockVector{T, typeof(place), typeof(blocks)}(place, blocks)
 end
 
+# The blocks keep their own element types, as separate equations do, rather than promote.
 # Folded at compile time: `map` over a tuple of 32 or more blocks allocates.
 Base.@assume_effects :foldable function block_eltype(::Type{B}) where {B <: Tuple}
-    return mapreduce(eltype, promote_type, fieldtypes(B))
+    return mapreduce(eltype, typejoin, fieldtypes(B))
 end
 
 function place_blocks_term(args)
@@ -386,18 +393,18 @@ end
 
 Base.size(v::BlockVector) = (prod(v.place.dims),)
 
-function Base.getindex(v::BlockVector{T}, i::Int) where {T}
+function Base.getindex(v::BlockVector, i::Int)
     @boundscheck checkbounds(v, i)
     I = CartesianIndices(v.place.dims)[i]
     k = findfirst(region -> I in region, v.place.regions)
     region, block = v.place.regions[k], v.blocks[k]
-    return convert(T, block isa AbstractArray ? block[I - first(region) + oneunit(I)] : block)
+    return block isa AbstractArray ? block[I - first(region) + oneunit(I)] : block
 end
 
 # Dense arrays and views are what generated code writes to. A wider signature would be
 # ambiguous with the methods other array types have for any source.
-function Base.copyto!(dest::Union{DenseVector, SubArray{<:Any, 1}}, v::BlockVector{T}) where {T}
-    write_blocks!(T, view(dest, eachindex(dest)[1:length(v)]), v.place, v.blocks)
+function Base.copyto!(dest::Union{DenseVector, SubArray{<:Any, 1}}, v::BlockVector)
+    write_blocks!(view(dest, eachindex(dest)[1:length(v)]), v.place, v.blocks)
     return dest
 end
 
@@ -419,7 +426,7 @@ end
 
 @inline function Base.copyto!(dest::AbstractVector, bc::Base.Broadcast.Broadcasted{BlockStyle})
     place, blocks = only(only(bc.args))
-    write_blocks!(Any, dest, place, blocks)
+    write_blocks!(dest, place, blocks)
     return dest
 end
 
@@ -433,33 +440,30 @@ end
 # Only an output takes the blocks as they are: another broadcast reads them as an array.
 Base.Broadcast.broadcastable(bc::Base.Broadcast.Broadcasted{BlockStyle}) = copy(bc)
 
-# Write the blocks to `dest`, their elements converted to `T` first.
-@inline function write_blocks!(::Type{T}, dest, place, blocks) where {T}
-    write_each_block!(T, reshape(dest, place.dims), place.regions, blocks)
+@inline function write_blocks!(dest, place, blocks)
+    write_each_block!(reshape(dest, place.dims), place.regions, blocks)
     return
 end
 
 # Unrolled, because an index into a tuple of different types that is not a literal boxes it.
-@generated function write_each_block!(::Type{T}, A, regions, blocks) where {T}
+@generated function write_each_block!(A, regions, blocks)
     # `@inline` like its callers: a layer less to compile for each set of block types.
-    writes = [:(write_block!(T, A, regions[$i], blocks[$i])) for i in 1:fieldcount(blocks)]
+    writes = [:(write_block!(A, regions[$i], blocks[$i])) for i in 1:fieldcount(blocks)]
     return Expr(:block, Expr(:meta, :inline), writes..., nothing)
 end
 
 # Not inlined, so that all regions with one type of block share a compiled method.
-@noinline function write_block!(::Type{T}, A, region, block) where {T}
+@noinline function write_block!(A, region, block)
     dest = view(A, region.indices...)
     if block isa Number
-        fill!(dest, convert(T, block))
+        fill!(dest, block)
     elseif block isa Base.Broadcast.Broadcasted
         copyto!(dest, block)
-    elseif block isa LazyBlock && eltype(block) === T
+    elseif block isa LazyBlock
         copyto!(dest, block.bc)
-    elseif T === Any || eltype(block) === T
+    else
         # Unary `+` because broadcasting `identity` is a slower, scalar `copyto!`.
         broadcast!(+, dest, block)
-    else
-        broadcast!(x -> convert(T, x), dest, block)
     end
     return
 end

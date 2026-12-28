@@ -645,19 +645,26 @@ end
         @test measure(out, place, A, B) == 0
         @test out == vec(A + B) == residuals(place, A, B)
         @test eltype(residuals(place, Float32.(A), fill(1, 4, 4))) == Float32
+        for T in (Real, Any)
+            @test collect(residuals(place, T[a for a in A], T[b for b in B])) == out
+        end
     end
-    @testset "a copied block vector has the elements of the block vector" begin
+    @testset "blocks of different element types keep their values however they are written" begin
         place = MethodOfLines.PlaceBlocks(
             (2, 2), (CartesianIndices((1:1, 1:2)), CartesianIndices((2:2, 1:2)))
         )
-        residuals = MethodOfLines.place_blocks(
-            place, fill(2^24 + 1, 1, 2), zeros(Float32, 1, 2)
-        )
-        @test eltype(residuals) == Float32
-        @test copyto!(zeros(4), residuals) == collect(residuals) == [2^24, 0, 2^24, 0]
-        lazy = MethodOfLines.lazy_broadcast(+, fill(2^24, 1, 2), fill(1, 1, 2))
-        residuals = MethodOfLines.place_blocks(place, lazy, zeros(Float32, 1, 2))
-        @test copyto!(zeros(4), residuals) == collect(residuals) == [2^24, 0, 2^24, 0]
+        # not a `Float32`, the type the elements promote to
+        n = 2^24 + 1
+        lazy = MethodOfLines.lazy_broadcast(+, fill(n - 1, 1, 2), fill(1, 1, 2))
+        for block in (fill(n, 1, 2), lazy)
+            blocks = (block, zeros(Float32, 1, 2))
+            residuals = MethodOfLines.place_blocks(place, blocks...)
+            fused = Base.Broadcast.broadcasted(place, blocks...)
+            @test collect(residuals) == [n, 0, n, 0]
+            @test copyto!(zeros(4), residuals) == [n, 0, n, 0]
+            @test copyto!(zeros(4), fused) == [n, 0, n, 0]
+            @test copy(fused) == [n, 0, n, 0]
+        end
     end
     @testset "2D Stokes: a constraint that does not read the unknown it determines" begin
         U, V, P = u(t, x, y), v(t, x, y), p(t, x, y)
