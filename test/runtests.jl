@@ -64,6 +64,9 @@ run_tests(;
             @safetestset "WENO Interface Coordinates" begin
                 include(joinpath(@__DIR__, "Components", "weno_interface_coords.jl"))
             end
+            @safetestset "WENO Stationary System" begin
+                include(joinpath(@__DIR__, "Components", "weno_stationary.jl"))
+            end
             @safetestset "ODEFunction" begin
                 include(joinpath(@__DIR__, "Components", "ODEFunction_test.jl"))
             end
@@ -78,6 +81,9 @@ run_tests(;
             end
             @safetestset "Undiscretized derivative error" begin
                 include(joinpath(@__DIR__, "Components", "undiscretized_derivative.jl"))
+            end
+            @safetestset "Spatial derivative of an expression" begin
+                include(joinpath(@__DIR__, "Components", "derivative_of_expression.jl"))
             end
             @safetestset "Zero-extent BC extrapolation on small grids" begin
                 include(joinpath(@__DIR__, "Components", "bc_extrap_zero_extent.jl"))
