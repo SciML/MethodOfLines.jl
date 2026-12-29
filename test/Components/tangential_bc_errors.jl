@@ -1,4 +1,4 @@
-using ModelingToolkit, MethodOfLines, DomainSets, Test
+using ModelingToolkit, MethodOfLines, DomainSets, Symbolics, Test
 
 @parameters t x y
 @variables u(..) v(..)
@@ -82,21 +82,28 @@ end
     @test disc(onevar(Dx(Dx(u(t, 1, y))) + Dx(u(t, 1, y)) ~ 0.0)) !== nothing
     # the coefficient removes the tangential derivative on this side
     @test disc(onevar(Dx(u(t, 1, y)) + (x - 1) * Dy(u(t, 1, y)) ~ 0.0)) !== nothing
-    # HermiteScheme replaces Dy(v) by a derivative partner of v
-    hermite = MOLFiniteDifference(
-        [x => 0.1, y => 0.1], t; advection_scheme = HermiteScheme()
-    )
-    partner = twovar(
-        [
-            sides(u); sides(v); Dx(u(t, 1, y)) + 0.3 * Dy(v(t, 1, y)) ~ 0.0
-            Dx(v(t, 1, y)) ~ 0.0
-        ]
-    )
-    @test disc(partner, hermite) !== nothing
-    # spatial derivatives in an initial condition
-    initial = (
-        [heat(u)], [u(0, x, y) ~ Dy(x * y^2), u(t, 0, y) ~ 0.0, u(t, 1, y) ~ 0.0, sides(u)...],
-        [u(t, x, y)],
-    )
-    @test disc(initial) !== nothing
+end
+
+# Neither of these discretizes without this check either on Symbolics 7.47.0, the lowest
+# version the downgrade job resolves: a derivative is left in the discrete equations.
+if pkgversion(Symbolics) > v"7.47.0"
+    @testset "Boundary and initial derivatives which newer Symbolics resolves" begin
+        # HermiteScheme replaces Dy(v) by a derivative partner of v
+        hermite = MOLFiniteDifference(
+            [x => 0.1, y => 0.1], t; advection_scheme = HermiteScheme()
+        )
+        partner = twovar(
+            [
+                sides(u); sides(v); Dx(u(t, 1, y)) + 0.3 * Dy(v(t, 1, y)) ~ 0.0
+                Dx(v(t, 1, y)) ~ 0.0
+            ]
+        )
+        @test disc(partner, hermite) !== nothing
+        # spatial derivatives in an initial condition
+        initial = (
+            [heat(u)], [u(0, x, y) ~ Dy(x * y^2), u(t, 0, y) ~ 0.0, u(t, 1, y) ~ 0.0, sides(u)...],
+            [u(t, x, y)],
+        )
+        @test disc(initial) !== nothing
+    end
 end
