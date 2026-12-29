@@ -162,6 +162,35 @@ end
         @test !ispath(path)
         write_atomic(io -> print(io, "whole"), path)
         @test read(path, String) == "whole"
+        # the staged file vanishes, so publication fails: the old file stays
+        @test_throws SystemError write_atomic(path) do io
+            foreach(f -> f == "report" || rm(joinpath(dir, f)), readdir(dir))
+        end
+        @test read(path, String) == "whole"
+        write_atomic(io -> print(io, "new"), path)
+        @test read(path, String) == "new"
+        empty = mkdir(joinpath(dir, "empty"))
+        full = mkdir(joinpath(dir, "full"))
+        write(joinpath(full, "sentinel"), "mine")
+        for target in (empty, full)
+            @test_throws SystemError write_atomic(io -> print(io, "x"), target)
+        end
+        @test isdir(empty) && read(joinpath(full, "sentinel"), String) == "mine"
+        @test sort(readdir(dir)) == ["empty", "full", "report"]   # no staged file is left
+    end
+end
+
+@testset "a directory where a profile file goes is kept" begin
+    only_solve() = Dict{String, Function}("solve" => calls()["solve"])
+    # the crash marker, the allocation report, and the report of a phase given up on
+    for (suffix, crashed) in ((".inprogress", false), ("-allocs.txt", false), ("-allocs.txt", true))
+        mktempdir() do dir
+            target = mkdir(joinpath(dir, "s-solve" * suffix))
+            write(joinpath(target, "sentinel"), "mine")
+            crashed && write(joinpath(dir, "s-solve.inprogress"), "2")
+            @test_throws SystemError profile_phases("s", dir, only_solve(), timings(only_solve()); retry = crashed)
+            @test read(joinpath(target, "sentinel"), String) == "mine"
+        end
     end
 end
 
@@ -226,7 +255,8 @@ end
         stubs = joinpath(dir, "stubs")
         # every package loaded before the guard, so that nothing real has to compile
         package(joinpath(stubs, "BenchmarkTools"), "BenchmarkTools", "export @benchmark\nmacro benchmark(args...) end")
-        for name in ("JSON", "Profile", "Pkg", "SciMLBase", "ModelingToolkit")
+        package(joinpath(stubs, "Profile"), "Profile", "macro profile(a...) end\nmodule Allocs\nmacro profile(a...) end\nend")
+        for name in ("JSON", "Pkg", "SciMLBase", "ModelingToolkit")
             package(joinpath(stubs, name), name)
         end
         package(joinpath(stubs, "OrdinaryDiffEqSSPRK"), "OrdinaryDiffEqSSPRK", "const SSPRK33 = nothing")
@@ -251,12 +281,23 @@ end
         @test contains(failure(dir), "systems.jl")   # past the guard: the fake checkout has no systems
 
         # a run that dies keeps the result already at its output path
-        write(joinpath(dirname(script), "profiling.jl"), "commit(_) = \"\"\nthread_flag() = \"--threads=1\"\n")
+        cp(joinpath(@__DIR__, "profiling.jl"), joinpath(dirname(script), "profiling.jl"))
         write(joinpath(dirname(script), "systems.jl"), "const SYSTEMS = Dict(\"s\" => () -> error(\"died\"))\n")
         out = joinpath(dir, "s.json")
         write(out, "earlier")
         @test contains(failure(dir, "s", out), "died")
         @test read(out, String) == "earlier"
+
+        # OUT.json may not be one of the profile files, however its directory is spelled
+        profiles = mkdir(joinpath(dir, "profiles"))
+        symlink(profiles, joinpath(dir, "alias"))
+        for folder in (profiles, joinpath(dir, "alias")), file in ("s-solve.json", "s-solve.inprogress")
+            out = joinpath(folder, file)
+            write(out, "earlier")
+            @test contains(failure(dir, "s", out, profiles), "one of the profile files")
+            @test read(out, String) == "earlier"
+        end
+        @test contains(failure(dir, "s", joinpath(profiles, "s.json"), profiles), "died")   # any other name runs
     end
 end
 

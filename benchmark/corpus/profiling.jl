@@ -41,17 +41,25 @@ function thread_flag(default = Threads.nthreads(:default), interactive = Threads
     return interactive > 0 || VERSION >= v"1.12" ? "--threads=$default,$interactive" : "--threads=$default"
 end
 
-# A crash leaves either no file or a whole one.
+# A crash or failure leaves the old file or a whole new one. A directory is never replaced.
 function write_atomic(write_to, path)
     partial, io = mktemp(dirname(abspath(path)))
     try
-        write_to(io)
+        try
+            write_to(io)
+        finally
+            close(io)
+        end
+        # rename(2) itself: Julia 1.10's `mv(force = true)` removes the destination first.
+        systemerror("rename to $path", ccall(:rename, Cint, (Cstring, Cstring), partial, path) != 0)
     finally
-        close(io)
+        rm(partial; force = true)
     end
-    mv(partial, path; force = true)
     return
 end
+
+# Every file `profile_phases` can write for `system`.
+profile_names(system) = ["$system-$ph$suffix" for ph in PROFILED for suffix in (".json", ".txt", "-skipped.txt", "-allocs.txt", ".inprogress")]
 
 # `retry`: an earlier attempt of this run crashed; keep the phases it completed.
 function profile_phases(system, dir, calls, phases; retry = false, buffer = 20_000_000)
@@ -86,11 +94,10 @@ function profile_phases(system, dir, calls, phases; retry = false, buffer = 20_0
         # Without a warm timing, scale by the profiled (warm) calls, not by the cold one.
         warm === nothing && (wall = elapsed / reps)
         base = joinpath(dir, "$system-$ph")
-        # An earlier attempt may have left either outcome.
-        foreach(suffix -> rm(base * suffix; force = true), (".txt", ".json", "-skipped.txt"))
         # A full buffer holds only the start of the calls, which would rank as the whole.
         if Profile.is_buffer_full()
             write_atomic(io -> print(io, "the profile buffer filled before the calls ended: no CPU profile"), base * "-skipped.txt")
+            stale = (".txt", ".json")
         else
             data, lidict = Profile.retrieve()
             data = awake_samples(data)
@@ -99,17 +106,20 @@ function profile_phases(system, dir, calls, phases; retry = false, buffer = 20_0
                 Profile.print(IOContext(io, :displaysize => (100, 240)), data, lidict; format = :flat, sortedby = :count, mincount = max(2, reps), noisefloor = 0)
             end
             write_function_counts(base * ".json", wall, data, lidict)
+            stale = ("-skipped.txt",)
         end
+        # An earlier attempt may have left the other outcome.
+        foreach(suffix -> isfile(base * suffix) && rm(base * suffix), stale)
         bytes = something(phases[ph]["warm"], phases[ph]["cold"]).bytes
         # The allocation report marks the phase complete, so it gets its name only after
         # everything else of the phase is on disk.
-        allocs = base * "-allocs.txt"
-        if bytes > ALLOC_MAX_BYTES
-            write(allocs * ".partial", "# skipped: the $(warm === nothing ? "cold" : "warm") call allocates $(round(bytes / 2^30; digits = 1)) GiB (> cap)\n")
-        else
-            alloc_profile(allocs * ".partial", f, bytes)
+        write_atomic(base * "-allocs.txt") do io
+            if bytes > ALLOC_MAX_BYTES
+                println(io, "# skipped: the $(warm === nothing ? "cold" : "warm") call allocates $(round(bytes / 2^30; digits = 1)) GiB (> cap)")
+            else
+                alloc_profile(io, f, bytes)
+            end
         end
-        mv(allocs * ".partial", allocs; force = true)
         rm(marker)
     end
     return
@@ -195,7 +205,7 @@ function write_function_counts(path, wall, data, lidict)
     return
 end
 
-function alloc_profile(path, f, bytes)
+function alloc_profile(io, f, bytes)
     # ~100 bytes per allocation on average is a rough guide; clamp to [0.0005, 0.05].
     rate = clamp(ALLOC_TARGET_SAMPLES / (bytes / 100), 0.0005, 0.05)
     f()   # warm
@@ -218,13 +228,11 @@ function alloc_profile(path, f, bytes)
         end
         by_site[site] = get(by_site, site, 0) + a.size
     end
-    open(path, "w") do io
-        println(io, "# $(length(res.allocs)) sampled allocations (sample_rate $rate), bytes scaled by 1/rate")
-        for (title, d) in (("by type", by_type), ("by first MOL/Symbolics/SU/MTK frame", by_site))
-            println(io, "\n## ", title)
-            for (k, v) in first(sort(collect(d); by = last, rev = true), 40)
-                println(io, rpad(round(Int64, v / rate), 14), k)
-            end
+    println(io, "# $(length(res.allocs)) sampled allocations (sample_rate $rate), bytes scaled by 1/rate")
+    for (title, d) in (("by type", by_type), ("by first MOL/Symbolics/SU/MTK frame", by_site))
+        println(io, "\n## ", title)
+        for (k, v) in first(sort(collect(d); by = last, rev = true), 40)
+            println(io, rpad(round(Int64, v / rate), 14), k)
         end
     end
     return
