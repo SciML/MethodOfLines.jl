@@ -3,9 +3,7 @@ Implements the WENO scheme of Jiang and Shu.
 Specified in https://repository.library.brown.edu/studio/item/bdr:297524/PDF/ (Page 8-9)
 Implementation *heavily* inspired by https://github.com/ranocha/HyperbolicDiffEq.jl/blob/84c2d882e0c8956457c7d662bf7f18e3c27cfa3d/src/finite_volumes/weno_jiang_shu.jl by H. Ranocha.
 """
-Base.@propagate_inbounds @inline function weno_f_uniform(u, p, t, x, dx::Real)
-    ε = p[1]
-
+Base.@propagate_inbounds @inline function weno_uniform_faces(u, ε)
     u_m2 = u[1]
     u_m1 = u[2]
     u_0 = u[3]
@@ -53,6 +51,11 @@ Base.@propagate_inbounds @inline function weno_f_uniform(u, p, t, x, dx::Real)
     hp = wp1 * hp1 + wp2 * hp2 + wp3 * hp3
     hm = wm1 * hm1 + wm2 * hm2 + wm3 * hm3
 
+    return hp, hm
+end
+
+Base.@propagate_inbounds @inline function weno_f_uniform(u, p, t, x, dx::Real)
+    hp, hm = weno_uniform_faces(u, p[1])
     return (hp - hm) / dx
 end
 
@@ -98,4 +101,145 @@ extent(::FunctionalScheme{<:Any, <:_WENOBoundaryVec}, dorder, dx::AbstractVector
 # nonuniform_weno.jl.
 function array_scheme_split(::FunctionalScheme{typeof(weno_f)})
     return (coeffs = weno_nu_coeffs, apply = weno_nu_apply, nslots = WENO_NU_NSLOTS)
+end
+
+# Uniform WENO has a wall derivative at the second and penultimate nodes.
+# Two Dirichlet walls fix the endpoint values needed by those stencils.
+function centered_weno_dirichlet_axis(s, u, x, bcmap)
+    s.dxs[x] isa Real && length(s, x) >= 7 || return false
+    bs = bcmap[operation(u)][x]
+    return length(bs) == 2 &&
+        any(b -> b isa LowerBoundary && b.order == 0, bs) &&
+        any(b -> b isa UpperBoundary && b.order == 0, bs)
+end
+
+# Reconstruct a left-biased state at i + 1/2. Each face uses the same samples
+# from either incident interior node. The wall formulas reconstruct cubic cell averages.
+function weno_left_face(sample, i, n, epsilon)
+    if i == 1
+        return (3sample(1) + 13sample(2) - 5sample(3) + sample(4)) / 12
+    elseif i == 2
+        return (-sample(1) + 7sample(2) + 7sample(3) - sample(4)) / 12
+    elseif i == n - 1
+        return (sample(n - 3) - 5sample(n - 2) + 13sample(n - 1) + 3sample(n)) / 12
+    end
+    return first(weno_uniform_faces(ntuple(j -> sample(i + j - 3), 5), epsilon))
+end
+
+# Keep the stencil a scalar call so slice lowering broadcasts it without expanding
+# the four WENO face expressions into every equation of the boundary frame.
+@noinline function weno_product_stencil(
+        coefficient, orientation::Int, i::Int, n::Int, dx, epsilon,
+        u1, u2, u3, u4, u5, u6, u7
+    )
+    taps = (u1, u2, u3, u4, u5, u6, u7)
+    sample(k) = taps[k + 4 - i]
+    if orientation * coefficient < 0
+        reflected(k) = sample(n + 1 - k)
+        j = n + 1 - i
+        return coefficient * (
+            weno_left_face(reflected, j - 1, n, epsilon) -
+                weno_left_face(reflected, j, n, epsilon)
+        ) / dx
+    end
+    return coefficient * (
+        weno_left_face(sample, i, n, epsilon) -
+            weno_left_face(sample, i - 1, n, epsilon)
+    ) / dx
+end
+
+SymbolicUtils.promote_symtype(::typeof(weno_product_stencil), ::Vararg{Type, 13}) = Real
+function SymbolicUtils.promote_shape(::typeof(weno_product_stencil), ::Vararg{SymbolicUtils.ShapeT, 13})
+    return SymbolicUtils.ShapeVecT()
+end
+
+function weno_product_stencil(
+        coefficient::SymbolicUtils.BasicSymbolic{SymbolicUtils.SymReal},
+        orientation::Int, i::Int, n::Int, dx, epsilon, u1, u2, u3, u4, u5, u6, u7
+    )
+    return term(
+        weno_product_stencil, coefficient, orientation, i, n, dx, epsilon,
+        u1, u2, u3, u4, u5, u6, u7
+    )
+end
+
+struct WENOProductMatch{T}
+    x::T
+    a::T
+    key::T
+    sign::Int
+    orientation::Int
+end
+
+weno_product_matches(pde, s, u, bcmap, scheme) = ()
+
+# Match additive terms ±a*Dx(u) with a co-located field a and a unit time derivative.
+function weno_product_matches(pde, s, u, bcmap, ::FunctionalScheme{typeof(weno_f)})
+    matches = WENOProductMatch{typeof(u)}[]
+    get_grid_type(s) <: CenterAlignedGrid && s.time !== nothing || return matches
+    axes = ivs(u, s)
+    isempty(axes) && return matches
+    all(x -> centered_weno_dirichlet_axis(s, u, x, bcmap), axes) || return matches
+    dt = Differential(s.time)(Num(u))
+    timecoef, _, linear = Symbolics.linear_expansion(Num(pde.lhs - pde.rhs), dt)
+    linear || return matches
+    timecoef = Symbolics.value(timecoef)
+    (timecoef isa Real && abs(timecoef) == 1) || return matches
+
+    additive_terms(side) = iscall(side) && operation(side) === (+) ? arguments(side) : (side,)
+    lhs, rhs = additive_terms(pde.lhs), additive_terms(pde.rhs)
+    for x in axes, a in s.ū
+        isequal(arguments(a), arguments(u)) || continue
+        product = Num(a) * Differential(x)(Num(u))
+        for sign in (1, -1)
+            key = safe_unwrap(sign * product)
+            for (terms, other, side_sign) in ((lhs, rhs, 1), (rhs, lhs, -1))
+                any(isequal(key), terms) || continue
+                # The replacement is recursive. Preserve any embedded occurrence.
+                rule = key => nothing
+                any(t -> !isequal(t, key) && subsmatch(t, rule), terms) && continue
+                any(t -> subsmatch(t, rule), other) && continue
+                push!(matches, WENOProductMatch(x, a, key, sign, Int(timecoef) * side_sign))
+            end
+        end
+    end
+    isempty(matches) && return matches
+    unmatched = [term => 0 for side in (lhs, rhs) for term in side if !any(m -> isequal(m.key, term), matches)]
+    # Shrinking the WENO padding would also move unmatched first derivatives
+    # onto the wall rows. Keep the original padding on any such axis.
+    for x in axes
+        any(m -> isequal(m.x, x), matches) || continue
+        if 1 in d_orders(x, unmatched)
+            filter!(m -> !isequal(m.x, x), matches)
+        end
+    end
+    return matches
+end
+
+function weno_product_point_rules(matches, s, u, II, scheme)
+    isempty(matches) && return Pair[]
+    return map(matches) do m
+        j = x2i(s, u, m.x)
+        n, i = length(s, m.x), II[j]
+        step = unitindex(ndims(u, s), j)
+        taps = ntuple(7) do k
+            index = clamp(i + k - 4, 1, n)
+            safe_unwrap(s.discvars[u][II + (index - i) * step])
+        end
+        coefficient = safe_unwrap(m.sign * Num(s.discvars[m.a][II]))
+        m.key => weno_product_stencil(coefficient, m.orientation, i, n, s.dxs[m.x], scheme.ps[1], taps...)
+    end
+end
+
+function weno_product_array_rules(matches, s, u, ranges, indexmap, scheme)
+    isempty(matches) && return Pair[]
+    return map(matches) do m
+        taps = ntuple(7) do k
+            array_slice(u, s, ranges, indexmap; shiftx = m.x, offset = k - 4)
+        end
+        coefficient = broadcast(*, m.sign, array_slice(m.a, s, ranges, indexmap))
+        m.key => broadcast(
+            weno_product_stencil, coefficient, m.orientation, 4, 7, s.dxs[m.x], scheme.ps[1], taps...
+        )
+    end
 end

@@ -80,10 +80,20 @@ function PDEBase.construct_var_equation_mapping(
         #TODO: Allow asymmetry
         pdeorders = Dict(map(x -> x => d_orders(x, [pde]), s.x̄))
 
-        # Add ghost points to pad stencil extents
+        # Paired-Dirichlet WENO product stencils use the physical wall values.
+        extentorders = pdeorders
+        if discretization isa MOLFiniteDifference
+            products = weno_product_matches(pde, s, u, boundarymap, discretization.advection_scheme)
+            if !isempty(products)
+                extentorders = copy(pdeorders)
+                for m in products
+                    extentorders[m.x] = filter(!=(1), pdeorders[m.x])
+                end
+            end
+        end
         lowerextents,
             upperextents = calculate_stencil_extents(
-            s, u, discretization, pdeorders, boundarymap
+            s, u, discretization, extentorders, boundarymap
         )
         push!(extents, pde => (lowerextents, upperextents))
         lower = [max(e, l) for (e, l) in zip(lowerextents, lower)]
