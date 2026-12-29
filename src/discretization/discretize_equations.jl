@@ -3234,8 +3234,12 @@ end
 `broadcast` behind a call Julia does not inline. Since 1.13 (JuliaLang/julia#61776) the
 generic `broadcast` method is `@inline`, so a residual of thousands of slice broadcasts
 inlines every loop into one function that takes hours to compile (JuliaLang/julia#63872).
+
+The type parameters make Julia specialize on `f` and on every argument, and the call is
+spelled with a dot because `broadcast(f, As...)` still dispatches at run time beyond a few
+arguments when specialized.
 """
-@noinline mol_broadcast(f, As...) = broadcast(f, As...)
+@noinline mol_broadcast(f::F, As::Vararg{Any, N}) where {F, N} = f.(As...)
 
 # Rebuilt (by `substitute`) and scalarized exactly as the `broadcast` it wraps.
 function TermInterface.maketerm(
