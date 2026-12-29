@@ -69,6 +69,7 @@ end
                 [x => collect(0.0:0.1:1.0) .^ 2, y => collect(0.0:0.1:1.0) .^ 2], t
             ),
             PseudospectralDiscretization([x => 12, y => 12], t),
+            MOLFiniteDifference([x => 0.1, y => 0.1], t; advection_scheme = HermiteScheme()),
         )
         msg = thrown_message(() -> disc(normal_and_tangential, discretization))
         @test occursin("not normal to that boundary", msg)
@@ -84,22 +85,10 @@ end
     @test disc(onevar(Dx(u(t, 1, y)) + (x - 1) * Dy(u(t, 1, y)) ~ 0.0)) !== nothing
 end
 
-# Neither of these discretizes without this check either on Symbolics 7.47.0, the lowest
-# version the downgrade job resolves: a derivative is left in the discrete equations.
+# A derivative of an expression in an initial condition does not discretize, with or without
+# this check, on Symbolics 7.47.0, the lowest version the downgrade job resolves.
 if pkgversion(Symbolics) > v"7.47.0"
-    @testset "Boundary and initial derivatives which newer Symbolics resolves" begin
-        # HermiteScheme replaces Dy(v) by a derivative partner of v
-        hermite = MOLFiniteDifference(
-            [x => 0.1, y => 0.1], t; advection_scheme = HermiteScheme()
-        )
-        partner = twovar(
-            [
-                sides(u); sides(v); Dx(u(t, 1, y)) + 0.3 * Dy(v(t, 1, y)) ~ 0.0
-                Dx(v(t, 1, y)) ~ 0.0
-            ]
-        )
-        @test disc(partner, hermite) !== nothing
-        # spatial derivatives in an initial condition
+    @testset "Spatial derivative in an initial condition" begin
         initial = (
             [heat(u)], [u(0, x, y) ~ Dy(x * y^2), u(t, 0, y) ~ 0.0, u(t, 1, y) ~ 0.0, sides(u)...],
             [u(t, x, y)],
