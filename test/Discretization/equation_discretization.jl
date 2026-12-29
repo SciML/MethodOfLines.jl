@@ -5588,7 +5588,9 @@ bc_closure_allocations(f::F, II) where {F} = @allocated f(II)
 end
 
 mol_broadcast_bytes(a, u) = @allocated MethodOfLines.mol_broadcast(+, a, u, u, u, u, u)
-similar_bytes(u) = @allocated similar(u)
+# `@noinline`, or Julia 1.11 elides part of the unused array and undercounts the bound.
+@noinline fresh_similar(u) = similar(u)
+similar_bytes(u) = @allocated fresh_similar(u)
 
 # The generated residual calls `mol_broadcast` for every slice operation, so a run-time
 # dispatch inside it is paid on every residual call.
