@@ -5537,12 +5537,12 @@ end
         end
     end
     uadv(t, x, y) = 1 + x + 2y - 2t
-    uper(t, x, y) = 1 + 2y - t
+    uy(t, x, y) = 1 + 2y - t
     advcases = [
         (uadv, [dirichlet(uadv, x); dirichlet(uadv, y)]),
         (uadv, [dirichlet(uadv, x); neumann[3:4]]),
-        (uper, [u(t, 0, y) ~ u(t, 1, y); dirichlet(uper, y)]),
-        (uper, [u(t, 0, y) ~ u(t, 1, y); neumann[3:4]]),
+        (uy, [u(t, 0, y) ~ u(t, 1, y); dirichlet(uy, y)]),
+        (uy, [u(t, 0, y) ~ u(t, 1, y); neumann[3:4]]),
     ]
     for (fadv, bcs) in advcases
         @named advsys = PDESystem(
@@ -5566,6 +5566,17 @@ end
     @test SciMLBase.successful_retcode(sol)
     S = sol[U][end, :, :]
     @test all(S[i, j] ≈ 2.0 for i in (1, 9), j in (1, 9))
+    for xbcs in ([u(t, 0, y)^3 ~ 1.0, u(t, 1, y)^3 ~ 1.0], [u(t, 0, y) ~ 1 / y, u(t, 1, y) ~ 1 / y])
+        @named odd = PDESystem(
+            [Dt(U) ~ Dx(Dx(U)) + Dy(Dy(U))],
+            [u(0, x, y) ~ 1.0; xbcs; u(t, x, 0) ~ 1.0; u(t, x, 1) ~ 1.0], domains, [t, x, y], [U]
+        )
+        sys, tspan = symbolic_discretize(odd, MOLFiniteDifference([x => 1 / 8, y => 1 / 8], t))
+        sol = solve(ODEProblem(mtkcompile(sys), nothing, tspan), Rodas4())
+        @test SciMLBase.successful_retcode(sol)
+        S = sol[U][end, :, :]
+        @test all(S[i, j] ≈ 1.0 for i in (1, 9), j in (1, 9))
+    end
     @parameters z
     Dz = Differential(z)
     U3 = u(t, x, y, z)

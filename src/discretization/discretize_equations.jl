@@ -3974,13 +3974,14 @@ function array_corner_dirichlet(s, u, ranges, J, bcmap)
         dir = filter(b -> onside(b) && b.order == 0, raw)
         isempty(dir) && continue
         b = first(dir)
-        F = symbolic_linear_solve(b.eq, b.u)
-        isequal(Symbolics.value(F), NaN) && continue
+        F = symbolic_linear_solve(b.eq, b.u; check = false)
+        F === nothing && continue
         val = map(CartesianIndices(map(length, ranges))) do I
             sub = Dict(args[k] => s.grid[args[k]][ranges[k][I[k]]] for k in 1:length(args))
             substitute(expand_derivatives(F), sub)
         end
         all(w -> _is_corner_data(Symbolics.unwrap(w), s, args), val) || continue
+        any(w -> (c = unwrap_const(Symbolics.unwrap(w)); c isa Number && !isfinite(c)), val) && continue
         push!(vals, val)
     end
     isempty(vals) && return nothing
