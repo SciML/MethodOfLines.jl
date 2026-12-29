@@ -431,6 +431,20 @@ end
     @test successful_retcode(sol)
     @test maximum(abs.(sol[u(t, x, y)] .- sol_ref[u(t, x, y)])) < 1.0e-8
 
+    # They need no field to fill the slice.
+    xy = θ[1] * x * y
+    sol_ref = solve_tight(discretize(system(xy, -xy, [θ], :ref2d_xy), disc))
+    for input in ([x, y], [x, y, t])
+        stacked_xy = vecfn_prod(input, θ)
+        pdesys = system(stacked_xy, -stacked_xy, [θ], :stacked2d_xy)
+        sys, _ = symbolic_discretize(pdesys, disc)
+        @test narrayeqs_interior(sys) == 2
+        @test !occursin("array_literal", string(get_eqs(sys)))
+        sol = solve_tight(discretize(pdesys, disc))
+        @test successful_retcode(sol)
+        @test maximum(abs.(sol[u(t, x, y)] .- sol_ref[u(t, x, y)])) < 1.0e-8
+    end
+
     # So does a lower-dimensional field.
     @variables w(..)
     bcs_w = vcat(bcs[1:1], bcs[3:6], w(0, x) ~ sinpi(x), w(t, 0) ~ 0.0, w(t, 1) ~ 0.0)
@@ -445,6 +459,33 @@ end
     sol = solve_tight(discretize(pdesys, disc))
     @test successful_retcode(sol)
     @test maximum(abs.(sol[u(t, x, y)] .- sol_ref[u(t, x, y)])) < 1.0e-8
+end
+
+@testset "Entries of a matrix parameter" begin
+    @parameters t x y
+    @parameters D[1:2, 1:2] = [1.0 0.2; 0.2 0.5]
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    Dy = Differential(y)
+
+    bcs = [
+        u(0, x, y) ~ sinpi(x) * sinpi(y),
+        u(t, 0, y) ~ 0.0, u(t, 1, y) ~ 0.0, u(t, x, 0) ~ 0.0, u(t, x, 1) ~ 0.0,
+    ]
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    disc = MOLFiniteDifference([x => 0.1, y => 0.1], t)
+    function solution(a, b, c, ps)
+        w = u(t, x, y)
+        eq = Dt(w) ~ a * Dx(Dx(w)) + 2b * Dx(Dy(w)) + c * Dy(Dy(w))
+        @named pdesys = PDESystem(eq, bcs, domains, [t, x, y], [w], ps)
+        sol = solve(discretize(pdesys, disc); abstol = 1.0e-10, reltol = 1.0e-10, saveat = 0.05)
+        return sol[w], narrayeqs_interior(first(symbolic_discretize(pdesys, disc)))
+    end
+    tensor, n = solution(D[1, 1], D[1, 2], D[2, 2], [D])
+    ref, nref = solution(1.0, 0.2, 0.5, [])
+    @test n == nref
+    @test maximum(abs.(tensor .- ref)) < 1.0e-8
 end
 
 @testset "1D diffusion, Neumann and Robin BCs" begin

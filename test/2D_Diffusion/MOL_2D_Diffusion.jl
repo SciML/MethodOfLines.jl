@@ -4,6 +4,8 @@
 using ModelingToolkit, MethodOfLines, LinearAlgebra, Test, OrdinaryDiffEq, DomainSets
 import SciMLBase
 using ModelingToolkit: Differential
+using SymbolicIndexingInterface: variable_index
+include(joinpath(@__DIR__, "..", "shared", "ode_discretize.jl"))
 
 # Tests
 @testset "Test 00: Dt(u(t,x,y)) ~ Dxx(u(t,x,y)) + Dyy(u(t,x,y))" begin
@@ -140,4 +142,64 @@ end
     #heatmap(sol′)
     #savefig("MOL_NonLinear_Diffusion_2D_Test01.png")
 
+end
+
+# u(t, x, y) = exp(-t) sin(x) solves ∂ₜu = ∂ₓ((2 + cos x) ∂ₓu) + f with periodic x.
+# The array-form half-offset interpolant must use the translated seam coordinate.
+@testset "Periodic x Dx((2+cos(x))*Dx(u)) converges at second order" begin
+    @parameters t x y
+    @variables u(..)
+    Dx = Differential(x)
+    Dt = Differential(t)
+    U = u(t, x, y)
+    f = exp(-t) * (sin(x) + sin(2x))
+    exact(t, x, y) = exp(-t) * sin(x)
+    domains = [t ∈ Interval(0.0, 0.2), x ∈ Interval(0.0, 2π), y ∈ Interval(0.0, 1.0)]
+    bcs = [
+        u(0, x, y) ~ sin(x),
+        u(t, 0, y) ~ u(t, 2π, y),
+        u(t, x, 0) ~ exp(-t) * sin(x),
+        u(t, x, 1) ~ exp(-t) * sin(x),
+    ]
+    rhs = Dx((2 + cos(x)) * Dx(U))
+
+    function max_error(N)
+        @named pdesys = PDESystem([Dt(U) ~ rhs + f], bcs, domains, [t, x, y], [U])
+        disc = MOLFiniteDifference([x => 2π / N, y => 1 / N], t)
+        sol = solve(SciMLBase.discretize(pdesys, disc); abstol = 1.0e-8, reltol = 1.0e-8)
+        @test SciMLBase.successful_retcode(sol)
+        xs = sol[x]
+        ys = sol[y]
+        return maximum(abs.(sol[U][end, :, :] .- [exact(0.2, X, Y) for X in xs, Y in ys]))
+    end
+
+    e = [max_error(N) for N in (8, 16, 32)]
+    @test e[1] / e[2] > 3
+    @test e[2] / e[3] > 3
+end
+
+@testset "Periodic x diffusion conserves mass across a coefficient jump" begin
+    @parameters t x y
+    @variables u(..)
+    U = u(t, x, y)
+    Dx = Differential(x)
+    eq = Differential(t)(U) ~ Dx((1 + x) * Dx(U))
+    initial(x, y) = 2 + (1 + y) * sinpi(2x)
+    bcs = [
+        u(0, x, y) ~ initial(x, y),
+        u(t, 0, y) ~ u(t, 1, y),
+        u(t, x, 0) ~ initial(x, 0),
+        u(t, x, 1) ~ initial(x, 1),
+    ]
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    @named pdesys = PDESystem([eq], bcs, domains, [t, x, y], [U])
+    dx = 1 / 16
+    disc = MOLFiniteDifference([x => dx, y => 1 / 4], t)
+    prob = ode_discretize(pdesys, disc)
+    du = similar(prob.u0)
+    prob.f(du, prob.u0, prob.p, 0.0)
+
+    nodes = get_discrete(pdesys, disc)[U]
+    indices = Int[variable_index(prob, node) for node in nodes[2:end, 3]]
+    @test dx * sum(du[indices]) ≈ 0.0 atol = 1.0e-12
 end

@@ -2791,8 +2791,9 @@ end
 
 """
 Numeric grid values of `x` interpolated to the half-offset point at offset `o`, shaped
-to broadcast along the dimension of `x` (slice form of `map_ivs_to_interpolated`, with
-`_wrapperiodic`-style wrapping).
+to broadcast along the dimension of `x` (slice form of `map_ivs_to_interpolated`).
+Self-periodic taps take the translated coordinate `array_periodic_coord`, matching
+`bcoord` on the pointwise path.
 """
 function array_interp_grid_vals(interp, o, s, x, ranges, indexmap, periodic, N)
     j = indexmap[x]
@@ -2800,14 +2801,15 @@ function array_interp_grid_vals(interp, o, s, x, ranges, indexmap, periodic, N)
     grid = s.grid[x]
     n = length(s, x)
     taps = half_offset_taps(interp)
-    wrap(i) = if haskey(periodic, x) && !array_wrap_is_twodomain(periodic[x])
-        i <= 1 ? i + n - 1 : (i > n ? i - n + 1 : i)
-    else
-        i
-    end
+    self_periodic = haskey(periodic, x) && !array_wrap_is_twodomain(periodic[x])
+    coord(i) = self_periodic ? array_periodic_coord(grid, i, n) : grid[i]
     getweights(i) = interp.dx isa Number ? interp.stencil_coefs :
         interp.stencil_coefs[i + o - interp.boundary_point_count]
-    vals = [dot(getweights(i), [grid[wrap(i + o + q)] for q in taps]) for i in rng]
+    vals = map(rng) do i
+        face = i + o
+        anchor = self_periodic ? mod1(face, n - 1) : face
+        dot(getweights(i), [coord(anchor + q) for q in taps])
+    end
     N == 1 && return vals
     return reshape(vals, ntuple(k -> k == j ? length(vals) : 1, N))
 end
@@ -3115,7 +3117,8 @@ end
 # The inputs of a call `f(input, θ)`: `θ` an array parameter kept whole, `input` a field
 # slice or `[u, v, ...]` stacked into a `(k, n...)` array. Scalars (`t`, parameters,
 # time-only dependents, numbers) and lower-dimensional arrays in the literal are
-# broadcast onto the core slice; array parameters are not. `nothing` for any other shape.
+# broadcast onto the core slice, which a column and a row (`[x, y]`) fill together; array
+# parameters are not. `nothing` for any other shape.
 function callable_inputs(args, ctx)
     length(args) == 2 || return nothing
     θ = arrayify(args[2], ctx)
@@ -3125,9 +3128,11 @@ function callable_inputs(args, ctx)
         any(is_array_parameter, elements) && return nothing
         slices = filter(is_field_slice, elements)
         isempty(slices) && return nothing
-        donor = argmax(e -> length(Symbolics.wrap(e)), slices)
-        shape = size(Symbolics.wrap(donor))
+        sizes = map(e -> size(Symbolics.wrap(e)), slices)
+        shape = ntuple(d -> maximum(sz -> get(sz, d, 1), sizes), maximum(length, sizes))
         all(e -> array_broadcasts_onto(e, shape), elements) || return nothing
+        i = findfirst(==(shape), sizes)
+        donor = i === nothing ? zeros(Int, shape) : slices[i]
         stacked = map(elements) do e
             is_field_slice(e) && size(Symbolics.wrap(e)) == shape && return e
             return array_broadcast_onto(e, donor)
@@ -3281,9 +3286,9 @@ function array_broadcast_call(op, newargs)
     is_field_parameter_call(newargs) &&
         return array_map_callable(op, newargs[1], newargs[2])
     if any(is_array_parameter, newargs)
-        if op === getindex && length(newargs) == 2 &&
-                is_array_parameter(newargs[1]) && !is_array_valued(newargs[2])
-            return getindex(newargs[1], newargs[2])
+        if op === getindex && is_array_parameter(newargs[1]) &&
+                !any(is_array_valued, newargs[2:end])
+            return getindex(newargs...)
         end
         throw(ArrayFormFallback("unhandled vector parameter in $op"))
     end
@@ -3318,6 +3323,9 @@ end
 function array_broadcast_onto(val, ref)
     v = Symbolics.unwrap(val)
     v isa Number && iszero(v) && return broadcast(*, 0, ref)
+    # Next to a symbolic scalar `broadcast` would write out an expression per point.
+    v isa SymbolicUtils.BasicSymbolic && ref isa Array{<:Number} && !(eltype(ref) <: Num) &&
+        (ref = Symbolics.wrap(SymbolicUtils.Const{SymbolicUtils.SymReal}(ref)))
     return broadcast(+, v, broadcast(*, 0, ref))
 end
 
