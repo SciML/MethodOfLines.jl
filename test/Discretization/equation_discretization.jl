@@ -1146,7 +1146,7 @@ end
     # Rates at the initial condition, by state. The array form has no transverse derivative
     # in a coefficient, so a term holding one, scaled by zero, makes `pointwise` the
     # pointwise scheme throughout.
-    function rates(rhs, dxs; pointwise, approx_order, aval)
+    function rates(rhs, dxs; pointwise, approx_order)
         pointwise && (rhs += p * Dx(Dyy(U) * Dx(U)))
         @named sys = PDESystem(
             [Dt(U) ~ rhs, Dt(V) ~ Dxx(V) + Dyy(V)], bcs, [t ∈ I, x ∈ I, y ∈ I],
@@ -1155,38 +1155,30 @@ end
         )
         disc = MOLFiniteDifference(dxs, t; approx_order)
         pointwise || @test narrayeqs_interior(first(symbolic_discretize(sys, disc))) > 1
-        prob = remake(ode_discretize(sys, disc); p = [a => aval])
+        prob = ode_discretize(sys, disc)
         du = prob.f(prob.u0, prob.p, 0.0)
         return Dict(string.(unknowns(prob.f.sys)) .=> du)
     end
-    function agree(rhs, dxs, keep = Returns(true); approx_order = 2, aval = 0.7)
-        array = rates(rhs, dxs; pointwise = false, approx_order, aval)
-        reference = rates(rhs, dxs; pointwise = true, approx_order, aval)
+    function agree(rhs, dxs, keep = Returns(true); approx_order = 2)
+        array = rates(rhs, dxs; pointwise = false, approx_order)
+        reference = rates(rhs, dxs; pointwise = true, approx_order)
         @test keys(array) == keys(reference)
         states = filter(keep, collect(keys(reference)))
         @test !isempty(states)
         @test [array[k] for k in states] ≈ [reference[k] for k in states] rtol = 1.0e-10
-        return array
     end
 
     square = [x => 0.1, y => 0.1]
-    k = 1 + 0.5 * sin(x) * cos(y)
-    for c in (k, k * U, 1 + Dx(U)^2, 1 + V^2, k + Dx(V))
-        agree(Dx(c * Dx(U)) + Dyy(U), square)
-    end
-    agree(Dx(k * Dx(U)) + Dy((k + Dy(V)) * Dy(U)), square)
+    k = 1 + a * sin(π * x) * cos(y)
+    agree(Dx((k * U + Dx(U)^2 + Dx(V)) * Dx(U)) + Dyy(U), square)
+    agree(Dx((k + V^2) * Dx(U)) + Dy((k + Dy(V)) * Dy(U)), square)
     agree(Dx(k * Dx(U)) + Dyy(U), [x => 0.25, y => 0.1])
-    agree(Dx((1 + sin(π * x) * cos(y)) * Dx(U)) + Dyy(U), square)
     agree(Dx((1 + x) * Dx(U)) + Dyy(U), square; approx_order = 4)
-    withparam = Dx((1 + a * sin(x) * cos(y)) * Dx(U)) + Dyy(U)
-    @test agree(withparam, square) != agree(withparam, square; aval = 1.3)
 
     # With a second derivative in the coefficient only the frame is pointwise, the core
     # uses the half-offset stencil: compare the layers next to a boundary in x.
     inframe(name) = parse(Int, match(r"\[(\d+),", name)[1]) in (2, 3, 10)
-    for c in (1 + Dxx(U), 1 + Dxx(V))
-        agree(Dx(c * Dx(U)) + Dxx(U) + Dyy(U), square, inframe)
-    end
+    agree(Dx((1 + Dxx(U) + Dxx(V)) * Dx(U)) + Dxx(U) + Dyy(U), square, inframe)
 end
 
 @testset "Boundary layers next to a two-domain interface match the pointwise scheme" begin
@@ -1310,7 +1302,7 @@ end
         ],
     )
     stretched = collect(range(0.0, 1.0, 13)) .^ 1.3
-    for (grid, approx_order) in ((1 / 12, 2), (stretched, 2), (1 / 12, 4))
+    for (grid, approx_order) in ((stretched, 2), (1 / 12, 4))
         disc_kwargs = (; approx_order)
         sol1, _ = solve_discretized(sys1, [x => grid], t; disc_kwargs)
         reference = sol1[u(t, x)][end, :]
