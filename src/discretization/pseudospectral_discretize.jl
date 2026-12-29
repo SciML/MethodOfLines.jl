@@ -422,6 +422,7 @@ function PDEBase.discretize_equation!(
             check_spectral_periodic_matching(s, boundaryvalfuncs, boundary, interiormap)
             continue
         end
+        nbceqs = length(disc_state.bceqs)
         try
             vcat!(
                 disc_state.bceqs,
@@ -433,6 +434,9 @@ function PDEBase.discretize_equation!(
             @debug "Array form falling back to pointwise boundary equations for $(boundary.eq): $reason"
             generate_bc_eqs!(disc_state, s, boundaryvalfuncs, interiormap, boundary)
         end
+        check_no_tangential_derivatives(
+            @view(disc_state.bceqs[(nbceqs + 1):end]), boundary, s
+        )
     end
     try
         vcat!(

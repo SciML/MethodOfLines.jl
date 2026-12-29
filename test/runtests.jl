@@ -34,6 +34,9 @@ run_tests(;
     core = () -> nothing,
     groups = Dict(
         "Components" => function ()
+            @safetestset "Tangential derivatives in boundary conditions" begin
+                include(joinpath(@__DIR__, "Components", "tangential_bc_errors.jl"))
+            end
             @safetestset "MOLFiniteDifference Utils" begin
                 include(joinpath(@__DIR__, "Components", "utils_test.jl"))
             end
