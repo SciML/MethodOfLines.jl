@@ -3995,6 +3995,8 @@ function array_corner_dirichlet(s, u, ranges, J, bcmap)
     isempty(vals) && return nothing
     val = all(v -> isequal(v, first(vals)), vals) ? first(vals) :
         map((ws...) -> sum(ws) / length(ws), vals...)
+    num = map(w -> unwrap_const(Symbolics.unwrap(w)), val)
+    all(c -> c isa Number, num) && (val = map(identity, num))
     return array_variable(u, s)[ranges...] ~ val
 end
 
