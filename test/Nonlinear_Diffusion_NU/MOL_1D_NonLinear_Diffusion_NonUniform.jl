@@ -598,21 +598,24 @@ function alternating_laplacian_grid(m)
     return grid
 end
 
-# Maximum |f(u0) - exact(u0)|. With `u(0, x) = x` the initial state is the
-# coordinate of each unknown, so `exact` is the analytic right-hand side at that node.
-# `iv` is the spatial independent variable; it is an argument because this helper
-# is defined outside the test set that creates it.
-function nonlinear_laplacian_rhs_error(pdesys, time, iv, grid; approx_order = 2, exact)
+function nonlinear_laplacian_problem(pdesys, time, iv, grid; approx_order = 2)
     disc = MOLFiniteDifference([iv => grid], time; approx_order = approx_order)
     sys, tspan = symbolic_discretize(pdesys, disc)
-    prob = ODEProblem(mtkcompile(sys), nothing, tspan)
-    du = if SciMLBase.isinplace(prob.f)
-        out = similar(prob.u0)
-        prob.f(out, prob.u0, prob.p, 0.0)
-        out
-    else
-        prob.f(prob.u0, prob.p, 0.0)
+    return ODEProblem(mtkcompile(sys), nothing, tspan)
+end
+
+function nonlinear_laplacian_rhs(prob, state = prob.u0)
+    if SciMLBase.isinplace(prob.f)
+        out = similar(state)
+        prob.f(out, state, prob.p, 0.0)
+        return out
     end
+    return prob.f(state, prob.p, 0.0)
+end
+
+function nonlinear_laplacian_rhs_error(pdesys, time, iv, grid; approx_order = 2, exact)
+    prob = nonlinear_laplacian_problem(pdesys, time, iv, grid; approx_order)
+    du = nonlinear_laplacian_rhs(prob)
     @test all(xi -> 0 <= xi <= 1, prob.u0)
     errs = [abs(du[i] - exact(prob.u0[i])) for i in eachindex(du, prob.u0)]
     return maximum(errs)
@@ -650,17 +653,9 @@ end
     # exp(x) is not a low-degree polynomial. Halving h must reduce the interior
     # error by more than 3. A first-order scheme reduces it by about 2, and a
     # second-order scheme by about 4. The window drops the one-sided nodes.
-    function window_error(grid; approx_order = 2)
-        disc = MOLFiniteDifference([x => grid], t; approx_order = approx_order)
-        sys, tspan = symbolic_discretize(exponential, disc)
-        prob = ODEProblem(mtkcompile(sys), nothing, tspan)
-        du = if SciMLBase.isinplace(prob.f)
-            out = similar(prob.u0)
-            prob.f(out, prob.u0, prob.p, 0.0)
-            out
-        else
-            prob.f(prob.u0, prob.p, 0.0)
-        end
+    function window_error(grid)
+        prob = nonlinear_laplacian_problem(exponential, t, x, grid)
+        du = nonlinear_laplacian_rhs(prob)
         errs = [
             abs(du[i] - exp(prob.u0[i]))
                 for i in eachindex(du, prob.u0) if 0.2 <= prob.u0[i] <= 0.8
@@ -671,4 +666,30 @@ end
     e = [window_error(alternating_laplacian_grid(m)) for m in (8, 16, 32)]
     @test e[1] / e[2] > 3
     @test e[2] / e[3] > 3
+end
+
+@testset "Nonuniform Dirichlet diffusion spectrum" begin
+    @parameters t x
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    bcs = [u(0.0, x) ~ sinpi(x), u(t, 0.0) ~ 0.0, u(t, 1.0) ~ 0.0]
+    domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)]
+
+    cases = (
+        ([1, 3, 4, 6, 3, 6, 1, 1, 2, 4], 1 + 30exp(-300 * (x - 29 / 31)^2)),
+        ([1, 2, 1, 16, 1, 8, 2, 8, 8, 2], 1 + 20exp(-5000 * (x - 1 / 14)^2)),
+    )
+    for (steps, diffusivity) in cases
+        @named pdesys = PDESystem(
+            Dt(u(t, x)) ~ Dx(diffusivity * Dx(u(t, x))), bcs, domains, [t, x], [u(t, x)]
+        )
+        grid = cumsum([0; steps]) ./ sum(steps)
+        prob = nonlinear_laplacian_problem(pdesys, t, x, grid; approx_order = 4)
+        n = length(prob.u0)
+        basis = Matrix{eltype(prob.u0)}(I, n, n)
+        operator = reduce(hcat, [nonlinear_laplacian_rhs(prob, e) for e in eachcol(basis)])
+        @test n == length(grid) - 2
+        @test maximum(real, eigvals(operator)) < 0
+    end
 end
