@@ -311,3 +311,61 @@ end
     )
     @test sys1 isa ModelingToolkit.System
 end
+
+@testset "Mixed derivative with coefficient when untransformed (#783)" begin
+    @parameters t x y
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    Dy = Differential(y)
+
+    c(x) = 1 + cos(x) / 2
+    u_exact(t, x, y) = exp(-t) * sin(x) * cos(y)
+    forcing(t, x, y) = -u_exact(t, x, y) +
+        exp(-t) * sin(y) * ((1 + cos(x) / 2) * cos(x) - sin(x)^2 / 2)
+
+    eq = [Dt(u(t, x, y)) ~ Dx(c(x) * Dy(u(t, x, y))) + forcing(t, x, y)]
+
+    # Periodic BCs disable system transformation automatically
+    bcs_periodic = [
+        u(0, x, y) ~ u_exact(0, x, y),
+        u(t, 0, y) ~ u(t, 2pi, y),
+        u(t, x, 0) ~ u(t, x, 2pi),
+    ]
+    domain_periodic = [t ∈ Interval(0.0, 0.2), x ∈ Interval(0.0, 2pi), y ∈ Interval(0.0, 2pi)]
+    @named pdesys_periodic = PDESystem(eq, bcs_periodic, domain_periodic, [t, x, y], [u(t, x, y)])
+
+    for scheme in (UpwindScheme(), WENOScheme())
+        disc = MOLFiniteDifference([x => 17, y => 17], t; advection_scheme = scheme)
+        prob = discretize(pdesys_periodic, disc)
+        sol = solve(prob; saveat = 0.2)
+        @test SciMLBase.successful_retcode(sol)
+        xdisc = sol[x]
+        ydisc = sol[y]
+        tdisc = sol[t]
+        usol = sol[u(t, x, y)]
+        asol = [u_exact(ti, xi, yi) for ti in tdisc, xi in xdisc, yi in ydisc]
+        @test maximum(abs, usol .- asol) < 0.02
+    end
+
+    # Explicit should_transform = false with Dirichlet BCs on a parabolic mixed-derivative PDE
+    eq_dirichlet = [
+        Dt(u(t, x, y)) ~ (Dx^2)(u(t, x, y)) + (Dy^2)(u(t, x, y)) +
+            Dx(c(x) * Dy(u(t, x, y))) + forcing(t, x, y) + 2 * u_exact(t, x, y),
+    ]
+    bcs_dirichlet = [
+        u(0, x, y) ~ u_exact(0, x, y),
+        u(t, 0, y) ~ u_exact(t, 0, y),
+        u(t, 1, y) ~ u_exact(t, 1, y),
+        u(t, x, 0) ~ u_exact(t, x, 0),
+        u(t, x, 1) ~ u_exact(t, x, 1),
+    ]
+    domain_dirichlet = [t ∈ Interval(0.0, 0.2), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    @named pdesys_dirichlet = PDESystem(eq_dirichlet, bcs_dirichlet, domain_dirichlet, [t, x, y], [u(t, x, y)])
+
+    prob_f = discretize(pdesys_dirichlet, MOLFiniteDifference([x => 11, y => 11], t; should_transform = false))
+    sol_f = solve(prob_f; saveat = 0.2)
+    @test SciMLBase.successful_retcode(sol_f)
+    asol_f = [u_exact(ti, xi, yi) for ti in sol_f[t], xi in sol_f[x], yi in sol_f[y]]
+    @test maximum(abs, sol_f[u(t, x, y)] .- asol_f) < 0.01
+end

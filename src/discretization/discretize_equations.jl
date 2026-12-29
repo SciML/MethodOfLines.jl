@@ -185,6 +185,7 @@ function PDEBase.discretize_equation!(
     end
 
     interior = interiormap.I[pde]
+    pde = expand_untransformed_mixed_derivatives(pde, s)
     eqs = if length(interior) == 0
         II = CartesianIndex()
         [
@@ -4087,4 +4088,44 @@ function contains_mixed_derivative(ex, xs)
         contains_mixed_derivative(arg, xs) && return true
     end
     return false
+end
+
+function expand_untransformed_mixed_derivatives(eq::Equation, s::DiscreteSpace)
+    return expand_untransformed_mixed_derivatives(eq.lhs, s) ~
+        expand_untransformed_mixed_derivatives(eq.rhs, s)
+end
+
+function _is_bare_differential_chain(ex, xs)
+    u = safe_unwrap(ex)
+    iscall(u) || return false
+    op = operation(u)
+    is_spatial_differential(op, xs) || return false
+    arg = safe_unwrap(only(arguments(u)))
+    return !has_derivatives(arg) || _is_bare_differential_chain(arg, xs)
+end
+
+function expand_untransformed_mixed_derivatives(ex, s::DiscreteSpace)
+    u = safe_unwrap(ex)
+    iscall(u) || return ex
+    op = operation(u)
+    args = arguments(u)
+    if is_spatial_differential(op, s.x̄)
+        arg = only(args)
+        # Leave same-axis nonlinear laplacians (e.g. Dx(c * Dx(u))) intact so their
+        # conservative half-offset scheme applies, and leave bare mixed derivatives untouched.
+        nllap = nonlinlap_check(arg, op)
+        if (nllap === nothing || has_derivatives(nllap)) &&
+                !_is_bare_differential_chain(arg, s.x̄) &&
+                any(!isequal(op.x), spatial_derivative_vars(arg, s.x̄))
+            expanded = expand_derivatives(ex)
+            if !isequal(expanded, ex)
+                return expand_untransformed_mixed_derivatives(expanded, s)
+            end
+        end
+    end
+    new_args = map(a -> expand_untransformed_mixed_derivatives(a, s), args)
+    if any(i -> !isequal(new_args[i], args[i]), eachindex(args))
+        return TermInterface.maketerm(typeof(u), op, new_args, SymbolicUtils.metadata(u))
+    end
+    return ex
 end
