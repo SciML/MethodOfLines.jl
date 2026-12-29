@@ -484,6 +484,27 @@ end
         # the first and last diagonal elements of the 9 point differentiation matrix on [0, 1]
         @test abs(diagonal(1)) ≈ abs(diagonal(9)) ≈ 43
     end
+    @testset "a dense stencil's coefficient lacks a dimension of the grid" begin
+        # with one interior point in `y`, one row of the operator in `y` discretizes the PDE
+        U, V = u(t, x, y), v(t, x)
+        @named pdesys = PDESystem(
+            [Dt(U) ~ Dx(Dx(U)) + Dy(V * Dy(U)), Dt(V) ~ Dx(Dx(V))],
+            [
+                u(0, x, y) ~ 0.0, u(t, 0, y) ~ 0.0, u(t, 1, y) ~ 0.0, u(t, x, 0) ~ 0.0,
+                Dy(u(t, x, 1)) ~ 0.0, v(0, x) ~ 1.0, v(t, 0) ~ 1.0, Dx(v(t, 1)) ~ 0.0,
+            ],
+            [s ∈ Interval(0.0, 1.0) for s in (t, x, y)], [t, x, y], [U, V]
+        )
+        grid = [x => ChebyshevCollocation(4), y => ChebyshevCollocation(3)]
+        prob = discretize(pdesys, PseudospectralDiscretization(grid, t); fallback = false)
+        @test zero_diagonal(prob, ones(16)) == 0
+        # along the first direction of a grid of (x, y), which a function of `y` lacks
+        row = MethodOfLines.SpectralApply{1, (1, 3)}([1.0 2.0 3.0])
+        layers(region) = map(last ∘ first, MethodOfLines.end_slices((1, region), row))
+        @test layers(CartesianIndices((3, 3))) ==
+            (CartesianIndices((1:1, 1:3)), CartesianIndices((3:3, 1:3)))
+        @test layers(CartesianIndices((3,))) == layers(CartesianIndices(())) == ()
+    end
     @testset "1D, elliptic second variable with Neumann boundaries" begin
         prob = dae_problem(
             [Dt(u(t, x)) ~ Dx(Dx(u(t, x))) + v(t, x), 0 ~ Dx(Dx(v(t, x))) - v(t, x) + u(t, x)],
@@ -648,6 +669,8 @@ end
         for T in (Real, Any)
             @test collect(residuals(place, T[a for a in A], T[b for b in B])) == out
         end
+        # the sum of two ranges is a range, not a `Broadcasted`
+        @test MethodOfLines.lazy_broadcast(+, 1:3, 1:3) == 2:2:6
     end
     @testset "blocks of different element types keep their values however they are written" begin
         place = MethodOfLines.PlaceBlocks(

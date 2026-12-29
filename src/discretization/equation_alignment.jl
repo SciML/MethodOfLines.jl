@@ -148,9 +148,11 @@ end
 is_operator_row(op) = op isa SpectralApply && op.mat isa AbstractMatrix && size(op.mat, 1) == 1
 
 # The first and the last layer of the slice in the direction `row` acts along, one of which
-# a boundary equation determines, with their weights in `row`.
+# a boundary equation determines, with their weights in `row`. None if the unknown has not
+# all the dimensions of the operand, whose direction `J` is then not the slice's.
 end_slices(c, ::Nothing) = ()
-function end_slices((k, region), row::SpectralApply{J}) where {J}
+function end_slices((k, region), row::SpectralApply{J, S}) where {J, S}
+    ndims(region) == length(S) || return ()
     r = region.indices[J]
     length(r) == size(row.mat, 2) || return ()
     layer(i) = (k, CartesianIndices(ntuple(d -> d == J ? (i:i) : region.indices[d], ndims(region))))
@@ -281,11 +283,13 @@ is_product(ex) = iscall(ex) && operation(ex) === (*)
     lazy_broadcast(+, As...)
 
 `broadcast(+, As...)` for a block of [`place_blocks`](@ref), as a [`LazyBlock`](@ref) if
-the element types of `As` determine that of the sum.
+the element types of `As` determine that of the sum and it is not computed eagerly, as that
+of two ranges is.
 """
 @inline function lazy_broadcast(::typeof(+), As...)
     has_concrete_numbers(typeof(As)) || return broadcast(+, As...)
     bc = Base.Broadcast.broadcasted(+, As...)
+    bc isa Base.Broadcast.Broadcasted || return bc
     T = typeof(+(map(zero ∘ eltype, As)...))
     return LazyBlock{T, length(axes(bc)), typeof(bc)}(bc)
 end
