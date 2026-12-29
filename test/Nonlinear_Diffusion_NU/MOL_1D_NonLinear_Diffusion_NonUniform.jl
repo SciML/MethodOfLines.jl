@@ -679,6 +679,8 @@ end
     cases = (
         ([1, 3, 4, 6, 3, 6, 1, 1, 2, 4], 1 + 30exp(-300 * (x - 29 / 31)^2)),
         ([1, 2, 1, 16, 1, 8, 2, 8, 8, 2], 1 + 20exp(-5000 * (x - 1 / 14)^2)),
+        # The compact correction is invertible on this grid but gives a negative face weight.
+        ([1, 5, 10, 9, 4, 3, 8, 1, 7, 9], 1 + x),
     )
     for (steps, diffusivity) in cases
         @named pdesys = PDESystem(
@@ -691,5 +693,17 @@ end
         operator = reduce(hcat, [nonlinear_laplacian_rhs(prob, e) for e in eachcol(basis)])
         @test n == length(grid) - 2
         @test maximum(real, eigvals(operator)) < 0
+    end
+
+    @named quadratic_state = PDESystem(
+        Dt(u(t, x)) ~ Dx((1 + x) * Dx(u(t, x))),
+        [u(0.0, x) ~ x^2, u(t, 0.0) ~ 0.0, u(t, 1.0) ~ 1.0],
+        domains, [t, x], [u(t, x)]
+    )
+    steps = [3, 2, 3, 2, 3, 4, 3, 2, 3, 2]
+    irregular = cumsum([0; steps]) ./ sum(steps)
+    for grid in (alternating_laplacian_grid(10), irregular)
+        prob = nonlinear_laplacian_problem(quadratic_state, t, x, grid; approx_order = 4)
+        @test maximum(abs, nonlinear_laplacian_rhs(prob) .- (2 .+ 4 .* sqrt.(prob.u0))) < 1.0e-8
     end
 end

@@ -149,35 +149,73 @@ function CompleteHalfCenteredDifference(
     )
 end
 
-# The half-offset lookup uses node index minus one on the face grid.
-function nonuniform_nonlinlap_outer(nodes::AbstractVector, order::Int)
-    @assert order > 1 "approximation_order must be greater than 1."
-    width = 2 * (cld(order, 2) + 1)
-    boundary_width = order + 1
-    radius = width ÷ 2
-    n = length(nodes)
-    n > boundary_width || throw(
-        ArgumentError(
-            lazy"A nonuniform nonlinear Laplacian at approx_order = $order needs at least $(boundary_width + 1) nodes."
-        )
-    )
-
-    faces = [(nodes[i] + nodes[i + 1]) / 2 for i in 1:(n - 1)]
-    T = eltype(faces)
-    weights(i, taps) = calculate_weights(1, convert(T, nodes[i]), view(faces, taps))
-    center = SVector{width, T}[
-        weights(i, (i - radius):(i + radius - 1))
-            for i in (radius + 2):(n - radius)
-    ]
-    low = SVector{boundary_width, T}[
-        weights(i, 1:boundary_width) for i in 2:(radius + 1)
-    ]
-    high = SVector{boundary_width, T}[
-        weights(n - i, (n - boundary_width):(n - 1)) for i in 1:radius
-    ]
-    dx = diff(faces)
+function half_offset_operator_from_rows(dx, order, width, row)
+    n = length(dx) + 1
+    radius = min(width ÷ 2, n - 1)
+    boundary_width = min(width, n)
+    T = eltype(dx)
+    center = SVector{width, T}[row(i, (i - radius + 1):(i + radius)) for i in (radius + 1):(n - radius)]
+    low = SVector{boundary_width, T}[row(i, 1:boundary_width) for i in 1:radius]
+    high = SVector{boundary_width, T}[row(n - i, (n - boundary_width + 1):n) for i in 1:radius]
     return DerivativeOperator{
         T, Nothing, false, typeof(dx), typeof(center), typeof(low),
         typeof(high), Nothing, Nothing,
     }(1, order, dx, 1, width, center, boundary_width, radius, low, high, 0, nothing, nothing)
+end
+
+function nonuniform_flux_correction(faces, steps)
+    m = length(steps)
+    band = 3
+    m > band || return zeros(eltype(steps), 1, m), steps, 2
+    squares = steps .^ 2 ./ 4
+    target = cumsum(steps .* (dot(steps, squares) / sum(steps) .- squares))
+    correction = zeros(eltype(steps), 2band + 1, m)
+    for i in 1:(m - 1)
+        start = clamp(i - 1, 1, m - band)
+        taps = start:(start + band)
+        for j in taps
+            # A cubic divided difference gives a quadratic moment after
+            # multiplication by the offset to the opposite face.
+            weight = target[i] / prod(faces[j] - faces[k] for k in taps if k != j)
+            correction[j - i + band + 1, i] += weight * (faces[j] - faces[i + 1])
+            correction[j - i + band, i + 1] -= weight * (faces[j] - faces[i])
+        end
+    end
+    # Strict diagonal dominance keeps the corrected flux map invertible.
+    all(i -> sum(abs, view(correction, :, i)) < steps[i], 1:m) ||
+        return zeros(eltype(steps), 1, m), steps, 2
+    mass = copy(steps)
+    for i in 1:m
+        for j in max(1, i - band):min(m, i + band)
+            mass[j] += correction[j - i + band + 1, i]
+        end
+        view(correction, :, i) ./= steps[i]
+    end
+    all(>(0), mass) && return correction, mass, 2band + 2
+    return zeros(eltype(steps), 1, m), steps, 2
+end
+
+function nonuniform_nonlinlap_pair(nodes::AbstractVector, order::Int)
+    dx = float.(diff(nodes))
+    volumes = (dx[1:(end - 1)] .+ dx[2:end]) ./ 2
+    scale = maximum(dx)
+    steps = dx ./ scale
+    correction, mass, width = if nodes == range(first(nodes), last(nodes); length = length(nodes))
+        zeros(eltype(steps), 1, length(steps)), steps, 2
+    else
+        faces = [(nodes[i] - first(nodes)) / scale + steps[i] / 2 for i in eachindex(dx)]
+        nonuniform_flux_correction(faces, steps)
+    end
+    band = size(correction, 1) ÷ 2
+    function flux(i, j)
+        1 <= i <= length(dx) && abs(j - i) <= band || return zero(eltype(dx))
+        return (i == j) + correction[j - i + band + 1, i]
+    end
+
+    # With E the node-to-face difference and C the flux map, the two rows
+    # implement G = Wface⁻¹ Cᵀ E and D = -Wnode⁻¹ Eᵀ C.
+    gradient(i, taps) = [(flux(j - 1, i) - flux(j, i)) / (scale * mass[i]) for j in taps]
+    divergence(i, taps) = [(flux(i + 1, j) - flux(i, j)) / volumes[i] for j in taps]
+    return half_offset_operator_from_rows(dx, order, width, gradient),
+        half_offset_operator_from_rows(volumes, order, width, divergence)
 end

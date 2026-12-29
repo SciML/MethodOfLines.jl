@@ -2750,7 +2750,10 @@ function array_nonlinlap_constraints(x, n, derivweights, coeff_orders)
     outer_taps = half_offset_taps(D_outer) .- 1
     mintap, maxtap = 0, 0
     inner_ops = vcat(
-        [derivweights.interpmap[x], derivweights.halfoffsetmap[1][Differential(x)]],
+        [
+            derivweights.interpmap[x], nonlinlap_gradient(derivweights, x),
+            derivweights.halfoffsetmap[1][Differential(x)],
+        ],
         [derivweights.halfoffsetmap[1][Differential(x)^d] for d in coeff_orders]
     )
     for D in inner_ops
@@ -2842,6 +2845,7 @@ function array_nonlinear_laplacian(
     rng = ranges[j]
 
     D_outer = derivweights.halfoffsetmap[2][Differential(x)]
+    D_inner = nonlinlap_gradient(derivweights, x)
     interp = derivweights.interpmap[x]
     # Outer derivative is applied at II - 1 (`outerstencil` in the pointwise path).
     outer_taps = half_offset_taps(D_outer) .- 1
@@ -2853,7 +2857,8 @@ function array_nonlinear_laplacian(
         rules = Pair[]
         for v in depvars
             for order in orders
-                D = derivweights.halfoffsetmap[1][Differential(x)^order]
+                D = order == 1 && isequal(v, u) ? D_inner :
+                    derivweights.halfoffsetmap[1][Differential(x)^order]
                 push!(
                     rules,
                     safe_unwrap((Differential(x)^order)(v)) => array_half_offset_stencil(

@@ -35,7 +35,7 @@ function cartesian_nonlinear_laplacian(
     N == 0 && return 0
     jx = j, x = (x2i(s, u, x), x)
 
-    D_inner = derivweights.halfoffsetmap[1][Differential(x)]
+    D_inner = nonlinlap_gradient(derivweights, x)
     D_outer = derivweights.halfoffsetmap[2][Differential(x)]
     inner_interpolater = derivweights.interpmap[x]
 
@@ -57,10 +57,11 @@ function cartesian_nonlinear_laplacian(
         )
             for I in outerstencil
     ]
-    function deriv_weights_and_stencil(u, i, order)
+    function deriv_weights_and_stencil(v, i, order)
+        D = order == 1 && isequal(v, u) ? D_inner :
+            derivweights.halfoffsetmap[1][Differential(x)^order]
         return get_half_offset_weights_and_stencil(
-            derivweights.halfoffsetmap[1][Differential(x)^order],
-            outerstencil[i], s, bs, u, (x2i(s, u, x), x)
+            D, outerstencil[i], s, bs, v, (x2i(s, v, x), x)
         )
     end
 
