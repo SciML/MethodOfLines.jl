@@ -223,7 +223,7 @@ function alloc_profile(path, f, bytes)
         for (title, d) in (("by type", by_type), ("by first MOL/Symbolics/SU/MTK frame", by_site))
             println(io, "\n## ", title)
             for (k, v) in first(sort(collect(d); by = last, rev = true), 40)
-                println(io, rpad(round(Int, v / rate), 14), k)
+                println(io, rpad(round(Int64, v / rate), 14), k)
             end
         end
     end

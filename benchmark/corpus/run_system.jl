@@ -145,7 +145,6 @@ function main(name, out, profile_dir; retry)
     haskey(SYSTEMS, name) || error("unknown system $name; known: $(sort(collect(keys(SYSTEMS))))")
     println(stderr, "== $name")
     flush(stderr)   # before the pipeline process appends to the same log
-    rm(out; force = true)
     fresh_pipeline!(name, out)
     (; pdesys, disc, dt) = SYSTEMS[name]()
 

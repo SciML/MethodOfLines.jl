@@ -225,7 +225,8 @@ end
             (mkpath(joinpath(path, "src")); write(joinpath(path, "src", "$name.jl"), "module $name\n$body\nend\n"))
         stubs = joinpath(dir, "stubs")
         # every package loaded before the guard, so that nothing real has to compile
-        for name in ("BenchmarkTools", "JSON", "Profile", "Pkg", "SciMLBase", "ModelingToolkit")
+        package(joinpath(stubs, "BenchmarkTools"), "BenchmarkTools", "export @benchmark\nmacro benchmark(args...) end")
+        for name in ("JSON", "Profile", "Pkg", "SciMLBase", "ModelingToolkit")
             package(joinpath(stubs, name), name)
         end
         package(joinpath(stubs, "OrdinaryDiffEqSSPRK"), "OrdinaryDiffEqSSPRK", "const SSPRK33 = nothing")
@@ -236,10 +237,10 @@ end
         package(checkout, "MethodOfLines")
         package(joinpath(nested, "MethodOfLines"), "MethodOfLines")
         # the error of the script with MethodOfLines found in `parent`
-        function failure(parent)
+        function failure(parent, args...)
             err = IOBuffer()
             cmd = addenv(
-                `$(Base.julia_cmd()) --startup-file=no $script`,
+                `$(Base.julia_cmd()) --startup-file=no --project=$dir $script $args`,
                 "JULIA_LOAD_PATH" => join([stubs, parent], ':'),
                 "JULIA_DEPOT_PATH" => join([joinpath(dir, "depot"); DEPOT_PATH], ':')
             )
@@ -248,6 +249,14 @@ end
         end
         @test contains(failure(nested), "not from this checkout")
         @test contains(failure(dir), "systems.jl")   # past the guard: the fake checkout has no systems
+
+        # a run that dies keeps the result already at its output path
+        write(joinpath(dirname(script), "profiling.jl"), "commit(_) = \"\"\nthread_flag() = \"--threads=1\"\n")
+        write(joinpath(dirname(script), "systems.jl"), "const SYSTEMS = Dict(\"s\" => () -> error(\"died\"))\n")
+        out = joinpath(dir, "s.json")
+        write(out, "earlier")
+        @test contains(failure(dir, "s", out), "died")
+        @test read(out, String) == "earlier"
     end
 end
 

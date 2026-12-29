@@ -86,7 +86,7 @@ function main(old_file, new_file, threshold = 0.05)
     for name in setdiff(keys(new), keys(old))
         println("only in NEW: $name")
     end
-    println("\n$regressions per-system metric(s) regressed by more than $(round(Int, 100threshold))%")
+    println("\n$regressions per-system metric(s) regressed by more than $(round(100threshold; sigdigits = 4))%")
     println("$missing_count problem(s): errors in NEW, metrics missing from NEW, systems missing or not compared")
     return regressions == 0 && missing_count == 0 ? 0 : 1
 end
