@@ -3,6 +3,7 @@
 # Packages and inclusions
 using ModelingToolkit, MethodOfLines, LinearAlgebra, Test, OrdinaryDiffEq, DomainSets
 using ModelingToolkit: Differential
+using SciMLBase: EnsembleThreads
 
 # Composite trapezoidal-rule weights for a (possibly non-uniform) 1D grid `xs`.
 # `dot(trapezoidal_weights(xs), u)` approximates ∫u dx: each interior node gets the
@@ -667,6 +668,41 @@ end
     prob = discretize(pdesys, discretization)
     # Make sure it can be solved
     sol = solve(prob)
+
+    @testset "Ensemble remake with reordered parameters" begin
+        @named reordered_system = PDESystem(
+            eqs, bcs, domains, [t, x], [u(t, x), v(t, x)],
+            [Dp, Dn]; initial_conditions = Dict(Dn => 0.5, Dp => 2.0)
+        )
+        reordered_prob = discretize(reordered_system, discretization)
+        parameter_sets = [(0.25, 1.0), (1.0, 0.5)]
+
+        function prob_func(prob, ctx)
+            Dnval, Dpval = parameter_sets[ctx.sim_id]
+            return remake(prob; p = [Dn => Dnval, Dp => Dpval])
+        end
+
+        saveat = 0.0:0.2:1.0
+        ensemble_prob = EnsembleProblem(reordered_prob; prob_func)
+        ensemble_sol = solve(
+            ensemble_prob, nothing, EnsembleThreads();
+            trajectories = length(parameter_sets), saveat
+        )
+        @test length(ensemble_sol.u) == length(parameter_sets)
+        for (trajectory, (Dnval, Dpval)) in zip(ensemble_sol.u, parameter_sets)
+            @named reference_system = PDESystem(
+                eqs, bcs, domains, [t, x], [u(t, x), v(t, x)],
+                [Dn, Dp]; initial_conditions = Dict(Dn => Dnval, Dp => Dpval)
+            )
+            reference_prob = discretize(reference_system, discretization)
+            reference_sol = solve(reference_prob; saveat)
+            @test successful_retcode(reference_sol)
+            @test successful_retcode(trajectory)
+            @test trajectory[t] == reference_sol[t] == collect(saveat)
+            @test trajectory[u(t, x)] ≈ reference_sol[u(t, x)]
+            @test trajectory[v(t, x)] ≈ reference_sol[v(t, x)]
+        end
+    end
 end
 
 @testset "Test 12: linear diffusion, two variables, mixed BCs, different independent variables order 4" begin

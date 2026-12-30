@@ -6,16 +6,18 @@
 
 # Cotangent of `A.original_sol` for a cotangent `Δ` of the array `A[dv]`. A grid point that is
 # an unknown is gathered from the state vector by its index; the others, such as eliminated
-# boundary points, go through one observed function of all of them.
+# boundary points, go through observed functions.
 function field_cotangent(A::SciMLBase.AbstractPDESolution, dv, Δ)
     sol = A.original_sol
     odesys = sol.prob.f.sys
     discu = get(A.disc_data.discretespace.discvars, dv, nothing)
     discu === nothing && throw(not_implemented(dv))
     idxs = grid_indices(odesys, discu)
-    obs = findall(isnothing, idxs)
-    f = isempty(obs) ? nothing : grid_observed_function(sol, discu, obs)
-    return state_cotangent(A, dv, Δ, idxs, obs, f)
+    # In groups, because the time to compile the rule of a function grows faster than its length.
+    groups = map(Iterators.partition(findall(isnothing, idxs), 32)) do obs
+        return obs => grid_observed_function(sol, discu, obs)
+    end
+    return state_cotangent(A, dv, Δ, idxs, groups)
 end
 
 # The observed function of the elements `obs` of `discu`, valued in floats: a constant point,
@@ -36,26 +38,30 @@ function scatter_states!(Δu, Δ, idxs)
     return Δu
 end
 
-# One state cotangent and one observed term `(f, k, δ)` per saved time, with time the first or
-# the last argument of `dv`.
-function state_cotangent(A::SciMLBase.PDETimeSeriesSolution, dv, Δ, idxs, obs, f)
+# One state cotangent per saved time, and one observed term `(f, k, δ)` per saved time and group,
+# with time the first or the last argument of `dv`.
+function state_cotangent(A::SciMLBase.PDETimeSeriesSolution, dv, Δ, idxs, groups)
     time_first = isequal(arguments(safe_unwrap(dv))[1], A.disc_data.discretespace.time)
     Δu = zero_states(A)
     observed = Tuple{Any, Int, Any}[]
     for k in eachindex(Δu)
         Δk = time_first ? selectdim(Δ, 1, k) : selectdim(Δ, ndims(Δ), k)
         scatter_states!(Δu[k], Δk, idxs)
-        δ = [Δk[I] for I in obs]
-        any(!iszero, δ) && push!(observed, (f, k, δ))
+        for (obs, f) in groups
+            δ = [Δk[I] for I in obs]
+            any(!iszero, δ) && push!(observed, (f, k, δ))
+        end
     end
     return (; u = Δu, observed)
 end
 
-function state_cotangent(A::SciMLBase.PDENoTimeSolution, dv, Δ, idxs, obs, f)
+function state_cotangent(A::SciMLBase.PDENoTimeSolution, dv, Δ, idxs, groups)
     Δu = scatter_states!(zero_states(A), Δ, idxs)
     observed = Tuple{Any, Any}[]
-    δ = [Δ[I] for I in obs]
-    any(!iszero, δ) && push!(observed, (f, δ))
+    for (obs, f) in groups
+        δ = [Δ[I] for I in obs]
+        any(!iszero, δ) && push!(observed, (f, δ))
+    end
     return (; u = Δu, observed)
 end
 
@@ -75,7 +81,7 @@ end
 independent_variable(A::SciMLBase.AbstractPDESolution, sym) = sym_to_index(sym, A.ivs) !== nothing
 
 function not_implemented(sym)
-    return ArgumentError("Reverse-mode differentiation of the solution is not implemented for $sym.")
+    return ArgumentError(lazy"Reverse-mode differentiation of the solution is not implemented for $sym.")
 end
 
 # `sol[sym]` and `sol[sym, inds...]`: the grid has no cotangent, a field goes back to the
@@ -91,11 +97,15 @@ function SciMLBase.pde_index_cotangent(
     return field_cotangent(A, dv, Δ)
 end
 
-# The cell of the linear interpolation along one axis that contains `c`, as the index of its
-# lower knot, and the position of `c` in it; the same choice Interpolations makes.
-function linear_cell(knots, c)
-    i = clamp(searchsortedfirst(knots, c) - 1, firstindex(knots), lastindex(knots) - 1)
-    return i, (c - knots[i]) / (knots[i + 1] - knots[i])
+# The cell of the linear interpolation along one axis that contains `c`, the same choice
+# Interpolations makes: the index of its lower node, the position of `c` in it and its inverse
+# length. A solution saved at a single time has one node in time and no slope along it.
+function linear_cell(nodes, c)
+    length(nodes) == 1 && return 1, false, false
+    i = clamp(searchsortedfirst(nodes, c) - 1, 1, length(nodes) - 1)
+    h = nodes[i + 1] - nodes[i]
+    iszero(h) && return i, false, false # two states saved at the same time
+    return i, (c - nodes[i]) / h, inv(h)
 end
 
 # Cotangents of `A.original_sol` and of the evaluation points for a cotangent `Δ` of the
@@ -104,72 +114,62 @@ end
 # of its cell with the weights of the evaluation, and from there back as for `A[dv]`; the
 # cotangent of a coordinate is the slope of the interpolation there.
 function interpolation_cotangent(A::SciMLBase.AbstractPDESolution, dv, points, Δ)
-    itp = A.interp[dv]
-    hasproperty(itp, :it) && itp.it isa Gridded{<:Linear} || throw(
-        ArgumentError(
-            "Reverse-mode differentiation of the interpolation is implemented for `Gridded(Linear())` only."
-        )
-    )
-    knots = itp.knots
+    field = A.u[dv]
+    nodes = interpolation_nodes(safe_unwrap(dv), A.ivs, A.ivdomain, A.disc_data.discretespace)
+    corners = Iterators.product(map(x -> length(x) == 1 ? (0,) : (0, 1), nodes)...)
     points = map(p -> p isa Number ? (p,) : p, points)
-    n = length(points)
-    Δfield = zero(A.u[dv])
-    Δpoints = map(p -> zeros(eltype(Δfield), length(p)), points)
+    Δfield = zero(field)
+    Δpoints = map(p -> zeros(eltype(field), length(p)), points)
     for (k, J) in enumerate(Iterators.product(map(eachindex, points)...))
         δ = Δ[k]
         δ isa Number && !iszero(δ) || continue
-        point = ntuple(d -> points[d][J[d]], n)
-        cells = ntuple(d -> linear_cell(knots[d], point[d]), n)
-        for corner in Iterators.product(ntuple(_ -> (false, true), n)...)
-            w = prod(d -> corner[d] ? cells[d][2] : 1 - cells[d][2], 1:n)
-            Δfield[ntuple(d -> cells[d][1] + corner[d], n)...] += δ * w
-        end
-        slope = Interpolations.gradient(itp, point...)
-        for d in 1:n
-            Δpoints[d][J[d]] += δ * slope[d]
+        cells = ntuple(d -> linear_cell(nodes[d], points[d][J[d]]), length(nodes))
+        # A staggered field extends its end cells beyond the nodes; beyond those of two axes at once
+        # the extension is not the product of the weights.
+        count(cell -> !(0 <= cell[2] <= 1), cells) > 1 && throw(
+            ArgumentError(lazy"Reverse-mode differentiation of the interpolation of $dv is not implemented for a point beyond its nodes along two axes.")
+        )
+        for corner in corners
+            I = CartesianIndex(map((cell, e) -> cell[1] + e, cells, corner))
+            w = map((cell, e) -> e == 1 ? cell[2] : 1 - cell[2], cells, corner)
+            Δfield[I] += δ * prod(w)
+            for d in eachindex(cells)
+                slope = prod(e == d ? (2 * corner[d] - 1) * cells[d][3] : w[e] for e in eachindex(w))
+                Δpoints[d][J[d]] += δ * slope * field[I]
+            end
         end
     end
     return field_cotangent(A, dv, Δfield), Δpoints
 end
-
-_add_cotangent(::Nothing, Δ) = Δ
-_add_cotangent(a, Δ) = a + Δ
 
 # `sol(args...; dv)`: numbers, vectors and colons in the order of the arguments of `dv`, or of
 # `sol.ivs` when `dv` is not given and every dependent variable is interpolated.
 function SciMLBase.pde_call_cotangent(
         A::SciMLBase.AbstractPDESolution{T, N, S, D}, args, dv, Δ
     ) where {T, N, S, D <: MOLMetadata}
+    # The interpolated variables, each with the positions of its arguments and its cotangent.
+    terms = if dv === nothing
+        [
+            (dvi, _iv_indices(A, dvi), Δi) for (dvi, Δi) in zip(A.dvs, Δ)
+                if Δi isa Union{Number, AbstractArray} # otherwise an entry without a cotangent
+        ]
+    else
+        cdv = indexed_dependent_variable(A, dv)
+        cdv === nothing && throw(not_implemented(dv))
+        [(cdv, eachindex(args), Δ)]
+    end
+    points = _grid_args(A, args, dv)
+    Δsol = (; u = zero_states(A), observed = Any[])
     Δargs = Any[nothing for _ in args]
-    # The cotangents of the arguments of a dependent variable, back at their positions.
-    function scatter!(Δpoints, positions)
-        for (d, i) in enumerate(positions)
+    for (dvi, positions, Δi) in terms
+        c, Δpoints = interpolation_cotangent(A, dvi, points[positions], Δi)
+        Δsol.u .+= c.u
+        append!(Δsol.observed, c.observed)
+        for (i, Δp) in zip(positions, Δpoints)
             args[i] isa Colon && continue
-            Δargs[i] = _add_cotangent(
-                Δargs[i], args[i] isa Number ? Δpoints[d][1] : Δpoints[d]
-            )
+            Δp = args[i] isa Number ? only(Δp) : Δp
+            Δargs[i] = Δargs[i] === nothing ? Δp : Δargs[i] + Δp
         end
-        return nothing
     end
-    if dv === nothing
-        grid_args = _grid_args(A, args)
-        Δu = zero_states(A)
-        observed = Any[]
-        for (dvi, Δi) in zip(A.dvs, Δ)
-            # An entry without a cotangent.
-            Δi isa Union{Number, AbstractArray} || continue
-            c, Δpoints = interpolation_cotangent(
-                A, dvi, _dv_args(A, dvi, grid_args), Δi
-            )
-            Δu .+= c.u
-            append!(observed, c.observed)
-            scatter!(Δpoints, _iv_indices(A, dvi))
-        end
-        return (; u = Δu, observed), Tuple(Δargs)
-    end
-    cdv = indexed_dependent_variable(A, dv)
-    cdv === nothing && throw(not_implemented(dv))
-    c, Δpoints = interpolation_cotangent(A, cdv, _grid_args(A, args, cdv), Δ)
-    scatter!(Δpoints, eachindex(args))
-    return c, Tuple(Δargs)
+    return Δsol, Tuple(Δargs)
 end

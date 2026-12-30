@@ -106,23 +106,25 @@ The network matches the true term where the data covers `u` and drifts near `u =
 
 ## Adjoints
 
-The same loss can be differentiated in reverse mode through SciMLSensitivity. Two things change: the solve gets `wrap = Val(false)`, so the loss sees the solver's solution rather than the PDE wrapper, and the data enters as an array, since indexing a solution by `u(t, x)` has no reverse rule. `Array(sol)` holds the grid values with time along the second axis, the transpose of `sol[u(t, x)]`.
+With SciMLSensitivity loaded, the same loss can be differentiated in reverse mode. The symbol that indexes the solution becomes a constant, since symbolic expressions cannot be built inside the differentiated function. With Mooncake, `setp_oop` needs ModelingToolkitBase 1.86.4 or later.
 
 ```@example ude
-using SciMLSensitivity, Zygote, ForwardDiff
+using SciMLSensitivity, Mooncake, DifferentiationInterface
+
+const U = u(t, x)
 
 function adjoint_loss(ps)
     newprob = remake(prob; p = set_θ(prob, ps))
-    sol = solve(newprob; saveat = 0.1, wrap = Val(false),
+    sol = solve(newprob; saveat = 0.1, abstol = 1.0e-8, reltol = 1.0e-8,
         sensealg = InterpolatingAdjoint(autojacvec = ReverseDiffVJP(true)),
-        abstol = 1.0e-8, reltol = 1.0e-8, verbose = DEVerbosity(SciMLLogging.None()))
-    return sum(abs2, Array(sol) .- data')
+        verbose = DEVerbosity(SciMLLogging.None()))
+    return sum(abs2, sol[U] .- data)
 end
-g_adjoint = Zygote.gradient(adjoint_loss, res.u)[1]
-g_forward = ForwardDiff.gradient(adjoint_loss, res.u)
+g_adjoint = gradient(adjoint_loss, AutoMooncake(), res.u)
+g_forward = gradient(adjoint_loss, AutoForwardDiff(), res.u)
 maximum(abs.(g_adjoint .- g_forward)) / maximum(abs.(g_forward))
 ```
 
-`AutoZygote()` in place of `AutoForwardDiff()` trains with it. On this problem it is the slower tool: the adjoint solves a second DAE backwards in time for every gradient and takes two orders of magnitude longer than ForwardDiff, whose cost grows with the number of parameters instead. The balance tips only for much larger networks.
+`AutoMooncake()` in place of `AutoForwardDiff()` trains with it. On this problem it is the slower tool: the adjoint solves a second DAE backwards in time for every gradient and takes several times as long as ForwardDiff, whose cost grows with the number of parameters instead. The balance tips only for much larger networks.
 
 The [Brusselator tutorial](@ref brusselator_ude) does the same with two fields as network input.

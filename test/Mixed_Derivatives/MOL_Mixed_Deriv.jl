@@ -87,6 +87,43 @@ end
     @test SciMLBase.successful_retcode(sol)
 end
 
+# g = x^2 y + 2t + 1 solves Dt(u) = Dxxy(u) exactly (Dxxy g = 2), so every discrete right-hand side at
+# the initial condition is 2 up to roundoff. Nine points per axis give seven interior points, enough for
+# the five interior taps that corner extrapolation needs; the precompile workload uses this same fixture.
+@testset "Dt(u) ~ Dxxy(u) manufactured solution, corner extrapolation" begin
+    @parameters t x y
+    @variables u(..)
+    Dt = Differential(t)
+    Dxxy = Differential(x)^2 * Differential(y)
+
+    g(t, x, y) = x^2 * y + 2t + 1
+    eq = [Dt(u(t, x, y)) ~ Dxxy(u(t, x, y))]
+    bcs = [
+        u(0, x, y) ~ g(0, x, y),
+        u(t, 0, y) ~ g(t, 0, y),
+        u(t, 1, y) ~ g(t, 1, y),
+        u(t, x, 0) ~ g(t, x, 0),
+        u(t, x, 1) ~ g(t, x, 1),
+    ]
+    domain = [
+        t ∈ Interval(0.0, 0.1),
+        x ∈ Interval(0.0, 1.0),
+        y ∈ Interval(0.0, 1.0),
+    ]
+    @named pdesys = PDESystem(eq, bcs, domain, [t, x, y], [u(t, x, y)])
+
+    n = 9
+    sys, tspan = symbolic_discretize(pdesys, MOLFiniteDifference([x => n, y => n], t))
+    prob = ODEProblem(mtkcompile(sys), nothing, tspan)
+    @test length(prob.u0) == (n - 2)^2
+
+    du = similar(prob.u0)
+    prob.f(du, prob.u0, prob.p, first(tspan))
+    # the mixed stencil's coefficients scale like h^-3, so does its roundoff
+    h = 1 / (n - 1)
+    @test maximum(abs, du .- 2) < 1.0e3 * eps() * h^-3
+end
+
 @testset "Mixed steady state problem" begin
     @parameters x y
     @variables u(..)
@@ -96,7 +133,7 @@ end
     Dyy = Differential(y)^2
     Dxy = Differential(x) * Differential(y)
 
-    eq = [Dxx(u(x, y)) + Dyy(u(x, y)) + Dxy(u(x, y)) ~ 0]
+    eq = [Dxx(u(x, y)) + Dyy(u(x, y)) + Dxy(u(x, y)) ~ 1]
 
     bcs = [
         u(0, y) ~ 0,
@@ -120,21 +157,56 @@ end
     dx = 0.1
     dy = 0.08
 
-    disc = MOLFiniteDifference([x => 20, y => 20], order = 4)
+    disc = MOLFiniteDifference([x => 20, y => 20], approx_order = 2)
 
     prob = discretize(pdesys, disc)
 
     sol = solve(prob, NewtonRaphson())
 
-    @test_broken SciMLBase.successful_retcode(sol)
+    @test SciMLBase.successful_retcode(sol)
+
+    grid = range(0.0, 1.0, length = 20)
+    @test sol[x] ≈ grid
+    @test sol[y] ≈ grid
 
     solu = sol[u(x, y)]
-    solx = sol[x]
-    soly = sol[y]
+    exact = [analytic_u(xi, yi) for xi in grid, yi in grid]
+    @test maximum(abs, (solu .- exact)[2:(end - 1), 2:(end - 1)]) < sqrt(eps(Float64))
+end
 
-    asol = [analytic_u(x, y) for x in solx[1:(end - 1)], y in soly[1:(end - 1)]]
+# The pointwise path only builds mixed derivative rules for equations that contain one, so
+# every way of writing one has to be detected. Stationary systems are discretized pointwise.
+@testset "Mixed derivative detection" begin
+    @parameters x y
+    @variables u(..)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    U = u(x, y)
 
-    @test_broken solu[1:(end - 1), 1:(end - 1)] ≈ asol atol = 1.0e-3
+    domain = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    bcs = [u(0, y) ~ 0, u(1, y) ~ y, u(x, 0) ~ 0, u(x, 1) ~ x]
+    disc = MOLFiniteDifference([x => 8, y => 8], approx_order = 2)
+    function discretized_derivatives(eq)
+        @named pdesys = PDESystem(eq, bcs, domain, [x, y], [U])
+        sys, _ = symbolic_discretize(pdesys, disc)
+        return count(e -> occursin("Differential", string(e)), equations(sys))
+    end
+
+    mixed = [
+        Dx(Dy(U)),
+        Dy(Dx(U)),
+        (Dx * Dy)(U),
+        (Dx^2 * Dy)(U),
+        (Dx * Dy^2)(U),
+        (Dx^2 * Dy^2)(U),
+        x * y * Dx(Dy(U)),
+        U * Dy(Dx(U)),
+        sin(1 + Dx(Dy(U))^2),
+    ]
+    @testset "$term" for term in mixed
+        @test discretized_derivatives((Dx^2)(U) + (Dy^2)(U) + term ~ 1) == 0
+        @test discretized_derivatives((Dx^2)(U) + (Dy^2)(U) ~ term) == 0
+    end
 end
 
 @testset "Wave Equation u_tt ~ u_xx" begin
@@ -177,4 +249,65 @@ end
     asol = [analytic_u(t, x) for t in tdisc, x in xdisc]
 
     @test usol ≈ asol atol = 1.0e-2
+end
+
+# `Dx(Dy(Dx(u)))` needs an auxiliary variable for `Dx(u)`, which has to be substituted
+# inside the outer derivatives; before, `transform_pde_system!` never returned.
+@testset "Nested mixed derivative Dx(Dy(Dx(u))) is discretized (#779)" begin
+    @parameters x y
+    @variables u(..)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    Dxx = Dx^2
+    Dyy = Dy^2
+
+    eq = Dxx(u(x, y)) + Dyy(u(x, y)) + Dx(Dy(Dx(u(x, y)))) ~ 1
+    bcs = [u(0, y) ~ 0, u(1, y) ~ y, u(x, 0) ~ 0, u(x, 1) ~ x]
+    domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    @named pdesys = PDESystem(eq, bcs, domains, [x, y], [u(x, y)])
+
+    disc = MOLFiniteDifference([x => 9, y => 9])
+    sys, _ = @test_logs (:warn,) match_mode = :any symbolic_discretize(pdesys, disc)
+    @test sys isa ModelingToolkit.System
+
+    @testset "Auxiliary substitution reuses shared expressions" begin
+        function auxiliary_rewrite_allocations(depth)
+            forcing = x
+            for _ in 1:depth
+                forcing = sin(forcing) + cos(forcing)
+            end
+            mol = MethodOfLines
+            vmap = mol.VariableMap(pdesys, disc)
+            equations = [Dx(Dy(Dx(u(x, y)))) ~ forcing]
+            boundaries = copy(bcs)
+            orders = Dict(iv => mol.d_orders(iv, boundaries) for iv in mol.all_ivs(vmap))
+            boundarymap = mol.PDEBase.parse_bcs(boundaries, vmap, orders)
+            inner_derivative = mol.unwrap(Dx(u(x, y)))
+            allocated = @test_logs (:warn,) match_mode = :any begin
+                @allocated mol.create_aux_variable!(
+                    equations, boundaries, boundarymap, vmap, inner_derivative
+                )
+            end
+            auxiliary = mol.diff2term(inner_derivative)
+            @test isequal(first(equations), Dx(Dy(auxiliary)) ~ forcing)
+            return allocated
+        end
+
+        auxiliary_rewrite_allocations(4)
+        small = auxiliary_rewrite_allocations(12)
+        large = auxiliary_rewrite_allocations(16)
+        @test large < 4 * small
+    end
+
+    @parameters t
+    @variables v(..)
+    Dt = Differential(t)
+    eq1 = Dt(v(t, x)) + Dx(Dt(Dx(v(t, x)))) ~ 0
+    bcs1 = [v(0, x) ~ x, v(t, 0) ~ 0, v(t, 1) ~ 1]
+    domains1 = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)]
+    @named pdesys1 = PDESystem(eq1, bcs1, domains1, [t, x], [v(t, x)])
+    sys1, _ = @test_logs (:warn,) match_mode = :any symbolic_discretize(
+        pdesys1, MOLFiniteDifference([x => 9], t)
+    )
+    @test sys1 isa ModelingToolkit.System
 end

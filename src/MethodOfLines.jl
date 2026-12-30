@@ -2,7 +2,8 @@ module MethodOfLines
 import LinearAlgebra
 using LinearAlgebra: I, cond, dot, diag, diagind
 import SciMLBase
-using SciMLBase: DAEProblem, NonlinearProblem, ODEFunction, ODEProblem, SplitODEProblem
+using SciMLBase: DAEProblem, NonlinearProblem, ODEFunction, ODEProblem, SplitFunction,
+    SplitODEProblem
 import DiffEqBase
 import ModelingToolkit
 using ModelingToolkit: get_unknowns,
@@ -87,6 +88,7 @@ include("interface/scheme_types.jl")
 include("interface/callbacks.jl")
 include("interface/MOLFiniteDifference.jl")
 include("interface/PseudospectralDiscretization.jl")
+include("interface/point_ports.jl")
 
 include("discretization/discretize_vars.jl")
 include("MOL_utils.jl")
@@ -119,6 +121,7 @@ include("discretization/interface_boundary.jl")
 # Schemes
 include("discretization/schemes/function_scheme/function_scheme.jl")
 include("discretization/schemes/centered_difference/centered_difference.jl")
+include("discretization/schemes/hermite_difference.jl")
 include("discretization/schemes/2nd_order_mixed_deriv/2nd_order_mixed_deriv.jl")
 include("discretization/schemes/upwind_difference/upwind_difference.jl")
 include("discretization/schemes/half_offset_centred_difference.jl")
@@ -135,6 +138,7 @@ include("discretization/generate_bc_eqs.jl")
 include("discretization/generate_ic_defaults.jl")
 include("discretization/generate_initialization.jl")
 include("discretization/staggered_discretize.jl")
+include("discretization/port_selection.jl")
 
 # Main
 include("discretization/discretize_equations.jl")
@@ -149,6 +153,7 @@ include("precompile.jl")
 export MOLFiniteDifference, PseudospectralDiscretization, ChebyshevCollocation,
     FourierCollocation, discretize, symbolic_discretize, ODEFunctionExpr, generate_code,
     edge_align, center_align, get_discrete, chebyspace
-export UpwindScheme, WENOScheme, FunctionalScheme, MOLDiscCallback
+export UpwindScheme, WENOScheme, FunctionalScheme, HermiteScheme, MOLDiscCallback
+export PointPort, Nearest, Interpolate
 
 end
