@@ -20,6 +20,7 @@ dx = 0.1
     end
     @test fd.interface === true
     @test ps.interface === false
+    @test occursin("periodic value condition", ps.notes)
 
     for sc in (fd, ps)
         markdown = sprint(show, MIME"text/markdown"(), sc)
@@ -50,6 +51,7 @@ end
         for disc in (
                 MOLFiniteDifference([x => dx], t),
                 PseudospectralDiscretization([x => 8], t),
+                MOLFiniteDifference([x => dx], t; advection_scheme = HermiteScheme()),
             )
             sol = solve(discretize(pdesys, disc); reltol = 1.0e-10, abstol = 1.0e-10)
             @test SciMLBase.successful_retcode(sol)
@@ -58,10 +60,47 @@ end
     end
 end
 
+@testset "HermiteScheme declares its own support" begin
+    hermite(spec...) = MOLFiniteDifference([spec...], t; advection_scheme = HermiteScheme())
+    sc = PDEBase.supported_conditions(hermite(x => dx))
+    @test sc.interface === false
+    @test sc.periodic === true
+
+    @parameters x1 x2
+    @variables u(..) u1(..) u2(..)
+    Dt = Differential(t)
+    D1 = Differential(x1)
+    D2 = Differential(x2)
+    domains = [t ∈ Interval(0.0, 0.1), x1 ∈ Interval(0.0, 0.5), x2 ∈ Interval(0.5, 1.0)]
+    @named two_domains = PDESystem(
+        [Dt(u1(t, x1)) ~ -D1(u1(t, x1)), Dt(u2(t, x2)) ~ -D2(u2(t, x2))],
+        [
+            u1(0, x1) ~ x1, u2(0, x2) ~ x2, u1(t, 0) ~ -t, u1(t, 0.5) ~ u2(t, 0.5),
+            D2(u2(t, 1)) ~ 1,
+        ],
+        domains, [t, x1, x2], [u1(t, x1), u2(t, x2)]
+    )
+    @test_throws ArgumentError discretize(two_domains, hermite(x1 => 0.05, x2 => 0.05))
+
+    Dx = Differential(x)
+    @named periodic = PDESystem(
+        Dt(u(t, x)) ~ Dx(Dx(u(t, x))), [u(0, x) ~ sin(2π * x), u(t, 0) ~ u(t, 1)],
+        [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)], [t, x], [u(t, x)]
+    )
+    for spec in (dx, 11)
+        sol = solve(discretize(periodic, hermite(x => spec)))
+        @test SciMLBase.successful_retcode(sol)
+    end
+    @test_throws ArgumentError discretize(periodic, hermite(x => collect(0.0:dx:1.0)))
+end
+
 @testset "documentation tables render" begin
     # Evaluate the `@eval` blocks of the docs page itself, each in its own module
     docs = read(joinpath(@__DIR__, "..", "..", "docs", "src", "boundary_conditions.md"), String)
-    blocks = [m.captures[1] for m in eachmatch(r"```@eval\n(.*?)```"s, docs)]
+    eval_blocks(page) = [m.captures[1] for m in eachmatch(r"```@eval\r?\n(.*?)```"s, page)]
+    blocks = eval_blocks(docs)
+    # a checkout with CRLF line endings finds the same blocks
+    @test length(eval_blocks(replace(docs, r"\r?\n" => "\r\n"))) == 2
     # Value cell of the row whose first cell is exactly `Interface`
     function interface_status(block)
         md = Base.include_string(Module(), block)

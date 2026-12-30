@@ -171,7 +171,7 @@ Interfaces require both connected variables to use the same grid representation,
 
 ## Supported conditions
 
-The conditions each discretizer supports are declared by `PDEBase.supported_conditions`, and the tables below are rendered from those declarations.
+The conditions each discretizer supports are declared by `PDEBase.supported_conditions`, and the tables below are rendered from those declarations. The `MOLFiniteDifference` table is that of the default scheme: with `HermiteScheme` the declaration differs, in particular interface conditions between different variables are not supported.
 
 ### MOLFiniteDifference
 
