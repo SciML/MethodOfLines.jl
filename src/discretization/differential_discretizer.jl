@@ -21,6 +21,10 @@ struct DifferentialDiscretizer{T, D1, S} <: AbstractDifferentialDiscretizer
     hermitemap::Dict{Differential, HermiteWeightData}
 end
 
+matches_uniform_grid_point(x, ref) = x == ref
+matches_uniform_grid_point(x::AbstractFloat, ref::AbstractFloat) =
+    prevfloat(ref) <= x <= nextfloat(ref)
+
 function PDEBase.construct_differential_discretizer(
         pdesys, s::DiscreteSpace, discretization::MOLFiniteDifference, orders
     )
@@ -61,7 +65,8 @@ function PDEBase.construct_differential_discretizer(
             push!(nonlinlap_outer, Dx => CompleteHalfCenteredDifference(1, approx_order, dx))
         elseif s.grid[x] isa AbstractVector # The nonuniform grid case
             dx = s.grid[x]
-            if dx == range(first(dx), last(dx); length = length(dx))
+            uniform = range(first(dx), last(dx); length = length(dx))
+            if all(matches_uniform_grid_point(node, ref) for (node, ref) in zip(dx, uniform))
                 push!(
                     nonlinlap_outer,
                     Dx => CompleteHalfCenteredDifference(
