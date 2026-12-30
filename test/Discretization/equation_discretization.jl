@@ -5576,9 +5576,9 @@ end
 @testset "Dense stencil weights compare without rendering" begin
     cache = IdDict{SymbolicUtils.BasicSymbolic, Vector{SymbolicUtils.BasicSymbolic}}()
     short_a, short_b = [1.0, 2.0], [0.0, 2.0]
-    long_a = collect(1.0:4096)
+    long_a = collect(2.0:4097)
     long_b = copy(long_a)
-    long_b[1] = 0.0
+    long_b[1] = 10.0
     for (a, b) in ((short_a, short_b), (long_a, long_b))
         MethodOfLines.compare_broadcast_operands(a, b, cache)
     end
@@ -5589,17 +5589,17 @@ end
     @test MethodOfLines.compare_broadcast_operands(long_b, long_a, cache) > 0
     @test MethodOfLines.compare_broadcast_operands(long_a, copy(long_a), cache) == 0
 
-    matrix_a = reshape(collect(1.0:16), 4, 4)
+    matrix_a = reshape(collect(2.0:17), 4, 4)
     matrix_b = copy(matrix_a)
-    matrix_b[1] = 0.0
+    matrix_b[1] = 10.0
     @test MethodOfLines.compare_broadcast_operands(matrix_a, matrix_b, cache) < 0
     @test MethodOfLines.compare_broadcast_operands(matrix_b, matrix_a, cache) > 0
 
     @variables u[1:2]
     left = broadcast(*, [1.0, 2.0], u[1:2])
     right = broadcast(*, [0.0, 2.0], u[1:2])
-    expr = broadcast(+, left, right)
-    canonical = MethodOfLines.array_noinline_broadcasts(Symbolics.unwrap(expr))
+    expr = Symbolics.unwrap(broadcast(+, left, right))
+    canonical = MethodOfLines.array_noinline_broadcasts(expr)
     reversed = MethodOfLines.array_noinline_broadcasts(Symbolics.unwrap(broadcast(+, right, left)))
     @test isequal(canonical, reversed)
     input = map(
