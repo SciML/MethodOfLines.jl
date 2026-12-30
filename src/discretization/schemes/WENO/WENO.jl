@@ -126,6 +126,16 @@ function weno_left_face(sample, i, n, epsilon)
     return first(weno_uniform_faces(ntuple(j -> sample(i + j - 3), 5), epsilon))
 end
 
+function weno_product_difference(taps, i, n, epsilon, reflected)
+    sample(k) = taps[k + 4 - i]
+    if reflected
+        reflect(k) = sample(n + 1 - k)
+        j = n + 1 - i
+        return weno_left_face(reflect, j - 1, n, epsilon) - weno_left_face(reflect, j, n, epsilon)
+    end
+    return weno_left_face(sample, i, n, epsilon) - weno_left_face(sample, i - 1, n, epsilon)
+end
+
 # Keep the stencil a scalar call so slice lowering broadcasts it without expanding
 # the four WENO face expressions into every equation of the boundary frame.
 @noinline function weno_product_stencil(
@@ -133,19 +143,30 @@ end
         u1, u2, u3, u4, u5, u6, u7
     )
     taps = (u1, u2, u3, u4, u5, u6, u7)
-    sample(k) = taps[k + 4 - i]
-    if orientation * coefficient < 0
-        reflected(k) = sample(n + 1 - k)
-        j = n + 1 - i
-        return coefficient * (
-            weno_left_face(reflected, j - 1, n, epsilon) -
-                weno_left_face(reflected, j, n, epsilon)
-        ) / dx
-    end
-    return coefficient * (
-        weno_left_face(sample, i, n, epsilon) -
-            weno_left_face(sample, i - 1, n, epsilon)
-    ) / dx
+    return coefficient * weno_product_difference(taps, i, n, epsilon, orientation * coefficient < 0) / dx
+end
+
+Symbolics.@register_derivative weno_product_stencil(args...) I begin
+    Nargs == 13 || return nothing
+    I in (2, 3, 4) && return nothing
+    orientation, i, n = unwrap_const(args[2]), unwrap_const(args[3]), unwrap_const(args[4])
+    orientation isa Int && i isa Int && n isa Int || return nothing
+
+    # Clipped wall taps can refer to the same state. Differentiate one argument
+    # at a time so Symbolics applies the chain rule to each occurrence.
+    slot = Symbolics.variable(gensym(:weno_arg))
+    coefficient = I == 1 ? slot : Num(args[1])
+    dx = I == 5 ? slot : Num(args[5])
+    epsilon = I == 6 ? slot : Num(args[6])
+    taps = ntuple(k -> k + 6 == I ? slot : Num(args[k + 6]), 7)
+    forward = coefficient * weno_product_difference(taps, i, n, epsilon, false) / dx
+    backward = coefficient * weno_product_difference(taps, i, n, epsilon, true) / dx
+    derivative = ifelse(
+        orientation * Num(args[1]) < 0,
+        Symbolics.derivative(backward, slot),
+        Symbolics.derivative(forward, slot)
+    )
+    return Symbolics.unwrap(substitute(derivative, Dict(slot => Num(args[I]))))
 end
 
 SymbolicUtils.promote_symtype(::typeof(weno_product_stencil), ::Vararg{Type, 13}) = Real
@@ -174,17 +195,27 @@ end
 weno_product_matches(pde, s, u, bcmap, scheme) = ()
 
 # Match additive terms ±a*Dx(u) with a co-located field a and a unit time derivative.
-function weno_product_matches(pde, s, u, bcmap, ::FunctionalScheme{typeof(weno_f)})
+function weno_product_matches(pde, s, u, bcmap, scheme::FunctionalScheme{typeof(weno_f)})
     matches = WENOProductMatch{typeof(u)}[]
     get_grid_type(s) <: CenterAlignedGrid && s.time !== nothing || return matches
+    # A custom FunctionalScheme can share the interior callable.
+    scheme.interior_points == scheme.boundary_points == 5 && scheme.is_nonuniform &&
+        length(scheme.ps) == 1 && scheme.lower isa _WENOBoundaryVec &&
+        scheme.upper isa _WENOBoundaryVec && length(scheme.lower) == length(scheme.upper) == 2 &&
+        scheme.lower[1] isa WENONonUniformBoundary{1} && scheme.lower[2] isa WENONonUniformBoundary{2} &&
+        scheme.upper[1] isa WENONonUniformBoundary{5} && scheme.upper[2] isa WENONonUniformBoundary{4} ||
+        return matches
     axes = ivs(u, s)
     isempty(axes) && return matches
     all(x -> centered_weno_dirichlet_axis(s, u, x, bcmap), axes) || return matches
     dt = Differential(s.time)(Num(u))
-    timecoef, _, linear = Symbolics.linear_expansion(Num(pde.lhs - pde.rhs), dt)
+    timecoef, rest, linear = Symbolics.linear_expansion(Num(pde.lhs - pde.rhs), dt)
     linear || return matches
     timecoef = Symbolics.value(timecoef)
     (timecoef isa Real && abs(timecoef) == 1) || return matches
+    # Eliminating a coupled time derivative can reverse the wind of this row.
+    SymbolicUtils.query(Base.Fix2(_is_time_derivative, safe_unwrap(s.time)), safe_unwrap(rest)) &&
+        return matches
 
     additive_terms(side) = iscall(side) && operation(side) === (+) ? arguments(side) : (side,)
     lhs, rhs = additive_terms(pde.lhs), additive_terms(pde.rhs)
