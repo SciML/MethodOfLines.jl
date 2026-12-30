@@ -138,6 +138,7 @@ function PDEBase.discretize_equation!(
         eqvar, bcmap, depvars, s::DiscreteSpace, derivweights, indexmap,
         discretization::MOLFiniteDifference
     )
+    products = weno_product_matches(pde, s, eqvar, bcmap, derivweights.advection_scheme)
     nbceqs0 = length(disc_state.bceqs)
     # Boundary handling is shared with the pointwise fallback.
     boundaryvalfuncs = generate_boundary_val_funcs(
@@ -196,7 +197,7 @@ function PDEBase.discretize_equation!(
         try
             discretize_equation_array_form(
                 pde, interior, s, depvars, derivweights, bcmap,
-                eqvar, indexmap, boundaryvalfuncs
+                eqvar, indexmap, boundaryvalfuncs; products
             )
         catch e
             e isa InterruptException && rethrow(e)
@@ -211,7 +212,8 @@ function PDEBase.discretize_equation!(
                 map(interior) do II
                     discretize_equation_at_point(
                         II, s, depvars, pde, derivweights, bcmap,
-                        eqvar, indexmap, boundaryvalfuncs
+                        eqvar, indexmap, boundaryvalfuncs;
+                        extra_rules = weno_product_point_rules(products, s, eqvar, II, derivweights.advection_scheme)
                     )
                 end
             )
@@ -241,7 +243,7 @@ stencils differ from the translation-invariant interior stencil. Throws
 """
 function discretize_equation_array_form(
         pde, interior, s, depvars, derivweights, bcmap,
-        eqvar, indexmap, boundaryvalfuncs
+        eqvar, indexmap, boundaryvalfuncs; products = ()
     )
     isstag = get_grid_type(s) <: StaggeredGrid
     # Stationary: PDEBase emits `0 ~ residual`; Symbolics rejects scalar ~ array.
@@ -314,7 +316,7 @@ function discretize_equation_array_form(
     ishermite && array_hermite_mixed_orders!(mixedorders, pde, s, slicevars, derivweights)
     bands, clean = array_bands(
         interior, s, args, pdeorders, derivweights, indexmap, periodic, nllap_orders,
-        sph_orders, mixedorders, layered
+        sph_orders, mixedorders, layered; products
     )
     any(isempty, bands) && throw(ArrayFormFallback("empty core region"))
     N = length(args)
@@ -351,8 +353,9 @@ function discretize_equation_array_form(
         ranges = Dict(j => II[j]:II[j] for j in 1:N)
         eq = discretize_equation_at_point(
             II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs;
-            extra_rules = array_point_boundary_derivative_rules(
-                pde, s, ranges, indexmap, derivweights, periodic, bcmap
+            extra_rules = vcat(
+                array_point_boundary_derivative_rules(pde, s, ranges, indexmap, derivweights, periodic, bcmap),
+                weno_product_point_rules(products, s, eqvar, II, derivweights.advection_scheme)
             )
         )
         return array_substitute_boundary_values(
@@ -369,7 +372,7 @@ function discretize_equation_array_form(
         array_core_equation(
             pde, Dict(j => rs[j] for j in 1:N), s, slicevars, derivweights,
             args, pdeorders, indexmap, terms, periodic, nllap_matches, sph_matches,
-            mixedterms, bcmap, depvars; eqvar
+            mixedterms, bcmap, depvars; eqvar, products
         )
     end
     frame = setdiff(vec(collect(interior)), vec(collect(core)))
@@ -585,7 +588,7 @@ range). `depvars` are the sliceable fields; `allvars` includes rank-dropping int
 function array_core_equation(
         pde, ranges, s, depvars, derivweights, args, pdeorders, indexmap, terms,
         periodic, nllap_matches, sph_matches, mixedterms, bcmap, allvars = depvars;
-        eqvar
+        eqvar, products = ()
     )
     N = length(args)
     # Deriv rules before bare bvals and time-literals, both before field rules.
@@ -661,6 +664,7 @@ function array_core_equation(
     # Integrals sit with the other operators, before the bare-variable rules.
     ctx = ArrayifyContext(
         vcat(
+            weno_product_array_rules(products, s, eqvar, ranges, indexmap, derivweights.advection_scheme),
             bvalrules, mixedrules, windrules, advrules, nllaprules, sphrules,
             intrules, derivrules, varrules, gridrules
         ),
@@ -898,7 +902,7 @@ select — at first order and `approx_order` 4/6 this is the original mixed firs
 """
 function array_bands(
         interior, s, args, pdeorders, derivweights, indexmap, periodic,
-        nllap_orders, sph_orders, mixedorders, layered
+        nllap_orders, sph_orders, mixedorders, layered; products = ()
     )
     N = length(args)
     bands = [UnitRange{Int}[] for _ in 1:N]
@@ -915,6 +919,10 @@ function array_bands(
         mintap, maxtap = array_tap_extents(
             x, Dict(x => hardorders), derivweights, get_grid_type(s), mixedorders
         )
+        if any(m -> isequal(m.x, x), products)
+            mintap = min(mintap, -3)
+            maxtap = max(maxtap, 3)
+        end
         nl = if haskey(nllap_orders, x)
             c = array_nonlinlap_constraints(
                 x, n, derivweights, sort(collect(nllap_orders[x]))

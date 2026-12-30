@@ -3,6 +3,8 @@
 # Unsupported patterns fall back to pointwise equations automatically.
 
 using MethodOfLines, ModelingToolkit, OrdinaryDiffEq, DomainSets, Symbolics
+using LinearAlgebra: UniformScaling, eigvals
+import ForwardDiff
 using SciMLBase
 using SciMLBase: successful_retcode
 using OrdinaryDiffEqRosenbrock: Rodas4
@@ -2057,6 +2059,178 @@ end
     )
     @test sol_arr.retcode == SciMLBase.ReturnCode.Success
     @test narrayeqs_interior(sys_arr) == 1
+end
+
+@testset "Wall-adjacent WENO products for both winds" begin
+    @parameters t x
+    @variables u(..)
+    U = u(t, x)
+    Dt, Dx = Differential.((t, x))
+    viscosity, speed, amplitude, tmax = 0.0125, 0.75, 0.25, 0.3
+    domains = [t ∈ Interval(0.0, tmax), x ∈ Interval(0.0, 1.0)]
+
+    for wind in (-1, 1)
+        exact(t, x) = speed - amplitude * tanh(amplitude * (wind * (x - 0.5) - speed * t) / (2 * viscosity))
+        # The same traveling profile is reflected when the product changes sign.
+        eq = Dt(U) ~ -wind * U * Dx(U) + viscosity * Dx(Dx(U))
+        bcs = [u(0, x) ~ exact(0, x), u(t, 0) ~ exact(t, 0), u(t, 1) ~ exact(t, 1)]
+        @named pdesys = PDESystem(eq, bcs, domains, [t, x], [U])
+        errors = map((7, 17, 33)) do n
+            disc = MOLFiniteDifference([x => 1 / (n - 1)], t; advection_scheme = WENOScheme())
+            sys, span = symbolic_discretize(pdesys, disc)
+            # At seven points the seven-tap core is one point, so every equation
+            # is discretized pointwise. Finer grids also exercise the slice core.
+            @test narrayeqs_interior(sys) == (n == 7 ? 0 : 1)
+            prob = ODEProblem(mtkcompile(sys), nothing, span)
+            @test length(prob.u0) == n - 2
+            sol = solve(prob, Rodas4(); abstol = 1.0e-10, reltol = 1.0e-10, save_everystep = false)
+            @test successful_retcode(sol)
+            @test last(sol.t) == tmax
+            return maximum(abs, sol[U][end, :] .- exact.(tmax, sol[Num(x)]))
+        end
+        @test errors[3] < errors[2] / 2
+        @test errors[3] < 0.005
+    end
+end
+
+@testset "WENO products with an unmatched first derivative keep their padding" begin
+    @parameters t x
+    @variables u(..)
+    Dt, Dx = Differential.((t, x))
+    U = u(t, x)
+    eq = Dt(U) ~ -U * Dx(U) - x * Dx(U)
+    bcs = [u(0, x) ~ x, u(t, 0) ~ 0.0, u(t, 1) ~ 1.0]
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+    @named pdesys = PDESystem(eq, bcs, domains, [t, x], [U])
+    n = 11
+    disc = MOLFiniteDifference([x => 1 / (n - 1)], t; advection_scheme = WENOScheme())
+    sys, span = symbolic_discretize(pdesys, disc)
+    @test narrayeqs_interior(sys) == 1
+    @test length(ODEProblem(mtkcompile(sys), nothing, span).u0) == n - 4
+end
+
+@testset "Uniform WENO coupled Burgers products preserve the array core" begin
+    @parameters t x y
+    @variables u(..) v(..)
+    Dt, Dx, Dy = Differential.((t, x, y))
+    U, V = u(t, x, y), v(t, x, y)
+    reynolds = 80.0
+    eqs = [
+        Dt(w) + U * Dx(w) + V * Dy(w) ~ (Dx(Dx(w)) + Dy(Dy(w))) / reynolds
+            for w in (U, V)
+    ]
+    domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    for wind in (-1, 1)
+        profile(t, x, y) = 1 / (4 * (1 + exp(reynolds * (-t + 4 * wind * (y - x)) / 32)))
+        exact_u(t, x, y) = wind * (0.75 - profile(t, x, y))
+        exact_v(t, x, y) = wind * (0.75 + profile(t, x, y))
+        bcs = reduce(
+            vcat, map(((u, exact_u), (v, exact_v))) do (w, exact)
+                [
+                    w(0, x, y) ~ exact(0, x, y),
+                    w(t, 0, y) ~ exact(t, 0, y), w(t, 1, y) ~ exact(t, 1, y),
+                    w(t, x, 0) ~ exact(t, x, 0), w(t, x, 1) ~ exact(t, x, 1),
+                ]
+            end
+        )
+        @named pdesys = PDESystem(eqs, bcs, domains, [t, x, y], [U, V])
+        errors = map((10, 19)) do n
+            dx = 1 / (n - 1)
+            disc = MOLFiniteDifference([x => dx, y => dx], t; advection_scheme = WENOScheme())
+            sys, span = symbolic_discretize(pdesys, disc)
+            @test narrayeqs_interior(sys) == 2
+            prob = ODEProblem(mtkcompile(sys), nothing, span)
+            @test length(prob.u0) == 2 * (n - 2)^2
+            sol = solve(prob, FBDF(); abstol = 1.0e-9, reltol = 1.0e-9, save_everystep = false)
+            @test successful_retcode(sol)
+            @test last(sol.t) == 1.0
+            # The separately tracked corner values are outside these stencils.
+            return maximum(((U, exact_u), (V, exact_v))) do (w, exact)
+                expected = [exact(1.0, a, b) for a in sol[Num(x)][2:(end - 1)], b in sol[Num(y)][2:(end - 1)]]
+                return maximum(abs, sol[w][end, 2:(end - 1), 2:(end - 1)] .- expected)
+            end
+        end
+        @test errors[1] < 0.01
+        @test errors[2] < errors[1] / 4
+    end
+end
+
+@testset "Custom WENO interior keeps the functional scheme walls" begin
+    @parameters t x epsilon = 1.0e-6
+    @variables u(..)
+    Dt, Dx = Differential.((t, x))
+    U = u(t, x)
+    eq = Dt(U) ~ -U * Dx(U)
+    bcs = [u(0, x) ~ 1 + x^2, u(t, 0) ~ 1.0, u(t, 1) ~ 2.0]
+    domains = [t ∈ Interval(0.0, 0.01), x ∈ Interval(0.0, 1.0)]
+    stock = WENOScheme()
+    forward(u, p, t, x, h) = (u[3] - u[2]) / h
+    backward(u, p, t, x, h) = (u[end - 1] - u[end - 2]) / h
+    for scheme_parameters in ([1.0e-6], Float64[])
+        parameters = isempty(scheme_parameters) ? [epsilon] : Num[]
+        @named pdesys = PDESystem(eq, bcs, domains, [t, x], [U], parameters)
+        scheme = FunctionalScheme{5, 5}(
+            stock.interior, [nothing, forward], [nothing, backward], false, scheme_parameters
+        )
+        disc = MOLFiniteDifference([x => 0.1], t; advection_scheme = scheme)
+        sys, span = symbolic_discretize(pdesys, disc)
+        prob = ODEProblem(mtkcompile(sys), nothing, span)
+        i = findfirst(≈(1.01), prob.u0)
+        @test i !== nothing
+        @test prob.f(prob.u0, prob.p, 0.0)[i] ≈ -1.01 * (1.04 - 1.01) / 0.1
+    end
+
+    @named pdesys = PDESystem(eq, bcs, domains, [t, x], [U])
+    asymmetric = FunctionalScheme{5, 5}(
+        stock.interior, [nothing, nothing, forward], [nothing, backward], false, stock.ps
+    )
+    disc = MOLFiniteDifference([x => 0.1], t; advection_scheme = asymmetric)
+    @test_throws AssertionError symbolic_discretize(pdesys, disc)
+end
+
+@testset "Coupled time derivatives keep the original WENO discretization in either equation order" begin
+    @parameters t x
+    @variables u(..) v(..)
+    Dt, Dx = Differential.((t, x))
+    U, V = u(t, x), v(t, x)
+    eqs = [Dt(U) + 2Dt(V) - V * Dx(U) ~ 0, Dt(V) + 2Dt(U) ~ 0]
+    bcs = [
+        u(0, x) ~ 0.0, u(t, 0) ~ 0.0, u(t, 1) ~ 0.0,
+        v(0, x) ~ 1.0, v(t, 0) ~ 1.0, v(t, 1) ~ 1.0,
+    ]
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+    disc = MOLFiniteDifference([x => 1 / 16], t; advection_scheme = WENOScheme())
+    for equations in (eqs, reverse(eqs))
+        @named pdesys = PDESystem(equations, bcs, domains, [t, x], [U, V])
+        sys, span = symbolic_discretize(pdesys, disc)
+        prob = ODEProblem(mtkcompile(sys), nothing, span)
+        jac = ForwardDiff.jacobian(u -> prob.f(u, prob.p, 0.0), prob.u0)
+        mass = prob.f.mass_matrix
+        mass_matrix = mass isa UniformScaling ? Matrix(mass, size(jac)...) : Matrix(mass)
+        values = eigvals(jac, mass_matrix)
+        @test maximum(real, filter(isfinite, values)) < 1.0e-10
+    end
+end
+
+@testset "Centered WENO products have a generated Jacobian" begin
+    @parameters t x
+    @variables u(..)
+    Dt, Dx = Differential.((t, x))
+    U = u(t, x)
+    for wind in (-1, 1), n in (7, 12)
+        eq = Dt(U) ~ -wind * U * Dx(U) + 0.03 * Dx(Dx(U))
+        exact(x) = 1 + x + x^2
+        bcs = [u(0, x) ~ exact(x), u(t, 0) ~ exact(0), u(t, 1) ~ exact(1)]
+        domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+        @named pdesys = PDESystem(eq, bcs, domains, [t, x], [U])
+        disc = MOLFiniteDifference([x => 1 / (n - 1)], t; advection_scheme = WENOScheme())
+        sys, span = symbolic_discretize(pdesys, disc)
+        prob = ODEProblem(mtkcompile(sys), nothing, span; jac = true)
+        expected = ForwardDiff.jacobian(u -> prob.f(u, prob.p, 0.0), prob.u0)
+        actual = similar(expected)
+        prob.f.jac(actual, prob.u0, prob.p, 0.0)
+        @test actual ≈ expected
+    end
 end
 
 @testset "Stationary systems still produce a NonlinearProblem" begin
