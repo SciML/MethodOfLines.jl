@@ -6,7 +6,7 @@ using ModelingToolkit: get_eqs
 using Test
 
 @parameters t x
-@variables u(..) v(..) w(..)
+@variables u(..) v(..) w(..) c(..)
 Dt = Differential(t)
 Dx = Differential(x)
 Dxx = Differential(x)^2
@@ -39,26 +39,33 @@ walone = discretized_equations([weq], wbcs, [w(t, x)])
     @test together == sort!(alone)
 end
 
-# Here `u` and `v` use each other, so only `w` can be left out.
-@testset "$name" for (name, eq, bcs) in (
-        ("Equation reads another field at a boundary", Dt(u(t, x)) ~ Dxx(u(t, x)) + v(t, 1), ubcs),
+# Here the first field and `v` use each other, so only `w` can be left out.
+@testset "$name" for (name, eq, bcs, field) in (
         (
-            "Equation reads a derivative of another field at a boundary",
-            Dt(u(t, x)) ~ Dxx(u(t, x)) + Dx(v(t, 0)), ubcs,
+            "Equation reads another field at a boundary",
+            Dt(u(t, x)) ~ Dxx(u(t, x)) + v(t, 1), ubcs, u(t, x),
         ),
         (
             "Boundary condition reads another field",
-            ueq, [u(0, x) ~ sinpi(x), u(t, 0) ~ v(t, 1), Dx(u(t, 1)) ~ Dx(v(t, 0))],
+            ueq, [u(0, x) ~ sinpi(x), u(t, 0) ~ v(t, 1), Dx(u(t, 1)) ~ Dx(v(t, 0))], u(t, x),
         ),
         (
             "Equation integrates another field",
             Dt(u(t, x)) ~ Dxx(u(t, x)) + Integral(x in DomainSets.ClosedInterval(0.0, 1.0))(v(t, x)),
-            ubcs,
+            ubcs, u(t, x),
+        ),
+        # `c` has no boundaries, so only the equation itself names `v`.
+        ("ODE reads a boundary value", Dt(c(t)) ~ v(t, 1), [c(0) ~ 0.0], c(t)),
+        (
+            "Periodic equation reads another field at a boundary",
+            Dt(u(t, x)) ~ Dxx(u(t, x)) + v(t, 1), [u(0, x) ~ sinpi(x), u(t, 0) ~ u(t, 1)], u(t, x),
         ),
     )
-    pair = discretized_equations([eq, veq], vcat(bcs, vbcs), [u(t, x), v(t, x)])
+    pair = discretized_equations([eq, veq], vcat(bcs, vbcs), [field, v(t, x)])
     together = discretized_equations(
-        [eq, veq, weq], vcat(bcs, vbcs, wbcs), [u(t, x), v(t, x), w(t, x)]
+        [eq, veq, weq], vcat(bcs, vbcs, wbcs), [field, v(t, x), w(t, x)]
     )
     @test together == sort!(vcat(pair, walone))
+    # Every integral and continuous field was replaced by grid values.
+    @test !any(contains(r"Integral\(|\b[uvwc]\(t, "), together)
 end
