@@ -5864,3 +5864,18 @@ bc_closure_allocations(f::F, II) where {F} = @allocated f(II)
     f2, direct2, _ = closures(heat2, hdisc, [x, y])
     @test length(f2(CartesianIndex(3, 3))) > length(direct2(CartesianIndex(3, 3)))
 end
+
+mol_broadcast_bytes(a, u) = @allocated MethodOfLines.mol_broadcast(+, a, u, u, u, u, u)
+# `@noinline`, or Julia 1.11 elides part of the unused array and undercounts the bound.
+@noinline fresh_similar(u) = similar(u)
+similar_bytes(u) = @allocated fresh_similar(u)
+
+# The generated residual calls `mol_broadcast` for every slice operation, so a run-time
+# dispatch inside it is paid on every residual call.
+@testset "mol_broadcast dispatches statically" begin
+    u = collect(range(0.0, 1.0; length = 64))
+    @test MethodOfLines.mol_broadcast(+, 1.0, u, u, u, u, u) ==
+        broadcast(+, 1.0, u, u, u, u, u)
+    mol_broadcast_bytes(1.0, u)
+    @test minimum(_ -> mol_broadcast_bytes(1.0, u), 1:5) <= similar_bytes(u)
+end
