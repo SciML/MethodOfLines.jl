@@ -138,6 +138,7 @@ function PDEBase.discretize_equation!(
         eqvar, bcmap, depvars, s::DiscreteSpace, derivweights, indexmap,
         discretization::MOLFiniteDifference
     )
+    products = weno_product_matches(pde, s, eqvar, bcmap, derivweights.advection_scheme)
     nbceqs0 = length(disc_state.bceqs)
     # Boundary handling is shared with the pointwise fallback.
     boundaryvalfuncs = generate_boundary_val_funcs(
@@ -196,7 +197,7 @@ function PDEBase.discretize_equation!(
         try
             discretize_equation_array_form(
                 pde, interior, s, depvars, derivweights, bcmap,
-                eqvar, indexmap, boundaryvalfuncs
+                eqvar, indexmap, boundaryvalfuncs; products
             )
         catch e
             e isa InterruptException && rethrow(e)
@@ -211,7 +212,8 @@ function PDEBase.discretize_equation!(
                 map(interior) do II
                     discretize_equation_at_point(
                         II, s, depvars, pde, derivweights, bcmap,
-                        eqvar, indexmap, boundaryvalfuncs
+                        eqvar, indexmap, boundaryvalfuncs;
+                        extra_rules = weno_product_point_rules(products, s, eqvar, II, derivweights.advection_scheme)
                     )
                 end
             )
@@ -241,7 +243,7 @@ stencils differ from the translation-invariant interior stencil. Throws
 """
 function discretize_equation_array_form(
         pde, interior, s, depvars, derivweights, bcmap,
-        eqvar, indexmap, boundaryvalfuncs
+        eqvar, indexmap, boundaryvalfuncs; products = ()
     )
     isstag = get_grid_type(s) <: StaggeredGrid
     # Stationary: PDEBase emits `0 ~ residual`; Symbolics rejects scalar ~ array.
@@ -279,6 +281,7 @@ function discretize_equation_array_form(
     nllap_orders = Dict()
     sph_matches = SphericalMatch[]
     sph_orders = Dict()
+    layered = false
     if !isstag
         nllap_matches = match_nonlinlap_terms(terms, s, depvars)
         for m in nllap_matches
@@ -292,13 +295,28 @@ function discretize_equation_array_form(
             orders = Set(nonlinlap_coeff_orders(m, depvars, derivweights))
             sph_orders[m.x] = union(get(sph_orders, m.x, Set{Int}()), orders)
         end
+        # A second or higher derivative inside a coefficient is centered or half-offset in the
+        # pointwise scheme depending on the direction, so there the boundary layers stay
+        # pointwise.
+        layered = !isempty(nllap_matches) && all(isempty, values(nllap_orders))
+        # The matched laplacians are replaced whole, so the operators `d_orders` reports for
+        # their nested derivatives are never applied and must not narrow the bands. Each
+        # gets its own placeholder: a number could cancel the terms around it.
+        if layered
+            matched = Dict(
+                m.term => Symbolics.variable(Symbol("##mol_nllap"), i)
+                    for (i, m) in enumerate(nllap_matches)
+            )
+            rest = pde_substitute(pde.lhs, matched) => pde_substitute(pde.rhs, matched)
+            pdeorders = Dict(x => d_orders(x, [rest]) for x in args)
+        end
     end
     mixedterms = isstag ? [] : array_mixed_terms(pde, slicevars, args, pdeorders, s)
     mixedorders = mixed_orders_by_direction(mixedterms)
     ishermite && array_hermite_mixed_orders!(mixedorders, pde, s, slicevars, derivweights)
     bands, clean = array_bands(
         interior, s, args, pdeorders, derivweights, indexmap, periodic, nllap_orders,
-        sph_orders, mixedorders
+        sph_orders, mixedorders, layered; products
     )
     any(isempty, bands) && throw(ArrayFormFallback("empty core region"))
     N = length(args)
@@ -335,8 +353,9 @@ function discretize_equation_array_form(
         ranges = Dict(j => II[j]:II[j] for j in 1:N)
         eq = discretize_equation_at_point(
             II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs;
-            extra_rules = array_point_boundary_derivative_rules(
-                pde, s, ranges, indexmap, derivweights, periodic, bcmap
+            extra_rules = vcat(
+                array_point_boundary_derivative_rules(pde, s, ranges, indexmap, derivweights, periodic, bcmap),
+                weno_product_point_rules(products, s, eqvar, II, derivweights.advection_scheme)
             )
         )
         return array_substitute_boundary_values(
@@ -353,7 +372,7 @@ function discretize_equation_array_form(
         array_core_equation(
             pde, Dict(j => rs[j] for j in 1:N), s, slicevars, derivweights,
             args, pdeorders, indexmap, terms, periodic, nllap_matches, sph_matches,
-            mixedterms, bcmap, depvars; eqvar
+            mixedterms, bcmap, depvars; eqvar, products
         )
     end
     frame = setdiff(vec(collect(interior)), vec(collect(core)))
@@ -546,6 +565,7 @@ function array_translate_key(eq, x, arrays)
         op = operation(ex)
         parts = UInt[structure(a) for a in args]
         (op === (+) || op === (*)) && sort!(parts)
+        is_callable_object(op) && return hash(parts, objectid(op))
         return hash(parts, hash(op isa Function ? op : string(op)))
     end
     return hash(structure(eq.rhs), structure(eq.lhs)), base
@@ -569,7 +589,7 @@ range). `depvars` are the sliceable fields; `allvars` includes rank-dropping int
 function array_core_equation(
         pde, ranges, s, depvars, derivweights, args, pdeorders, indexmap, terms,
         periodic, nllap_matches, sph_matches, mixedterms, bcmap, allvars = depvars;
-        eqvar
+        eqvar, products = ()
     )
     N = length(args)
     # Deriv rules before bare bvals and time-literals, both before field rules.
@@ -645,6 +665,7 @@ function array_core_equation(
     # Integrals sit with the other operators, before the bare-variable rules.
     ctx = ArrayifyContext(
         vcat(
+            weno_product_array_rules(products, s, eqvar, ranges, indexmap, derivweights.advection_scheme),
             bvalrules, mixedrules, windrules, advrules, nllaprules, sphrules,
             intrules, derivrules, varrules, gridrules
         ),
@@ -858,6 +879,9 @@ In a direction with no interface boundaries this is the single subbox of the int
 which every derivative resolves to the translation-invariant interior stencil, mirroring
 the branch conditions in `central_difference_weights_and_stencil` and
 `_upwind_difference`; interior points outside it — the frame — are discretized pointwise.
+With `layered`, points left out only because a nonlinear laplacian or a centered difference
+takes a boundary stencil there become one-index ranges instead: with a coefficient varying
+over the grid, no two equations of a pointwise frame are translates of each other.
 
 A wrapping end — self-periodic or two-domain — has no such boundary branch: the interior
 stencil applies through that end, but for points within a stencil of the seam some taps
@@ -879,7 +903,7 @@ select — at first order and `approx_order` 4/6 this is the original mixed firs
 """
 function array_bands(
         interior, s, args, pdeorders, derivweights, indexmap, periodic,
-        nllap_orders, sph_orders, mixedorders
+        nllap_orders, sph_orders, mixedorders, layered; products = ()
     )
     N = length(args)
     bands = [UnitRange{Int}[] for _ in 1:N]
@@ -889,15 +913,25 @@ function array_bands(
         lo = first(interior)[j]
         hi = last(interior)[j]
         n = length(s, x)
+        orders = pdeorders[x]
+        layerorders = layered && !(derivweights.advection_scheme isa HermiteScheme) ?
+            filter(iseven, orders) : Int[]
+        hardorders = setdiff(orders, layerorders)
         mintap, maxtap = array_tap_extents(
-            x, pdeorders, derivweights, get_grid_type(s), mixedorders
+            x, Dict(x => hardorders), derivweights, get_grid_type(s), mixedorders
         )
+        if any(m -> isequal(m.x, x), products)
+            mintap = min(mintap, -3)
+            maxtap = max(maxtap, 3)
+        end
         nl = if haskey(nllap_orders, x)
             c = array_nonlinlap_constraints(
                 x, n, derivweights, sort(collect(nllap_orders[x]))
             )
-            mintap = min(mintap, c[3])
-            maxtap = max(maxtap, c[4])
+            if !layered
+                mintap = min(mintap, c[3])
+                maxtap = max(maxtap, c[4])
+            end
             c
         else
             nothing
@@ -929,7 +963,7 @@ function array_bands(
         if wupper === nothing
             hi = min(hi, n - maxtap)
         end
-        for d in pdeorders[x]
+        for d in hardorders
             if get_grid_type(s) <: StaggeredGrid
                 bpc = derivweights.map[Differential(x)^d].boundary_point_count
                 wlower === nothing && (lo = max(lo, bpc + 1))
@@ -963,7 +997,7 @@ function array_bands(
                 wupper === nothing && (hi = min(hi, n - bpc))
             end
         end
-        if nl !== nothing
+        if nl !== nothing && !layered
             wlower === nothing && (lo = max(lo, nl[1]))
             wupper === nothing && (hi = min(hi, nl[2]))
         end
@@ -984,21 +1018,34 @@ function array_bands(
                 )
             )
         end
-        if wlower === nothing && wupper === nothing
-            lo > hi && return bands, clean
-            bands[j] = [lo:hi]
-            clean[j] = 1
-            continue
-        end
         lo > hi && return bands, clean
-        wraps(i) = (wlower !== nothing && i + mintap <= 1) ||
-            (wupper !== nothing && i + maxtap > n)
+        layerlo, layerhi, lowtap, hightap = layered && nl !== nothing ?
+            nl : (lo, hi, 0, 0)
+        # Two-argument `min`/`max` only: these are not inferred, and a package adding a varargs
+        # method would invalidate the precompiled band code.
+        for d in layerorders
+            D = derivweights.map[Differential(x)^d]
+            layerlo = max(layerlo, D.boundary_point_count + 1)
+            layerhi = min(layerhi, n - D.boundary_point_count)
+            taps = half_range(D.stencil_length)
+            lowtap = min(lowtap, first(taps))
+            hightap = max(hightap, last(taps))
+        end
+        # Points where some layered operator takes a boundary stencil or some tap wraps.
+        single(i) = (
+            wlower === nothing ? i < max(layerlo, 1 - lowtap) :
+                i + min(mintap, lowtap) <= 1
+        ) ||
+            (
+            wupper === nothing ? i > min(layerhi, n - hightap) :
+                i + max(maxtap, hightap) > n
+        )
         lastlow = lo - 1
-        while lastlow < hi && wraps(lastlow + 1)
+        while lastlow < hi && single(lastlow + 1)
             lastlow += 1
         end
         firsthigh = hi + 1
-        while firsthigh > lastlow + 1 && wraps(firsthigh - 1)
+        while firsthigh > lastlow + 1 && single(firsthigh - 1)
             firsthigh -= 1
         end
         bands[j] = [i:i for i in lo:lastlow]
@@ -2118,7 +2165,7 @@ function array_interior_stencil(Dop, rng, j, N)
 end
 
 """
-Array form of `central_difference` on the core region for the even order derivative
+Array form of `central_difference` on one box for the even order derivative
 `(Differential(x)^d)(u)`.
 """
 function array_central_difference(Dop, s, u, x, d, ranges, indexmap, periodic)
@@ -2129,9 +2176,23 @@ function array_central_difference(Dop, s, u, x, d, ranges, indexmap, periodic)
     )
     N = length(ranges)
     j = indexmap[x]
-    weights, taps = array_interior_stencil(Dop, ranges[j], j, N)
+    i, n = first(ranges[j]), length(s, x)
+    wrap = get(periodic, x, (lower = nothing, upper = nothing))
+    # The boundary branches of `central_difference_weights_and_stencil`, reached only by the
+    # one-index layers of `array_bands`. They read their own grid only, where the interior
+    # stencil wraps across an interface.
+    wrapping = nothing
+    weights, taps = if i <= Dop.boundary_point_count && wrap.lower === nothing
+        collect(Dop.low_boundary_coefs[i]), (0:(Dop.boundary_stencil_length - 1)) .+ (1 - i)
+    elseif i > n - Dop.boundary_point_count && wrap.upper === nothing
+        collect(Dop.high_boundary_coefs[n - i + 1]),
+            ((1 - Dop.boundary_stencil_length):0) .+ (n - i)
+    else
+        wrapping = periodic
+        array_interior_stencil(Dop, ranges[j], j, N)
+    end
     slices = [
-        array_slice(u, s, ranges, indexmap; shiftx = x, offset = k, periodic = periodic)
+        array_slice(u, s, ranges, indexmap; shiftx = x, offset = k, periodic = wrapping)
             for k in taps
     ]
     return array_stencil(weights, slices)
@@ -2766,21 +2827,43 @@ function array_nonlinlap_constraints(x, n, derivweights, coeff_orders)
 end
 
 """
-Slice form of the half-offset operator `D` applied to `v` at offset `o` from each core
-point (interior branch of `get_half_offset_weights_and_stencil`). On nonuniform grids
-the weights vary per point, indexed as `stencil_coefs[i + o - boundary_point_count]`.
+Weights and tap offsets of the half-offset operator `D` at half-offset index `i` of a
+direction with `len` points: the branches of `get_half_offset_weights_and_stencil`.
+`wrap` is the direction's entry in `periodic`, or `nothing`. Only the one-index ranges of
+`array_bands` reach a boundary branch.
+"""
+function array_half_offset_branch(D, i, len, wrap)
+    bpc = D.boundary_point_count
+    if i <= bpc && (wrap === nothing || wrap.lower === nothing)
+        return D.low_boundary_coefs[i], (0:(D.boundary_stencil_length - 1)) .+ (1 - i)
+    elseif i > len - bpc && (wrap === nothing || wrap.upper === nothing)
+        return D.high_boundary_coefs[len - i],
+            ((1 - D.boundary_stencil_length):0) .+ (len - i)
+    end
+    return D.dx isa Number ? D.stencil_coefs : D.stencil_coefs[i - bpc], half_offset_taps(D)
+end
+
+"""
+Slice form of the half-offset operator `D` applied to `v` at offset `o` from each point
+of the box. On nonuniform grids the weights vary per point, indexed as `stencil_coefs[i + o - boundary_point_count]`.
 """
 function array_half_offset_stencil(D, v, o, s, x, ranges, indexmap, periodic)
     N = length(ranges)
     j = indexmap[x]
     rng = ranges[j]
     taps = half_offset_taps(D)
+    coefs = nothing
+    if length(rng) == 1
+        coefs, taps = array_half_offset_branch(D, first(rng) + o, length(s, x), get(periodic, x, nothing))
+    end
     slices = [
         array_slice(
             v, s, ranges, indexmap; shiftx = x, offset = o + q, periodic = periodic
         ) for q in taps
     ]
-    weights = if D.dx isa Number
+    weights = if coefs !== nothing
+        collect(coefs)
+    elseif D.dx isa Number
         collect(D.stencil_coefs)
     else
         [
@@ -2794,23 +2877,29 @@ end
 
 """
 Numeric grid values of `x` interpolated to the half-offset point at offset `o`, shaped
-to broadcast along the dimension of `x` (slice form of `map_ivs_to_interpolated`, with
-`_wrapperiodic`-style wrapping).
+to broadcast along the dimension of `x` (slice form of `map_ivs_to_interpolated`).
+Self-periodic taps take the translated coordinate `array_periodic_coord`, matching
+`bcoord` on the pointwise path.
 """
 function array_interp_grid_vals(interp, o, s, x, ranges, indexmap, periodic, N)
     j = indexmap[x]
     rng = ranges[j]
     grid = s.grid[x]
     n = length(s, x)
+    self_periodic = haskey(periodic, x) && !array_wrap_is_twodomain(periodic[x])
+    coord(i) = self_periodic ? array_periodic_coord(grid, i, n) : grid[i]
     taps = half_offset_taps(interp)
-    wrap(i) = if haskey(periodic, x) && !array_wrap_is_twodomain(periodic[x])
-        i <= 1 ? i + n - 1 : (i > n ? i - n + 1 : i)
-    else
-        i
-    end
     getweights(i) = interp.dx isa Number ? interp.stencil_coefs :
         interp.stencil_coefs[i + o - interp.boundary_point_count]
-    vals = [dot(getweights(i), [grid[wrap(i + o + q)] for q in taps]) for i in rng]
+    vals = map(rng) do i
+        face = i + o
+        anchor = self_periodic ? mod1(face, n - 1) : face
+        if length(rng) == 1
+            weights, offsets = array_half_offset_branch(interp, anchor, n, get(periodic, x, nothing))
+            return dot(weights, [coord(anchor + q) for q in offsets])
+        end
+        dot(getweights(i), [coord(anchor + q) for q in taps])
+    end
     N == 1 && return vals
     return reshape(vals, ntuple(k -> k == j ? length(vals) : 1, N))
 end
@@ -2843,8 +2932,16 @@ function array_nonlinear_laplacian(
 
     D_outer = derivweights.halfoffsetmap[2][Differential(x)]
     interp = derivweights.interpmap[x]
-    # Outer derivative is applied at II - 1 (`outerstencil` in the pointwise path).
+    # Outer derivative is applied at II - 1 on the clipped length (`outerstencil` in the
+    # pointwise path).
     outer_taps = half_offset_taps(D_outer) .- 1
+    coefs = nothing
+    if length(rng) == 1
+        coefs, taps = array_half_offset_branch(
+            D_outer, first(rng) - 1, length(s, x) - 1, get(periodic, x, nothing)
+        )
+        outer_taps = taps .- 1
+    end
 
     # Only build rules for orders the coefficient uses: slices are built eagerly and the
     # band only guarantees in-range taps for those operators.
@@ -2882,11 +2979,13 @@ function array_nonlinear_laplacian(
             isequal(y, x) && continue
             push!(rules, safe_unwrap(y) => array_grid_vals(y, s, ranges, indexmap, N))
         end
-        ctx = ArrayifyContext(rules, s.time)
+        ctx = ArrayifyContext(rules, s.time; lazy = true)
         return arrayify(m.expr * Differential(x)(u), ctx)
     end
 
-    outerweights = if D_outer.dx isa Number
+    outerweights = if coefs !== nothing
+        collect(coefs)
+    elseif D_outer.dx isa Number
         collect(D_outer.stencil_coefs)
     else
         # -1: the outer derivative sits at II - 1.
@@ -3070,10 +3169,13 @@ function array_spherical_rules(
     return rules
 end
 
+# `lazy` spells symbolic scalars over grid values as one broadcast, see `array_broadcast_call`.
 struct ArrayifyContext
     rules::Vector{<:Pair}
     time::Any
+    lazy::Bool
 end
+ArrayifyContext(rules, time; lazy = false) = ArrayifyContext(rules, time, lazy)
 
 # symtype falls back to typeof for non-symbolic values, so this covers literal arrays,
 # symbolic arrays and scalars of either kind.
@@ -3084,6 +3186,27 @@ is_symbolic_parameter(x) = ModelingToolkitBase.isparameter(safe_unwrap(x))
 is_array_parameter(x) = is_array_valued(x) && is_symbolic_parameter(x)
 
 is_field_slice(x) = is_array_valued(x) && !is_array_parameter(x)
+
+# An object that can be called, like a table of values from DataInterpolations.
+function is_callable_object(op)
+    return !(
+        op isa Union{Function, Type, SymbolicUtils.BasicSymbolic, SymbolicUtils.Operator, Integral}
+    )
+end
+
+# Whether `op` is called point by point, so that it can be broadcast over slices. Symbolic
+# operators (`Integral`, ...) cannot.
+is_pointwise_call(op) = op isa Function || is_symbolic_parameter(op) || is_callable_object(op)
+
+# Whether `broadcast` takes `x` as one value and does not iterate over it, as over a table.
+function broadcasts_as_value(x)
+    x isa Union{Number, SymbolicUtils.BasicSymbolic} && return true
+    return try
+        Broadcast.broadcastable(x) isa Ref
+    catch
+        false
+    end
+end
 
 function is_field_parameter_call(args)
     return length(args) == 2 && is_field_slice(args[1]) && is_array_parameter(args[2])
@@ -3118,7 +3241,8 @@ end
 # The inputs of a call `f(input, θ)`: `θ` an array parameter kept whole, `input` a field
 # slice or `[u, v, ...]` stacked into a `(k, n...)` array. Scalars (`t`, parameters,
 # time-only dependents, numbers) and lower-dimensional arrays in the literal are
-# broadcast onto the core slice; array parameters are not. `nothing` for any other shape.
+# broadcast onto the core slice, which a column and a row (`[x, y]`) fill together; array
+# parameters are not. `nothing` for any other shape.
 function callable_inputs(args, ctx)
     length(args) == 2 || return nothing
     θ = arrayify(args[2], ctx)
@@ -3128,9 +3252,11 @@ function callable_inputs(args, ctx)
         any(is_array_parameter, elements) && return nothing
         slices = filter(is_field_slice, elements)
         isempty(slices) && return nothing
-        donor = argmax(e -> length(Symbolics.wrap(e)), slices)
-        shape = size(Symbolics.wrap(donor))
+        sizes = map(e -> size(Symbolics.wrap(e)), slices)
+        shape = ntuple(d -> maximum(sz -> get(sz, d, 1), sizes), maximum(length, sizes))
         all(e -> array_broadcasts_onto(e, shape), elements) || return nothing
+        i = findfirst(==(shape), sizes)
+        donor = i === nothing ? zeros(Int, shape) : slices[i]
         stacked = map(elements) do e
             is_field_slice(e) && size(Symbolics.wrap(e)) == shape && return e
             return array_broadcast_onto(e, donor)
@@ -3232,6 +3358,11 @@ inlines every loop into one function that takes hours to compile (JuliaLang/juli
 """
 @noinline mol_broadcast(f, As...) = broadcast(f, As...)
 
+# Branches of two types, like `u` and `0`, would give an array of `Real`, which is slower and
+# which Enzyme cannot differentiate.
+@noinline mol_broadcast(::typeof(ifelse), cond, a, b) = broadcast(promoted_ifelse, cond, a, b)
+promoted_ifelse(cond, a, b) = ifelse(cond, promote(a, b)...)
+
 # Rebuilt (by `substitute`) and scalarized exactly as the `broadcast` it wraps.
 function TermInterface.maketerm(
         ::Type{SymbolicUtils.BasicSymbolic{SymbolicUtils.SymReal}}, ::typeof(mol_broadcast),
@@ -3240,19 +3371,40 @@ function TermInterface.maketerm(
     T = SymbolicUtils.BasicSymbolic{SymbolicUtils.SymReal}
     return array_noinline_broadcasts(TermInterface.maketerm(T, broadcast, args, metadata))
 end
-function SymbolicUtils.scalarization_function(::typeof(mol_broadcast))
-    return SymbolicUtils.scalarization_function(broadcast)
+SymbolicUtils.scalarization_function(::typeof(mol_broadcast)) = scalarize_mol_broadcast
+
+# `broadcast` would take a callable parameter, which is symbolic itself, for an argument.
+function scalarize_mol_broadcast(f, ex, toplevel)
+    op = first(arguments(ex))
+    if is_symbolic_parameter(op)
+        ex = SymbolicUtils.Term{SymbolicUtils.SymReal}(
+            broadcast, Any[(xs...) -> op(xs...), arguments(ex)[2:end]...];
+            type = SymbolicUtils.symtype(ex), shape = SymbolicUtils.shape(ex)
+        )
+    end
+    return SymbolicUtils.scalarization_function(broadcast)(f, ex, toplevel)
 end
 # Fused broadcast codegen (the `:fuse_broadcasts` rewrite) fuses it like `broadcast`.
 @static if isdefined(SymbolicUtils.Code, :is_elementwise_call)
     SymbolicUtils.Code.is_elementwise_call(::typeof(mol_broadcast)) = true
 end
 
+# The function to call for `f` in a broadcast: outside the domain of `f` it gives `NaN`, so that
+# a solver can reject the step. ModelingToolkit does the same in a scalar equation
+# (`nanmath = true`), but does not look into a broadcast.
+nan_version(f, args...) = f
+nan_version(::typeof(^), x, p) = unwrap_const(p) isa Integer ? (^) : NaNMath.pow
+for f in (
+        :sin, :cos, :tan, :asin, :acos, :acosh, :atanh, :log, :log2, :log10, :log1p, :sqrt,
+    )
+    @eval nan_version(::typeof($f), x) = NaNMath.$f
+end
+
 """
     array_noinline_broadcasts(ex)
 
 `ex` (an expression or an equation) with each symbolic `broadcast` spelled as
-[`mol_broadcast`](@ref).
+[`mol_broadcast`](@ref), of the `nan_version` of its function.
 """
 function array_noinline_broadcasts(eq::Equation)
     return Equation(array_noinline_broadcasts(eq.lhs), array_noinline_broadcasts(eq.rhs))
@@ -3263,8 +3415,9 @@ function array_noinline_broadcasts(ex)
     args = arguments(ex)
     newargs = map(array_noinline_broadcasts, args)
     if operation(ex) === broadcast
+        f = nan_version(unwrap_const(newargs[1]), newargs[2:end]...)
         return SymbolicUtils.Term{SymbolicUtils.SymReal}(
-            mol_broadcast, collect(Any, newargs);
+            mol_broadcast, Any[f, newargs[2:end]...];
             type = SymbolicUtils.symtype(ex), shape = SymbolicUtils.shape(ex)
         )
     end
@@ -3280,54 +3433,46 @@ end
 
 array_iszero(x) = (v = unwrap_const(safe_unwrap(x)); v isa Number && iszero(v))
 
-function array_broadcast_call(op, newargs)
+function array_broadcast_call(op, newargs; lazy = false)
     is_field_parameter_call(newargs) &&
         return array_map_callable(op, newargs[1], newargs[2])
     if any(is_array_parameter, newargs)
-        if op === getindex && length(newargs) == 2 &&
-                is_array_parameter(newargs[1]) && !is_array_valued(newargs[2])
-            return getindex(newargs[1], newargs[2])
+        if op === getindex && is_array_parameter(newargs[1]) &&
+                !any(is_array_valued, newargs[2:end])
+            return getindex(newargs...)
         end
         throw(ArrayFormFallback("unhandled vector parameter in $op"))
     end
-    onslices = any(is_array_valued, newargs)
+    any(is_array_valued, newargs) || return op(newargs...)
     # `[u]` has no slice form; broadcasting the literal would wrap each point.
-    onslices && is_array_literal_op(op) &&
-        throw(ArrayFormFallback("unhandled array literal of a field"))
-    any(a -> Symbolics.unwrap(a) isa SymbolicUtils.BasicSymbolic, (op, newargs...)) ||
-        return array_call_numbers(op, newargs)
-    onslices || return op((a isa Ref ? a[] : a for a in newargs)...)
-    # A symbolic `broadcast` drops the `Ref`, and the generated code would iterate the object.
-    any(a -> a isa Ref, newargs) && throw(ArrayFormFallback("unhandled object in a call of $op"))
-    # Grid values go in as one constant: next to a symbolic scalar (time, a parameter) or
-    # in a call of a callable parameter `broadcast` would write out an expression per point.
-    constants = map(newargs) do a
-        a isa AbstractArray{<:Real} && !(eltype(a) <: Num) || return a
-        return Symbolics.wrap(SymbolicUtils.Const{SymbolicUtils.SymReal}(a))
+    is_array_literal_op(op) && throw(ArrayFormFallback("unhandled array literal of a field"))
+    # A literal or parameter wrapped in `Num` would broadcast over grid values one symbolic
+    # node per point. Unwrapped, numbers alone evaluate to a numeric array (one constant)
+    # and anything symbolic gives a single lazy broadcast. Only laplacian coefficients ask
+    # for the latter: a long forcing term nested that way overflows the compiler's stack.
+    # A table is called at every evaluation, since its values can change.
+    values = Any[unwrap_const(safe_unwrap(a)) for a in newargs]
+    if all(is_numeric_value, values)
+        op isa Function && return broadcast(op, values...)
+        lazy |= is_callable_object(op)
     end
-    return broadcast(op, constants...)
+    # Next to a slice, the generated code would iterate over a table among the arguments.
+    if any(a -> unwrap(a) isa SymbolicUtils.BasicSymbolic && is_array_valued(a), newargs)
+        all(v -> v isa AbstractArray || broadcasts_as_value(v), values) ||
+            throw(ArrayFormFallback("unhandled object in a call of $op"))
+    end
+    lazy || return broadcast(op, newargs...)
+    return Symbolics.wrap(broadcast(op, map(array_symbolic_const, values)...))
 end
 
-# `op` at numbers and grid values. When it fails at one of them (`sqrt(x - 1)` behind an
-# `ifelse`) the calls stay symbolic, as in the pointwise path.
-function array_call_numbers(op, args)
-    try
-        any(a -> eltype(a) <: Num, args) || return broadcast(op, args...)
-    catch e
-        e isa InterruptException && rethrow(e)
-    end
-    return broadcast(op, (a isa Union{Number, AbstractArray} ? Num.(a) : a for a in args)...)
-end
+const NumericValue = Union{
+    AbstractFloat, Integer, Rational, AbstractIrrational, Complex{<:AbstractFloat},
+}
+is_numeric_value(x) = x isa Union{NumericValue, AbstractArray{<:NumericValue}}
 
-# Whether `broadcast` takes `x` as one value, like a function or a string. It would iterate
-# over a vector of nodes, and cannot iterate over a table.
-function broadcasts_as_value(x)
-    return try
-        Broadcast.broadcastable(x) isa Ref
-    catch
-        false
-    end
-end
+array_symbolic_const(x) = x
+array_symbolic_const(x::AbstractArray{<:NumericValue}) =
+    SymbolicUtils.Const{SymbolicUtils.SymReal}(x)
 
 function array_shape_donor(rules)
     for r in rules
@@ -3354,6 +3499,9 @@ end
 function array_broadcast_onto(val, ref)
     v = Symbolics.unwrap(val)
     v isa Number && iszero(v) && return broadcast(*, 0, ref)
+    # Next to a symbolic scalar `broadcast` would write out an expression per point.
+    v isa SymbolicUtils.BasicSymbolic && ref isa Array{<:Number} && !(eltype(ref) <: Num) &&
+        (ref = Symbolics.wrap(SymbolicUtils.Const{SymbolicUtils.SymReal}(ref)))
     return broadcast(+, v, broadcast(*, 0, ref))
 end
 
@@ -3393,13 +3541,7 @@ function arrayify(expr, ctx)
             array_integral_keys_equal(expr, k) && return v
         end
     end
-    if !iscall(expr)
-        v = unwrap_const(expr)
-        v isa SymbolicUtils.BasicSymbolic && return Symbolics.wrap(v)
-        # A number stays a plain number, so that what is computed from grid values does too.
-        # Any other constant (a table, a vector of nodes) goes into a call as a whole.
-        return v isa Number || broadcasts_as_value(v) ? v : Ref(v)
-    end
+    iscall(expr) || return Symbolics.wrap(expr)
     op = operation(expr)
     if op isa Differential
         isequal(op.x, ctx.time) ||
@@ -3414,7 +3556,7 @@ function arrayify(expr, ctx)
             inner = safe_unwrap(args[1])
             if iscall(inner)
                 iop = operation(inner)
-                if iop isa Function || is_symbolic_parameter(iop)
+                if is_pointwise_call(iop)
                     inputs = callable_inputs(arguments(inner), ctx)
                     inputs === nothing &&
                         throw(ArrayFormFallback("unhandled callable getindex in $expr"))
@@ -3430,19 +3572,16 @@ function arrayify(expr, ctx)
             end
         end
     end
-    if op isa Union{SymbolicUtils.Operator, Integral} ||
-            op isa SymbolicUtils.BasicSymbolic && !is_symbolic_parameter(op)
-        # Symbolic operators (`Integral`, ...) cannot be broadcast over slices. Any other
-        # object that can be called (a table of values) can, like a function.
-        throw(ArrayFormFallback("unhandled operation $op in $expr"))
-    end
+    is_pointwise_call(op) || throw(ArrayFormFallback("unhandled operation $op in $expr"))
     if length(arguments(expr)) == 2 && is_array_literal(arguments(expr)[1])
         inputs = callable_inputs(arguments(expr), ctx)
         inputs === nothing && throw(ArrayFormFallback("unhandled array literal in $expr"))
         X, θ, _ = inputs
         return array_map_callable_stacked(op, X, θ)
     end
-    return array_broadcast_call(op, [arrayify(a, ctx) for a in arguments(expr)])
+    return array_broadcast_call(
+        op, [arrayify(a, ctx) for a in arguments(expr)]; lazy = ctx.lazy
+    )
 end
 
 ####
