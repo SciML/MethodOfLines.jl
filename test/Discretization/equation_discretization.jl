@@ -2188,7 +2188,7 @@ end
     @test_throws AssertionError symbolic_discretize(pdesys, disc)
 end
 
-@testset "Coupled time derivatives keep the original WENO discretization" begin
+@testset "Coupled time derivatives keep the original WENO discretization in either equation order" begin
     @parameters t x
     @variables u(..) v(..)
     Dt, Dx = Differential.((t, x))
@@ -2199,15 +2199,17 @@ end
         v(0, x) ~ 1.0, v(t, 0) ~ 1.0, v(t, 1) ~ 1.0,
     ]
     domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
-    @named pdesys = PDESystem(eqs, bcs, domains, [t, x], [U, V])
     disc = MOLFiniteDifference([x => 1 / 16], t; advection_scheme = WENOScheme())
-    sys, span = symbolic_discretize(pdesys, disc)
-    prob = ODEProblem(mtkcompile(sys), nothing, span)
-    jac = ForwardDiff.jacobian(u -> prob.f(u, prob.p, 0.0), prob.u0)
-    mass = prob.f.mass_matrix
-    mass_matrix = mass isa UniformScaling ? Matrix(mass, size(jac)...) : Matrix(mass)
-    values = eigvals(jac, mass_matrix)
-    @test maximum(real, filter(isfinite, values)) < 1.0e-10
+    for equations in (eqs, reverse(eqs))
+        @named pdesys = PDESystem(equations, bcs, domains, [t, x], [U, V])
+        sys, span = symbolic_discretize(pdesys, disc)
+        prob = ODEProblem(mtkcompile(sys), nothing, span)
+        jac = ForwardDiff.jacobian(u -> prob.f(u, prob.p, 0.0), prob.u0)
+        mass = prob.f.mass_matrix
+        mass_matrix = mass isa UniformScaling ? Matrix(mass, size(jac)...) : Matrix(mass)
+        values = eigvals(jac, mass_matrix)
+        @test maximum(real, filter(isfinite, values)) < 1.0e-10
+    end
 end
 
 @testset "Centered WENO products have a generated Jacobian" begin
