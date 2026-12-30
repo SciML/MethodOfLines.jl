@@ -706,7 +706,7 @@ function _fused_node!(b::_FusedStencilBuilder{N}, ex) where {N}
             return _push_fused_node!(b, :operation; operation_index = fc, children)
         end
     end
-    return _push_fused_node!(b, :array; source = _fused_argument_index!(b, fuse_stencils(ex)))
+    return _push_fused_node!(b, :array; source = _fused_argument_index!(b, _fuse_arguments(ex)))
 end
 
 function fuse_stencils(ex)

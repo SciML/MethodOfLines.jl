@@ -65,17 +65,6 @@ function wrapinterface(I, s, b::InterfaceBoundary, jx)
     return _wrapinterface(I, s, b, j)
 end
 
-function get_interface_vars(b, s, j)
-    u = b.u
-    u2 = b.u2
-    discu2 = s.discvars[depvar(u2, s)]
-    l1 = length(s, b.x)
-    l2 = length(s, b.x2)
-    N = ndims(u, s)
-    I1 = unitindex(N, j)
-    return I1, discu2, l1, l2
-end
-
 """
     interface_layout_compatible(s, b, j)
 
