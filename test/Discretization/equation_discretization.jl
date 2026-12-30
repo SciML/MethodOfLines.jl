@@ -431,6 +431,20 @@ end
     @test successful_retcode(sol)
     @test maximum(abs.(sol[u(t, x, y)] .- sol_ref[u(t, x, y)])) < 1.0e-8
 
+    # They need no field to fill the slice.
+    xy = θ[1] * x * y
+    sol_ref = solve_tight(discretize(system(xy, -xy, [θ], :ref2d_xy), disc))
+    for input in ([x, y], [x, y, t])
+        stacked_xy = vecfn_prod(input, θ)
+        pdesys = system(stacked_xy, -stacked_xy, [θ], :stacked2d_xy)
+        sys, _ = symbolic_discretize(pdesys, disc)
+        @test narrayeqs_interior(sys) == 2
+        @test !occursin("array_literal", string(get_eqs(sys)))
+        sol = solve_tight(discretize(pdesys, disc))
+        @test successful_retcode(sol)
+        @test maximum(abs.(sol[u(t, x, y)] .- sol_ref[u(t, x, y)])) < 1.0e-8
+    end
+
     # So does a lower-dimensional field.
     @variables w(..)
     bcs_w = vcat(bcs[1:1], bcs[3:6], w(0, x) ~ sinpi(x), w(t, 0) ~ 0.0, w(t, 1) ~ 0.0)
@@ -445,6 +459,33 @@ end
     sol = solve_tight(discretize(pdesys, disc))
     @test successful_retcode(sol)
     @test maximum(abs.(sol[u(t, x, y)] .- sol_ref[u(t, x, y)])) < 1.0e-8
+end
+
+@testset "Entries of a matrix parameter" begin
+    @parameters t x y
+    @parameters D[1:2, 1:2] = [1.0 0.2; 0.2 0.5]
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    Dy = Differential(y)
+
+    bcs = [
+        u(0, x, y) ~ sinpi(x) * sinpi(y),
+        u(t, 0, y) ~ 0.0, u(t, 1, y) ~ 0.0, u(t, x, 0) ~ 0.0, u(t, x, 1) ~ 0.0,
+    ]
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    disc = MOLFiniteDifference([x => 0.1, y => 0.1], t)
+    function solution(a, b, c, ps)
+        w = u(t, x, y)
+        eq = Dt(w) ~ a * Dx(Dx(w)) + 2b * Dx(Dy(w)) + c * Dy(Dy(w))
+        @named pdesys = PDESystem(eq, bcs, domains, [t, x, y], [w], ps)
+        sol = solve(discretize(pdesys, disc); abstol = 1.0e-10, reltol = 1.0e-10, saveat = 0.05)
+        return sol[w], narrayeqs_interior(first(symbolic_discretize(pdesys, disc)))
+    end
+    tensor, n = solution(D[1, 1], D[1, 2], D[2, 2], [D])
+    ref, nref = solution(1.0, 0.2, 0.5, [])
+    @test n == nref
+    @test maximum(abs.(tensor .- ref)) < 1.0e-8
 end
 
 @testset "1D diffusion, Neumann and Robin BCs" begin
@@ -993,10 +1034,288 @@ end
 
     sol_arr, sys_arr = solve_discretized(pdesys, [x => 0.1, y => 0.1], t)
     @test sol_arr.retcode == SciMLBase.ReturnCode.Success
-    # core 4:9; frame layers 2, 3, 10 per direction. Layer 3's stencil is the interior one,
-    # so it joins the frame rows (3 rows over 3:9, columns 2 and 10 over 3:9, column 3
-    # over 4:9) and only the four 2/10 corners stay single points.
+    # Core 4:9 and boundary layers 2, 3, 10 per direction: 16 boxes, of which the nine
+    # where two layers cross are single points.
     @test narrayeqs_interior(sys_arr) == 7
+end
+
+@testset "Nonlinear laplacian, coefficient varying over the grid, is independent of resolution" begin
+    # Every point next to a boundary has its own coefficient value there, so pointwise
+    # equations for those layers would never merge and would grow with the faces.
+    @parameters t x y z
+    @variables u(..)
+    Dt = Differential(t)
+    I = Interval(0.0, 1.0)
+
+    k2 = 1 + 0.5 * sin(x) * cos(y)
+    U = u(t, x, y)
+    eq2 = Dt(U) ~ sum(D -> D(k2 * D(U)), Differential.([x, y])) + 1.0
+    bcs2 = [
+        u(0, x, y) ~ 0.0, u(t, 0, y) ~ 0.0, Differential(x)(u(t, 1, y)) ~ 0.0,
+        Differential(y)(u(t, x, 0)) ~ 0.0, Differential(y)(u(t, x, 1)) ~ 0.0,
+    ]
+    @named sys2 = PDESystem([eq2], bcs2, [t ∈ I, x ∈ I, y ∈ I], [t, x, y], [U])
+
+    k3 = 1 + 0.5 * sin(x) * cos(y) * sin(z)
+    V = u(t, x, y, z)
+    eq3 = Dt(V) ~ sum(D -> D(k3 * D(V)), Differential.([x, y, z])) + 1.0
+    bcs3 = [
+        u(0, x, y, z) ~ 0.0, u(t, 0, y, z) ~ 0.0, u(t, 1, y, z) ~ 0.0,
+        u(t, x, 0, z) ~ 0.0, u(t, x, 1, z) ~ 0.0,
+        u(t, x, y, 0) ~ 0.0, u(t, x, y, 1) ~ 0.0,
+    ]
+    @named sys3 = PDESystem(
+        [eq3], bcs3, [t ∈ I, x ∈ I, y ∈ I, z ∈ I], [t, x, y, z], [V]
+    )
+
+    uniform(n) = 1 / n
+    stretched(n) = collect(range(0.0, 1.0, n + 1)) .^ 1.3
+    for (sys, xs, grid, ns, approx_order) in (
+            (sys2, [x, y], uniform, (8, 12), 2),
+            (sys2, [x, y], stretched, (8, 12), 2),
+            (sys2, [x, y], uniform, (12, 16), 4),
+            (sys3, [x, y, z], uniform, (6, 8), 2),
+        )
+        coarse, fine = map(ns) do n
+            disc = MOLFiniteDifference([v => grid(n) for v in xs], t; approx_order)
+            disc_sys, _ = symbolic_discretize(sys, disc)
+            # Sizes of the array equations only: in a single-point equation a boundary weight
+            # that is zero up to roundoff drops out on some nonuniform grids and not on others.
+            (length(get_eqs(disc_sys)), _interior_treesize(disc_sys))
+        end
+        @test coarse == fine
+    end
+
+    # Literals, irrationals and parameters in the coefficient stay one broadcast each, and
+    # at fourth order the centered difference has boundary layers of its own.
+    @parameters a
+    for (c, approx_order, ns) in (
+            (1 + sin(π * x) * cos(y), 2, (8, 12)), (1 + a * sin(x) * cos(y), 2, (8, 12)),
+            (1 + x, 4, (12, 16)),
+        )
+        eq = Dt(U) ~ Differential(x)(c * Differential(x)(U)) + (Differential(y)^2)(U)
+        @named sys = PDESystem(
+            [eq], bcs2, [t ∈ I, x ∈ I, y ∈ I], [t, x, y], [U], [a];
+            initial_conditions = Dict(a => 0.5)
+        )
+        coarse, fine = map(ns) do n
+            disc = MOLFiniteDifference([x => 1 / n, y => 1 / n], t; approx_order)
+            disc_sys, _ = symbolic_discretize(sys, disc)
+            (length(get_eqs(disc_sys)), _interior_treesize(disc_sys))
+        end
+        @test coarse == fine
+    end
+
+    laplacian = Differential(x)(k2 * Differential(x)(U))
+    for (rhs, dx) in (
+            # Too few points in x for any to be clear of the boundary stencils
+            (laplacian + (Differential(y)^2)(U), 1 / 4),
+            # A derivative that vanishes from the equation if the laplacian is taken as zero
+            (-(Differential(y)^2)(U) / laplacian, 1 / 8),
+        )
+        @named sys = PDESystem(
+            [Dt(U) ~ rhs], bcs2, [t ∈ I, x ∈ I, y ∈ I], [t, x, y], [U]
+        )
+        counts = map((10, 16)) do n
+            disc = MOLFiniteDifference([x => dx, y => 1 / n], t)
+            length(get_eqs(first(symbolic_discretize(sys, disc))))
+        end
+        @test counts[1] == counts[2]
+    end
+end
+
+@testset "Nonlinear laplacian residuals equal the pointwise scheme's" begin
+    @parameters t x y p a
+    @variables u(..) v(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    Dxx = Dx^2
+    Dyy = Dy^2
+    U = u(t, x, y)
+    V = v(t, x, y)
+    I = Interval(0.0, 1.0)
+    profile(w, x, y) = x^3 + w * sin(1 + 2x + 3y)
+    boundary(f, w) = [
+        f(0, x, y) ~ profile(w, x, y), f(t, 0, y) ~ profile(w, 0, y),
+        f(t, 1, y) ~ profile(w, 1, y), f(t, x, 0) ~ profile(w, x, 0),
+        f(t, x, 1) ~ profile(w, x, 1),
+    ]
+    bcs = vcat(boundary(u, 0.3), boundary(v, 0.7))
+
+    # Rates at the initial condition, by state. The array form has no transverse derivative
+    # in a coefficient, so a term holding one, scaled by zero, makes `pointwise` the
+    # pointwise scheme throughout.
+    function rates(rhs, dxs; pointwise, approx_order)
+        pointwise && (rhs += p * Dx(Dyy(U) * Dx(U)))
+        @named sys = PDESystem(
+            [Dt(U) ~ rhs, Dt(V) ~ Dxx(V) + Dyy(V)], bcs, [t ∈ I, x ∈ I, y ∈ I],
+            [t, x, y], [U, V], [p, a];
+            initial_conditions = Dict(p => 0.0, a => 0.7)
+        )
+        disc = MOLFiniteDifference(dxs, t; approx_order)
+        pointwise || @test narrayeqs_interior(first(symbolic_discretize(sys, disc))) > 1
+        prob = ode_discretize(sys, disc)
+        du = prob.f(prob.u0, prob.p, 0.0)
+        return Dict(string.(unknowns(prob.f.sys)) .=> du)
+    end
+    function agree(rhs, dxs, keep = Returns(true); approx_order = 2)
+        array = rates(rhs, dxs; pointwise = false, approx_order)
+        reference = rates(rhs, dxs; pointwise = true, approx_order)
+        @test keys(array) == keys(reference)
+        states = filter(keep, collect(keys(reference)))
+        @test !isempty(states)
+        @test [array[k] for k in states] ≈ [reference[k] for k in states] rtol = 1.0e-10
+    end
+
+    square = [x => 0.1, y => 0.1]
+    k = 1 + a * sin(π * x) * cos(y)
+    agree(Dx((k * U + Dx(U)^2 + Dx(V)) * Dx(U)) + Dyy(U), square)
+    agree(Dx((k + V^2) * Dx(U)) + Dy((k + Dy(V)) * Dy(U)), square)
+    agree(Dx(k * Dx(U)) + Dyy(U), [x => 0.25, y => 0.1])
+    agree(Dx((1 + x) * Dx(U)) + Dyy(U), square; approx_order = 4)
+
+    # With a second derivative in the coefficient only the frame is pointwise, the core
+    # uses the half-offset stencil: compare the layers next to a boundary in x.
+    inframe(name) = parse(Int, match(r"\[(\d+),", name)[1]) in (2, 3, 10)
+    agree(Dx((1 + Dxx(U) + Dxx(V)) * Dx(U)) + Dxx(U) + Dyy(U), square, inframe)
+end
+
+@testset "Boundary layers next to a two-domain interface match the pointwise scheme" begin
+    # At six points a fourth order one-sided stencil at the far end reaches the interface
+    # point, which the pointwise scheme reads from its own domain. The state is
+    # discontinuous across the interface, so reading the other domain would show.
+    @parameters t x1 x2 y p
+    @variables c1(..) c2(..)
+    Dt = Differential(t)
+    Dy = Differential(y)
+    Dx1 = Differential(x1)
+    Dx2 = Differential(x2)
+    C1 = c1(t, x1, y)
+    C2 = c2(t, x2, y)
+    bcs = [
+        c1(0, x1, y) ~ 0.0, c2(0, x2, y) ~ 0.0,
+        c1(t, 0, y) ~ 0.0, c2(t, 1, y) ~ 0.0,
+        c1(t, 0.5, y) ~ c2(t, 0.5, y), Dx1(c1(t, 0.5, y)) ~ Dx2(c2(t, 0.5, y)),
+        c1(t, x1, 0) ~ 0.0, c1(t, x1, 1) ~ 0.0, c2(t, x2, 0) ~ 0.0, c2(t, x2, 1) ~ 0.0,
+    ]
+    domains = [
+        t ∈ Interval(0.0, 1.0), x1 ∈ Interval(0.0, 0.5), x2 ∈ Interval(0.5, 1.0),
+        y ∈ Interval(0.0, 1.0),
+    ]
+    # Sorted: the two forms order their equations differently. The zero term with a
+    # transverse derivative in its coefficient forces the pointwise scheme.
+    function residual(rhs, approx_order; pointwise)
+        zero_term(C, Dx) = pointwise ? p * Dy((Dx^2)(C) * Dy(C)) : 0
+        @named sys = PDESystem(
+            [
+                Dt(C1) ~ rhs(C1, Dx1) + zero_term(C1, Dx1),
+                Dt(C2) ~ rhs(C2, Dx2) + zero_term(C2, Dx2),
+            ],
+            bcs, domains, [t, x1, x2, y], [C1, C2], [p];
+            initial_conditions = Dict(p => 0.0)
+        )
+        disc = MOLFiniteDifference([x1 => 0.1, x2 => 0.1, y => 0.1], t; approx_order)
+        prob = discretize(sys, disc; fallback = false)
+        n = length(prob.u0)
+        out = zeros(n)
+        prob.f(out, [cos(2i) for i in 1:n], [sin(3i) for i in 1:n], prob.p, 0.3)
+        return sort(out), length(equations(prob.f.sys))
+    end
+    for (rhs, approx_order) in (
+            ((C, Dx) -> (Dx^2)(C) + Dy((1 + y) * Dy(C)), 4),
+            ((C, Dx) -> Dx((1 + y) * Dx(C)) + Dy((1 + y) * Dy(C)), 2),
+        )
+        array, narray = residual(rhs, approx_order; pointwise = false)
+        reference, npoint = residual(rhs, approx_order; pointwise = true)
+        @test array ≈ reference rtol = 1.0e-12
+        @test narray < npoint
+    end
+end
+
+@testset "Coefficient parameters stay live in the array residual" begin
+    @parameters t x y a b[1:2]
+    @variables u(..)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    U = u(t, x, y)
+    I = Interval(0.0, 1.0)
+    c = 1 + a * sin(x) * cos(y) + b[1] * x + b[2] * y
+    eq = Differential(t)(U) ~ Dx(c * Dx(U)) + Dy(c * Dy(U))
+    bcs = [
+        u(0, x, y) ~ 0.0, u(t, 0, y) ~ 0.0, u(t, 1, y) ~ 0.0,
+        u(t, x, 0) ~ 0.0, u(t, x, 1) ~ 0.0,
+    ]
+    function build(aval, bval)
+        @named sys = PDESystem(
+            [eq], bcs, [t ∈ I, x ∈ I, y ∈ I], [t, x, y], [U], [a, b];
+            initial_conditions = Dict(a => aval, b => bval)
+        )
+        return discretize(
+            sys, MOLFiniteDifference([x => 0.1, y => 0.1], t); fallback = false
+        )
+    end
+    prob = build(0.7, [0.3, 0.4])
+    @test prob isa DAEProblem
+    state = [sin(3i) for i in eachindex(prob.u0)]
+    rate = [cos(2i) for i in eachindex(prob.u0)]
+    residual(q) = (r = similar(q.u0); q.f(r, rate, state, q.p, 0.3); r)
+
+    before = residual(prob)
+    for (aval, bval) in ((1.3, [0.3, 0.4]), (0.7, [0.5, 0.2]), (1.3, [0.5, 0.2]))
+        changed = residual(remake(prob; p = [a => aval, b => bval]))
+        @test changed ≈ residual(build(aval, bval)) rtol = 1.0e-12
+        @test !isapprox(changed, before; rtol = 1.0e-3)
+    end
+end
+
+@testset "Nonlinear laplacian boundary layers match the 1D scheme" begin
+    # In 1D the layers next to a boundary are single points, discretized by the pointwise
+    # scheme. A 2D problem uniform in the other direction must reproduce them.
+    @parameters t x y
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    I = Interval(0.0, 1.0)
+    T = Interval(0.0, 0.05)
+    k(w) = 1 + 0.5 * sin(3w)
+
+    @named sys1 = PDESystem(
+        [Dt(u(t, x)) ~ Dx(k(x) * Dx(u(t, x))) + 1.0],
+        [u(0, x) ~ sinpi(x), u(t, 0) ~ 0.0, u(t, 1) ~ 0.0],
+        [t ∈ T, x ∈ I], [t, x], [u(t, x)]
+    )
+    U = u(t, x, y)
+    along_x = (
+        Dt(U) ~ Dx(k(x) * Dx(U)) + Dy(k(x) * Dy(U)) + 1.0,
+        [
+            u(0, x, y) ~ sinpi(x), u(t, 0, y) ~ 0.0, u(t, 1, y) ~ 0.0,
+            Dy(u(t, x, 0)) ~ 0.0, Dy(u(t, x, 1)) ~ 0.0,
+        ],
+    )
+    along_y = (
+        Dt(U) ~ Dx(k(y) * Dx(U)) + Dy(k(y) * Dy(U)) + 1.0,
+        [
+            u(0, x, y) ~ sinpi(y), u(t, x, 0) ~ 0.0, u(t, x, 1) ~ 0.0,
+            Dx(u(t, 0, y)) ~ 0.0, Dx(u(t, 1, y)) ~ 0.0,
+        ],
+    )
+    stretched = collect(range(0.0, 1.0, 13)) .^ 1.3
+    for (grid, approx_order) in ((stretched, 2), (1 / 12, 4))
+        disc_kwargs = (; approx_order)
+        sol1, _ = solve_discretized(sys1, [x => grid], t; disc_kwargs)
+        reference = sol1[u(t, x)][end, :]
+        for (dim, (eq, bcs)) in enumerate((along_x, along_y))
+            @named sys = PDESystem([eq], bcs, [t ∈ T, x ∈ I, y ∈ I], [t, x, y], [U])
+            sol, _ = solve_discretized(sys, [x => grid, y => grid], t; disc_kwargs)
+            final = sol[U][end, :, :]
+            for line in eachslice(final; dims = 3 - dim)
+                # Free-standing corners are not part of the scheme.
+                @test line[2:(end - 1)] ≈ reference[2:(end - 1)] rtol = 1.0e-7
+            end
+        end
+    end
 end
 
 # A callable diffusion coefficient stays in array form: inside `Dx(a Dx(u))` it is
@@ -5492,4 +5811,56 @@ end
         sys3, _ = symbolic_discretize(pdesys3, disc3)
         @test length(equations(sys3)) == 27
     end
+end
+
+bc_closure_allocations(f::F, II) where {F} = @allocated f(II)
+
+@testset "Boundary value closures add no Hermite work to other schemes" begin
+    PB = MethodOfLines.PDEBase
+    function closures(pdesys, disc, xs)
+        pb = PB.parsed_boundary_map(pdesys, disc)
+        tsys = PB.transform_pde_system!(pb.v, pb.boundarymap, pb.pdesys, disc)
+        s = PB.construct_discrete_space(pb.v, disc)
+        ivs = PB.indvars(pb.v)
+        orders = Dict(
+            y => collect(union(PB.d_orders(y, getfield(tsys, :eqs)), PB.d_orders(y, getfield(tsys, :bcs))))
+                for y in ivs
+        )
+        derivweights = PB.construct_differential_discretizer(tsys, s, disc, orders)
+        _, bcmap = PB.split_ics_bcs(pb.boundarymap, pb.v, disc)
+        indexmap = Dict(xs[i] => i for i in eachindex(xs))
+        funcs = MethodOfLines.generate_boundary_val_funcs(s, [], bcmap, indexmap, derivweights)
+        bs = mapreduce(byx -> mapreduce(y -> byx[y], vcat, s.x̄), vcat, values(bcmap))
+        k = findfirst(b -> !(b isa MethodOfLines.InterfaceBoundary), bs)
+        wall = bs[k]
+        direct(II) = MethodOfLines.boundary_value_maps(II, s, wall, derivweights, indexmap)
+        rule(II) = MethodOfLines.hermite_partner_derivative_rule(derivweights, s, wall.u, II, wall.x)
+        return funcs[k], direct, rule
+    end
+    @parameters t x y
+    @variables u(..)
+    Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
+    @named heat = PDESystem(
+        Dt(u(t, x)) ~ Dx(Dx(u(t, x))), [u(0, x) ~ sin(π * x), u(t, 0) ~ 0.0, u(t, 1) ~ 0.0],
+        [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)], [t, x], [u(t, x)]
+    )
+    f, direct, rule = closures(heat, MOLFiniteDifference([x => 1 / 16], t), [x])
+    II = CartesianIndex(2)
+    @test isequal(f(II), direct(II))
+    alloc(g) = minimum(bc_closure_allocations(g, II) for _ in 1:5)
+    @test alloc(f) <= alloc(direct)
+    @test rule(II) === nothing
+    @test alloc(rule) == 0
+    @named heat2 = PDESystem(
+        Dt(u(t, x, y)) ~ Dx(Dx(u(t, x, y))) + Dy(Dy(u(t, x, y))),
+        [
+            u(0, x, y) ~ sin(π * x) * sin(π * y), u(t, 0, y) ~ 0.0, u(t, 1, y) ~ 0.0,
+            u(t, x, 0) ~ 0.0, u(t, x, 1) ~ 0.0,
+        ],
+        [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)],
+        [t, x, y], [u(t, x, y)]
+    )
+    hdisc = MOLFiniteDifference([x => 1 / 8, y => 1 / 8], t; advection_scheme = HermiteScheme())
+    f2, direct2, _ = closures(heat2, hdisc, [x, y])
+    @test length(f2(CartesianIndex(3, 3))) > length(direct2(CartesianIndex(3, 3)))
 end

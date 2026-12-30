@@ -151,8 +151,8 @@ function narrayeqs_interior(sys)
     end
 end
 
-# `discretize` returns a SplitODEProblem without symbolic indexing. Its states are the
-# unknowns of the compiled system, in order; return them as `name => grid index`.
+# The states of the SplitODEProblem `discretize` returns are the unknowns of the compiled
+# system, in order; return them as `name => grid index`.
 function split_states(pdesys, disc)
     sys, _ = symbolic_discretize(pdesys, disc)
     return map(ModelingToolkit.get_unknowns(mtkcompile(sys))) do u
@@ -434,6 +434,57 @@ end
     end
 end
 
+# A 1D wave on a coarse staggered grid; `kwargs` go to `MOLFiniteDifference`.
+function coarse_wave(; kwargs...)
+    @parameters t x
+    @variables ρ(..) ϕ(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    a, L = 5.0, 8.0
+    eq = [Dt(ρ(t, x)) + Dx(ϕ(t, x)) ~ 0, Dt(ϕ(t, x)) + a^2 * Dx(ρ(t, x)) ~ 0]
+    bcs = [ρ(0, x) ~ exp(-x^2), ϕ(0.0, x) ~ 0.0, Dx(ρ(t, L)) ~ 0.0, ϕ(t, -L) ~ 0.0]
+    domains = [t in Interval(0.0, 1.0), x in Interval(-L, L)]
+    @named pdesys = PDESystem(eq, bcs, domains, [t, x], [ρ(t, x), ϕ(t, x)])
+    disc = MOLFiniteDifference(
+        [x => 0.5], t; grid_align = MethodOfLines.StaggeredGrid(),
+        edge_aligned_var = ϕ(t, x), kwargs...
+    )
+    return pdesys, disc
+end
+
+counting_callback(n) = DiscreteCallback(
+    (u, t, integrator) -> true, integrator -> (n[] += 1); save_positions = (false, false)
+)
+
+@testset "The SplitODEProblem keeps the problem keywords and the system" begin
+    n = Ref(0)
+    pdesys, disc = coarse_wave(; saveat = 0.1, callback = counting_callback(n))
+    prob = discretize(pdesys, disc)
+    @test haskey(prob.kwargs, :saveat) && haskey(prob.kwargs, :callback)
+    sys = prob.f.sys
+    @test sys isa ModelingToolkit.AbstractSystem
+    sol = solve(prob, SplitEuler(), dt = 0.01)
+    @test sol.t ≈ 0:0.1:1
+    @test n[] > 0
+
+    # the same solve with the keywords passed to `solve` instead
+    nref = Ref(0)
+    ref = solve(
+        discretize(coarse_wave()...), SplitEuler(), dt = 0.01, saveat = 0.1,
+        callback = counting_callback(nref)
+    )
+    @test n[] == nref[]
+    @test sol.t == ref.t
+    @test sol.u == ref.u
+
+    # the solution is indexed by the unknowns and observed variables of the system
+    unknowns = ModelingToolkit.unknowns(sys)
+    @test all(sol[u] == sol[i, :] for (i, u) in enumerate(unknowns))
+    # a boundary point that `mtkcompile` eliminated as a copy of an unknown
+    eq = first(e for e in ModelingToolkit.observed(sys) if any(isequal(e.rhs), unknowns))
+    @test sol[eq.lhs] == sol[eq.rhs]
+end
+
 @testset "Edge aligned points sit half a step past the grid points" begin
     pdesys, disc, vars = maxwell_drude(
         (E, H, J, t, x, L) -> [
@@ -572,4 +623,53 @@ end
     ω, drift, ω̃ = cavity_mode_frequency(prob, states, :Ex, 2 / dx * sin(π * dx / 2), 3)
     @test ω ≈ ω̃ rtol = 1.0e-8
     @test drift < 1.0e-10
+end
+
+# Spatially uniform sources q(t) = t and p(t) = 2t, themselves states, drive a periodic
+# wave: q is a source of ρ and of w, whose equation has no derivative in x, and p of ϕ.
+@testset "Field equations read time-only states (#781)" begin
+    @parameters t x
+    @variables ρ(..) ϕ(..) w(..) q(..) p(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    a, L, dx, tmax = 5.0, 8.0, 0.5, 1.0
+    k = π / L
+    eqs = [
+        Dt(ρ(t, x)) + Dx(ϕ(t, x)) ~ q(t),
+        Dt(ϕ(t, x)) + a^2 * Dx(ρ(t, x)) ~ p(t),
+        Dt(w(t, x)) ~ q(t),
+        Dt(q(t)) ~ 1,
+        Dt(p(t)) ~ 2,
+    ]
+    bcs = [
+        ρ(0, x) ~ cos(k * x), ϕ(0, x) ~ 0.0, w(0, x) ~ 0.0, q(0) ~ 0.0, p(0) ~ 0.0,
+        ρ(t, -L) ~ ρ(t, L), ϕ(t, -L) ~ ϕ(t, L), w(t, -L) ~ w(t, L),
+    ]
+    domains = [t ∈ Interval(0.0, tmax), x ∈ Interval(-L, L)]
+    @named pdesys = PDESystem(
+        eqs, bcs, domains, [t, x], [ρ(t, x), ϕ(t, x), w(t, x), q(t), p(t)]
+    )
+    disc = MOLFiniteDifference(
+        [x => dx], t; grid_align = MethodOfLines.StaggeredGrid(),
+        edge_aligned_var = ϕ(t, x)
+    )
+    sys, tspan = symbolic_discretize(pdesys, disc)
+    full = ODEProblem(mtkcompile(sys), nothing, tspan)
+    sol = solve(full, Tsit5(); abstol = 1.0e-10, reltol = 1.0e-10)
+    @test successful_retcode(sol)
+
+    grid = -L:dx:L
+    # the semi-discrete staggered scheme replaces k by its modified wavenumber
+    ω = a * 2 / dx * sin(k * dx / 2)
+    ρ_exact = cos.(k .* grid) .* cos(ω * tmax) .+ tmax^2 / 2
+    ϕ_exact = a .* sin.(k .* (grid .+ dx / 2)) .* sin(ω * tmax) .+ tmax^2
+    @test sol[q(t)][end] ≈ tmax
+    @test sol[p(t)][end] ≈ 2tmax
+    @test sol[ρ(t, x)][end, :] ≈ ρ_exact atol = 1.0e-7
+    @test sol[ϕ(t, x)][end, :] ≈ ϕ_exact atol = 1.0e-7
+    @test sol[w(t, x)][end, :] ≈ fill(tmax^2 / 2, length(grid)) atol = 1.0e-7
+
+    ssol = solve(discretize(pdesys, disc), Tsit5(); abstol = 1.0e-10, reltol = 1.0e-10)
+    @test successful_retcode(ssol)
+    @test ssol.u[end] ≈ sol.original_sol.u[end] atol = 1.0e-7
 end
