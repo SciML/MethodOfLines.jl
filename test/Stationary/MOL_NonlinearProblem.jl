@@ -184,3 +184,30 @@ end
     ys = sol[y]
     @test sol[u(x, y)][2:(end - 1), 2:(end - 1)] ≈ [xi * yi for xi in xs[2:(end - 1)], yi in ys[2:(end - 1)]] atol = 1.0e-8
 end
+
+@testset "2D heat equation, $name grid" for (name, step) in [
+        ("dx = 0.09", 0.09), ("dx = 0.08", 0.08), ("dx = 0.05", 0.05), ("chebyspace", nothing),
+    ]
+    @parameters x y
+    @variables u(..)
+    Dxx = Differential(x)^2
+    Dyy = Differential(y)^2
+
+    eq = Dxx(u(x, y)) + Dyy(u(x, y)) ~ 0
+    bcs = [u(0, y) ~ x * y, u(1, y) ~ x * y, u(x, 0) ~ x * y, u(x, 1) ~ x * y]
+    domains = [x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+
+    @named pdesys = PDESystem([eq], bcs, domains, [x, y], [u(x, y)])
+    grid = isnothing(step) ? [chebyspace(14, d) for d in domains] : [x => step, y => step]
+    discretization = MOLFiniteDifference(grid, nothing, approx_order = 2)
+
+    prob = discretize(pdesys, discretization)
+    # The roundoff floor of the 1/h^2 residual can exceed the default abstol.
+    sol = NonlinearSolve.solve(prob, NewtonRaphson(); abstol = 1.0e-9)
+    @test sol.retcode == ReturnCode.Success
+
+    # u = x * y solves both the PDE and the second-order scheme exactly on any rectilinear grid.
+    xs = sol[x]
+    ys = sol[y]
+    @test sol[u(x, y)][2:(end - 1), 2:(end - 1)] ≈ [xi * yi for xi in xs[2:(end - 1)], yi in ys[2:(end - 1)]] atol = 1.0e-8
+end
