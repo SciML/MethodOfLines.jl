@@ -5573,6 +5573,44 @@ end
     @test !isequal(finalize(broadcast(-, a, b)), finalize(broadcast(-, b, a)))
 end
 
+@testset "Dense stencil weights compare without rendering" begin
+    cache = IdDict{SymbolicUtils.BasicSymbolic, Vector{SymbolicUtils.BasicSymbolic}}()
+    short_a, short_b = [1.0, 2.0], [0.0, 2.0]
+    long_a = collect(1.0:4096)
+    long_b = copy(long_a)
+    long_b[1] = 0.0
+    for (a, b) in ((short_a, short_b), (long_a, long_b))
+        MethodOfLines.compare_broadcast_operands(a, b, cache)
+    end
+    short_alloc = @allocated MethodOfLines.compare_broadcast_operands(short_a, short_b, cache)
+    long_alloc = @allocated MethodOfLines.compare_broadcast_operands(long_a, long_b, cache)
+    @test long_alloc < short_alloc + 1024
+    @test MethodOfLines.compare_broadcast_operands(long_a, long_b, cache) < 0
+    @test MethodOfLines.compare_broadcast_operands(long_b, long_a, cache) > 0
+    @test MethodOfLines.compare_broadcast_operands(long_a, copy(long_a), cache) == 0
+
+    matrix_a = reshape(collect(1.0:16), 4, 4)
+    matrix_b = copy(matrix_a)
+    matrix_b[1] = 0.0
+    @test MethodOfLines.compare_broadcast_operands(matrix_a, matrix_b, cache) < 0
+    @test MethodOfLines.compare_broadcast_operands(matrix_b, matrix_a, cache) > 0
+
+    @variables u[1:2]
+    left = broadcast(*, [1.0, 2.0], u[1:2])
+    right = broadcast(*, [0.0, 2.0], u[1:2])
+    expr = broadcast(+, left, right)
+    canonical = MethodOfLines.array_noinline_broadcasts(Symbolics.unwrap(expr))
+    reversed = MethodOfLines.array_noinline_broadcasts(Symbolics.unwrap(broadcast(+, right, left)))
+    @test isequal(canonical, reversed)
+    input = map(
+        x -> MethodOfLines.array_noinline_broadcasts(Symbolics.unwrap(x)),
+        SymbolicUtils.arguments(expr)
+    )
+    output = SymbolicUtils.arguments(canonical)
+    @test length(output) == length(input)
+    @test all(arg -> count(isequal(arg), input) == count(isequal(arg), output), input)
+end
+
 function discretized_third_derivative_eqs(rhs)
     @parameters t x y
     @variables u(..)

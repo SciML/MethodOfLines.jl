@@ -3261,6 +3261,22 @@ compare_broadcast_operands(a::T, b::T, cache) where {T <: Union{Integer, Abstrac
 compare_broadcast_operands(a::T, b::T, cache) where {T <: AbstractUnitRange{Int}} =
     cmp((first(a), last(a)), (first(b), last(b)))
 
+function compare_broadcast_operands(
+        a::T, b::T, cache
+    ) where {T <: Vector{<:Real}}
+    order = cmp(length(a), length(b))
+    iszero(order) || return order
+    return cmp(a, b)
+end
+
+function compare_broadcast_operands(
+        a::T, b::T, cache
+    ) where {T <: Array{<:Real}}
+    order = cmp(size(a), size(b))
+    iszero(order) || return order
+    return compare_broadcast_arguments(a, b, cache)
+end
+
 function broadcast_order_arguments(ex, cache)
     if SymbolicUtils.isadd(ex) || SymbolicUtils.ismul(ex)
         return get!(cache, ex) do
