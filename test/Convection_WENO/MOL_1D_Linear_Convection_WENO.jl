@@ -26,6 +26,26 @@ include(joinpath(@__DIR__, "..", "shared", "ode_discretize.jl"))
     @test successful_retcode(sol)
 end
 
+@testset "Uniform WENO affine outflow on a six-point grid" begin
+    @parameters t x
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    t_end = 0.1
+    domains = [t ∈ Interval(0.0, t_end), x ∈ Interval(0.0, 1.0)]
+    disc = MOLFiniteDifference([x => 0.2], t; advection_scheme = WENOScheme())
+
+    for a in (-1, 1)
+        inflow = a > 0 ? 0.0 : 1.0
+        eq = Dt(u(t, x)) ~ -a * Dx(u(t, x))
+        bcs = [u(0, x) ~ 2 + x, u(t, inflow) ~ 2 + inflow - a * t]
+        @named pdesys = PDESystem(eq, bcs, domains, [t, x], [u(t, x)])
+        sol = solve(ode_discretize(pdesys, disc), SSPRK22(); dt = 1.0e-3)
+        @test successful_retcode(sol)
+        @test maximum(abs, sol[u(t, x)][end, :] .- (2 .+ sol[x] .- a * t_end)) < 1.0e-8
+    end
+end
+
 @testset "Test 00: Dt(u(t,x)) ~ -Dx(u(t,x))" begin
     # Parameters, variables, and derivatives
     @parameters t x

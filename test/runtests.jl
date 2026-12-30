@@ -88,6 +88,9 @@ run_tests(;
             @safetestset "Zero-extent BC extrapolation on small grids" begin
                 include(joinpath(@__DIR__, "Components", "bc_extrap_zero_extent.jl"))
             end
+            @safetestset "Functional scheme boundary extrapolation" begin
+                include(joinpath(@__DIR__, "Components", "functional_scheme_boundary_extrapolation.jl"))
+            end
             @safetestset "Box discretization supertype" begin
                 include(joinpath(@__DIR__, "Components", "box_discretization_supertype.jl"))
             end

@@ -381,11 +381,11 @@ function generate_extrap_eqs!(disc_state, pde, u, s, derivweights, interiormap, 
     extrapolate(::Nothing, boundary, II, bs, j, x) =
         central_difference(boundary, II, s, bs, (j, x), u, ufunc)
     extrapolate((weights, shifts), boundary, II, bs, j, x) =
-        sym_dot(weights, ufunc(u, II .+ shifts, x))
+        central_difference(weights, II .+ shifts, x, u, ufunc)
     for (j, x) in enumerate(args)
         boundary = derivweights.boundary[x]
         ninterp = min(lowerextents[j] - vlower[j], lowerextents[j] - 1)
-        multilower = ninterp > vlower[j]
+        independent_lower = lowerextents[j] == 2 && iszero(vlower[j])
         I1 = unitindex(length(args), j)
         bs = filter_interfaces(bcmap[operation(u)][x])
         haslower, hasupper = haslowerupper(bs, x)
@@ -394,7 +394,7 @@ function generate_extrap_eqs!(disc_state, pde, u, s, derivweights, interiormap, 
                 break
             end
             row = edge(interiormap, s, u, j, true) .+ (ninterp * I1,)
-            stencil = multilower ? interior_stencil(boundary, first(row)[j], j, x, true, I1) : nothing
+            stencil = independent_lower ? interior_stencil(boundary, first(row)[j], j, x, true, I1) : nothing
             for Il in row
                 expr = extrapolate(stencil, boundary, Il, bs, j, x)
                 push!(eqmap[Il], expr)
@@ -402,13 +402,13 @@ function generate_extrap_eqs!(disc_state, pde, u, s, derivweights, interiormap, 
             ninterp = ninterp - 1
         end
         ninterp = min(upperextents[j] - vupper[j], upperextents[j] - 1)
-        multiupper = ninterp > vupper[j]
+        independent_upper = upperextents[j] == 2 && iszero(vupper[j])
         while upperextents[j] > 0 && ninterp >= vupper[j]
             if hasupper
                 break
             end
             row = edge(interiormap, s, u, j, false) .- (ninterp * I1,)
-            stencil = multiupper ? interior_stencil(boundary, first(row)[j], j, x, false, I1) : nothing
+            stencil = independent_upper ? interior_stencil(boundary, first(row)[j], j, x, false, I1) : nothing
             for Iu in row
                 expr = extrapolate(stencil, boundary, Iu, bs, j, x)
                 push!(eqmap[Iu], expr)
