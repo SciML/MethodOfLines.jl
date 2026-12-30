@@ -179,6 +179,9 @@ run_tests(;
             @safetestset "Equation discretization" begin
                 include(joinpath(@__DIR__, "Discretization", "equation_discretization.jl"))
             end
+            @safetestset "Boundary rules of unrelated fields" begin
+                include(joinpath(@__DIR__, "Discretization", "boundary_rule_filter.jl"))
+            end
             @safetestset "Hermite finite differences" begin
                 include(joinpath(@__DIR__, "Discretization", "hermite.jl"))
             end
