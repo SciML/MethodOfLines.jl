@@ -1,6 +1,7 @@
 using ModelingToolkit, MethodOfLines, LinearAlgebra, OrdinaryDiffEq, Test
 using DomainSets
 using StableRNGs
+using SciMLBase: successful_retcode
 #using Plots
 
 @testset "Inviscid Burgers equation, 1D, upwind, u(0, x) ~ x" begin
@@ -236,3 +237,72 @@ end
 #     @test asfu ≈ solu′[2:end-1, 2:end-1, :] atol = 0.1
 #     @test asfv ≈ solv′[2:end-1, 2:end-1, :] atol = 0.1
 # end
+
+@testset "2D viscous Burgers with edge-aligned WENO" begin
+    @parameters t x y
+    @variables u(..) v(..)
+    Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
+    U, V = u(t, x, y), v(t, x, y)
+    R = 80
+    wave(t, x, y) = 1 / (4 * (1 + exp(R * (-t - 4x + 4y) / 32)))
+    u_exact(t, x, y) = 3 / 4 - wave(t, x, y)
+    v_exact(t, x, y) = 3 / 4 + wave(t, x, y)
+    walls(w, exact) = [
+        w(0, x, y) ~ exact(0, x, y),
+        w(t, 0, y) ~ exact(t, 0, y), w(t, 1, y) ~ exact(t, 1, y),
+        w(t, x, 0) ~ exact(t, x, 0), w(t, x, 1) ~ exact(t, x, 1),
+    ]
+    @named pdesys = PDESystem(
+        [Dt(w) + U * Dx(w) + V * Dy(w) ~ (Dx(Dx(w)) + Dy(Dy(w))) / R for w in (U, V)],
+        [walls(u, u_exact); walls(v, v_exact)],
+        [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)],
+        [t, x, y], [U, V]
+    )
+    analytic = Dict(U => ((p, t, x, y) -> u_exact(t, x, y)), V => ((p, t, x, y) -> v_exact(t, x, y)))
+    disc = MOLFiniteDifference(
+        [x => 0.1, y => 0.1], t; advection_scheme = WENOScheme(), grid_align = edge_align
+    )
+    grid = get_discrete(pdesys, disc)
+    prob = discretize(pdesys, disc; analytic)
+    for alg in (Rodas5P(), FBDF()), (abstol, reltol) in ((1.0e-7, 1.0e-3), (1.0e-8, 1.0e-4))
+        sol = solve(prob, alg; abstol, reltol, save_everystep = false, wrap = Val(false))
+        @test successful_retcode(sol)
+        @test sol.t[end] == 1
+        for (w, exact) in ((U, u_exact), (V, v_exact))
+            reference = [exact(1.0, xi, yi) for xi in grid[x], yi in grid[y]]
+            error = abs.(sol[grid[w]][end] .- reference)
+            @test maximum(error[2:(end - 1), 2:(end - 1)]) < 0.04
+            @test maximum(error) < 0.08
+        end
+    end
+end
+
+@testset "WENO Dirichlet corner values on centered and edge-aligned grids" begin
+    @parameters t x y
+    @variables u(..)
+    Dt, Dxx, Dyy = Differential(t), Differential(x)^2, Differential(y)^2
+    field = u(t, x, y)
+    exact(t, x, y) = 1 + t + x + 2y + x * y
+    @named pdesys = PDESystem(
+        Dt(field) ~ Dxx(field) + Dyy(field) + 1,
+        [
+            u(0, x, y) ~ exact(0, x, y),
+            u(t, 0, y) ~ exact(t, 0, y), u(t, 1, y) ~ exact(t, 1, y),
+            u(t, x, 0) ~ exact(t, x, 0), u(t, x, 1) ~ exact(t, x, 1),
+        ],
+        [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)],
+        [t, x, y], [field]
+    )
+    analytic = Dict(field => ((p, t, x, y) -> exact(t, x, y)))
+    for grid_align in (center_align, edge_align)
+        disc = MOLFiniteDifference(
+            [x => 1 / 8, y => 1 / 8], t; grid_align, advection_scheme = WENOScheme()
+        )
+        grid = get_discrete(pdesys, disc)
+        prob = discretize(pdesys, disc; analytic)
+        sol = solve(prob, Rodas5P(); abstol = 1.0e-10, reltol = 1.0e-10, wrap = Val(false))
+        @test successful_retcode(sol)
+        reference = [exact(0.1, xi, yi) for xi in grid[x], yi in grid[y]]
+        @test maximum(abs, sol[grid[field]][end] .- reference) < 1.0e-8
+    end
+end

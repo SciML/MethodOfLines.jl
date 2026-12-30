@@ -428,6 +428,12 @@ function array_hermite_rules(pde, s, depvars, pdeorders, derivweights, ranges, i
 end
 
 function array_hermite_corner_dirichlet(s, u, ranges, J, bcmap)
+    val = array_dirichlet_corner_data(s, u, ranges, J, bcmap)
+    val === nothing && return nothing
+    return array_variable(u, s)[ranges...] ~ val
+end
+
+function array_dirichlet_corner_data(s, u, ranges, J, bcmap; coords = nothing)
     args = ivs(u, s)
     all(j -> length(ranges[j]) == 1, J) || return nothing
     uop = operation(u)
@@ -448,14 +454,13 @@ function array_hermite_corner_dirichlet(s, u, ranges, J, bcmap)
             isequal(Symbolics.value(F), NaN) && return nothing
             val = map(CartesianIndices(map(length, ranges))) do I
                 sub = Dict(args[k] => s.grid[args[k]][ranges[k][I[k]]] for k in 1:length(args))
+                coords === nothing || merge!(sub, coords)
                 substitute(expand_derivatives(F), sub)
             end
             all(w -> _is_corner_data(Symbolics.unwrap(w), s, args), val) || return nothing
         end
     end
-    val === nothing && return nothing
-    arr = array_variable(u, s)
-    return arr[ranges...] ~ val
+    return val
 end
 
 function _is_corner_data(ex, s, args)

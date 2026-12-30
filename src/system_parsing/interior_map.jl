@@ -151,9 +151,18 @@ function calculate_stencil_extents(s, u, discretization, orders, bcmap)
 
     for (j, x) in enumerate(args)
         # Skip if periodic in x
-        haslower, hasupper = haslowerupper(filter_interfaces(bcmap[operation(u)][x]), x)
+        bs = bcmap[operation(u)][x]
+        haslower, hasupper = haslowerupper(filter_interfaces(bs), x)
         for dorder in filter(isodd, orders[x])
             ascheme = dorder == 1 ? advection_scheme : UpwindScheme()
+            # Only the outer node is a ghost on an edge-aligned Dirichlet wall.
+            # Use the WENO boundary reconstruction at the first physical cell.
+            if get_grid_type(s) <: EdgeAlignedGrid && ascheme isa FunctionalScheme{typeof(weno_f)} &&
+                    length(s, x) >= ascheme.boundary_points && length(bs) == 2 &&
+                    any(b -> b isa LowerBoundary && b.order == 0, bs) &&
+                    any(b -> b isa UpperBoundary && b.order == 0, bs)
+                continue
+            end
             if !haslower
                 lowerextents[j] = max(lowerextents[j], extent(ascheme, dorder, s.dxs[x]))
             end
