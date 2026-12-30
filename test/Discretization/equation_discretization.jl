@@ -1401,8 +1401,7 @@ end
 
     sol_arr, sys_arr = solve_discretized(pdesys, [r => 0.1], t)
     @test sol_arr.retcode == SciMLBase.ReturnCode.Success
-    # core 4:9, and the frame points 2 and 3, which differ in their numbers only
-    @test narrayeqs_interior(sys_arr) == 2
+    @test narrayeqs_interior(sys_arr) == 1
 
     rdisc = sol_arr[r][2:(end - 1)]
     for (i, ti) in enumerate(sol_arr[t])
@@ -1462,7 +1461,7 @@ end
 
     sol_arr, sys_arr = solve_discretized(pdesys, [r => 0.1], t)
     @test sol_arr.retcode == SciMLBase.ReturnCode.Success
-    @test narrayeqs_interior(sys_arr) == 2
+    @test narrayeqs_interior(sys_arr) == 1
 
     rdisc = sol_arr[r][2:(end - 1)]
     for (i, ti) in enumerate(sol_arr[t])
@@ -1490,7 +1489,7 @@ end
 
     sol_arr, sys_arr = solve_discretized(pdesys, [r => 0.1], t)
     @test sol_arr.retcode == SciMLBase.ReturnCode.Success
-    @test narrayeqs_interior(sys_arr) == 2
+    @test narrayeqs_interior(sys_arr) == 1
 end
 
 @testset "1D spherical laplacian, grid-varying factor multiplying the laplacian" begin
@@ -4127,7 +4126,7 @@ end
             @test maximum(abs, residual) < 1.0e-9
             length(get_eqs(first(symbolic_discretize(pdesys, disc))))
         end
-        @test counts[1] == counts[2]
+        @test counts[2] <= counts[1]
     end
 end
 

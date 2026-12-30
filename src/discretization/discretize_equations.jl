@@ -503,7 +503,9 @@ function array_lift_equations(eqs, s)
     end
 end
 
-# Merge runs that are consecutive translates along `x`.
+# Merge runs that are consecutive translates along `x`. Up to three of them, like the points
+# next to a corner, merge only if their numbers are the same: their number does not grow with
+# the grid, and which of the others have the same structure is up to roundoff.
 function array_merge_translates(runs, x)
     out = []
     bykey = Dict{Any, Vector{Any}}()
@@ -516,8 +518,10 @@ function array_merge_translates(runs, x)
     for members in values(bykey)
         sort!(members; by = first)
         next = nothing
-        for (b, run) in members
-            if b == next
+        few = true
+        for (i, (b, run)) in enumerate(members)
+            b == next || (few = i + 3 > length(members) || first(members[i + 3]) != b + 3)
+            if b == next && (!few || same_numbers(members[i - 1][2], run))
                 append!(last(out).forms, run.forms)
                 last(out).spans[x] = get(last(out).spans, x, 1) + 1
             else
@@ -528,6 +532,8 @@ function array_merge_translates(runs, x)
     end
     return out
 end
+
+same_numbers(a, b) = all(((f, g),) -> f.numbers == g.numbers, zip(a.forms, b.forms))
 
 """
     array_translate_form(eq, arrays)
@@ -562,6 +568,13 @@ end
 
 is_plain_number(v) = v isa Real && !(v isa Bool)
 
+# Whether the argument `a` of `op` belongs to the structure although it is a number: an integer
+# in a call, like an order or the number of a grid point, but not one in a sum or a product.
+function is_structural_integer(op, a)
+    return unwrap_const(safe_unwrap(a)) isa Integer &&
+        !(op === (+) || op === (-) || op === (*) || op === (/) || op === (^))
+end
+
 # Hash of the structure of `ex`, with its indices relative to `lowest`, and with the types of
 # its numbers but not their values, which are pushed to `numbers`, and where they stand to
 # `places`.
@@ -595,7 +608,9 @@ function array_structure!(numbers, places, ex, arrays, lowest)::UInt
     blocks = UnitRange{Int}[]
     for a in args
         n = length(numbers)
-        push!(parts, array_structure!(numbers, places, a, arrays, lowest))
+        part = is_structural_integer(op, a) ? hash(unwrap_const(safe_unwrap(a))) :
+            array_structure!(numbers, places, a, arrays, lowest)
+        push!(parts, part)
         push!(blocks, (n + 1):length(numbers))
     end
     if op === (+) || op === (*)
@@ -635,13 +650,15 @@ function array_run_numbers(run)
     return Equation(lhs, array_map_numbers(placeholder, eq.rhs)), rules
 end
 
-# `ex` with `f` applied to its numbers, in the order in which they stand. An index is none.
+# `ex` with `f` applied to its numbers, in the order in which they stand. An index is none,
+# nor is any other `is_structural_integer`.
 function array_map_numbers(f, ex)
     ex = safe_unwrap(ex)
     iscall(ex) || return is_plain_number(unwrap_const(ex)) ? f(ex) : ex
     args = arguments(ex)
     newargs = collect(Any, args)
     for i in (operation(ex) === getindex ? (1:1) : eachindex(newargs))
+        is_structural_integer(operation(ex), args[i]) && continue
         newargs[i] = array_map_numbers(f, args[i])
     end
     return all(map(===, args, newargs)) ? ex : array_rebuild(ex, newargs)
