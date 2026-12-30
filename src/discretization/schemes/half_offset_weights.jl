@@ -200,12 +200,8 @@ function nonuniform_nonlinlap_pair(nodes::AbstractVector, order::Int)
     volumes = (dx[1:(end - 1)] .+ dx[2:end]) ./ 2
     scale = maximum(dx)
     steps = dx ./ scale
-    correction, mass, width = if nodes == range(first(nodes), last(nodes); length = length(nodes))
-        zeros(eltype(steps), 1, length(steps)), steps, 2
-    else
-        faces = [(nodes[i] - first(nodes)) / scale + steps[i] / 2 for i in eachindex(dx)]
-        nonuniform_flux_correction(faces, steps)
-    end
+    faces = [(nodes[i] - first(nodes)) / scale + steps[i] / 2 for i in eachindex(dx)]
+    correction, mass, width = nonuniform_flux_correction(faces, steps)
     band = size(correction, 1) ÷ 2
     function flux(i, j)
         1 <= i <= length(dx) && abs(j - i) <= band || return zero(eltype(dx))

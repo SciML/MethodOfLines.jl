@@ -666,6 +666,25 @@ end
     e = [window_error(alternating_laplacian_grid(m)) for m in (8, 16, 32)]
     @test e[1] / e[2] > 3
     @test e[2] / e[3] > 3
+
+    # Equally spaced vector grids must retain the order-four half-offset accuracy
+    # of the corresponding range grid.
+    @named cubic = PDESystem(
+        Dt(u(t, x)) ~ Dx((1 + x^3) * Dx(u(t, x))), bcs, domains, [t, x], [u(t, x)]
+    )
+    for n in (16, 32, 64)
+        grid_range = 0.0:(1 / n):1.0
+        for grid in (grid_range, collect(grid_range))
+            prob = nonlinear_laplacian_problem(cubic, t, x, grid; approx_order = 4)
+            du = nonlinear_laplacian_rhs(prob)
+            interior = [
+                abs(du[i] - 3 * prob.u0[i]^2)
+                    for i in eachindex(du, prob.u0) if 0.2 <= prob.u0[i] <= 0.8
+            ]
+            @test !isempty(interior)
+            @test maximum(interior) < 1.0e-8
+        end
+    end
 end
 
 @testset "Nonuniform Dirichlet diffusion spectrum" begin

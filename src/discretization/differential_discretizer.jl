@@ -61,9 +61,18 @@ function PDEBase.construct_differential_discretizer(
             push!(nonlinlap_outer, Dx => CompleteHalfCenteredDifference(1, approx_order, dx))
         elseif s.grid[x] isa AbstractVector # The nonuniform grid case
             dx = s.grid[x]
-            gradient, divergence = nonuniform_nonlinlap_pair(dx, approx_order)
-            nonlinlap_gradients[Dx] = gradient
-            push!(nonlinlap_outer, Dx => divergence)
+            if dx == range(first(dx), last(dx); length = length(dx))
+                push!(
+                    nonlinlap_outer,
+                    Dx => CompleteHalfCenteredDifference(
+                        1, approx_order, [(dx[i + 1] + dx[i]) / 2 for i in 1:(length(dx) - 1)]
+                    )
+                )
+            else
+                gradient, divergence = nonuniform_nonlinlap_pair(dx, approx_order)
+                nonlinlap_gradients[Dx] = gradient
+                push!(nonlinlap_outer, Dx => divergence)
+            end
         else
             error("s.grid contains nonvectors")
         end
