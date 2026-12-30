@@ -2377,6 +2377,95 @@ end
     @test fine.size == coarse.size
 end
 
+struct ValueTable
+    nodes::Vector{Float64}
+    values::Vector{Float64}
+end
+function (table::ValueTable)(z)
+    (; nodes, values) = table
+    k = clamp(searchsortedlast(nodes, z), 1, length(nodes) - 1)
+    return values[k] + (z - nodes[k]) * (values[k + 1] - values[k]) / (nodes[k + 1] - nodes[k])
+end
+@register_symbolic (table::ValueTable)(z)
+table_value(table, z) = table(z)
+@register_symbolic table_value(table::ValueTable, z)
+
+@testset "Tables of values" begin
+    @parameters t x y
+    @variables u(..)
+    Dt = Differential(t)
+    Dxx = Differential(x)^2
+    Dyy = Differential(y)^2
+    domains = [
+        t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0),
+    ]
+    disc = MOLFiniteDifference([x => 0.1, y => 0.1], t)
+    w = u(t, x, y)
+
+    # The table holds `1 + 2z`, and differences of second order are exact for `exact`. As an
+    # argument next to the unknown the table needs an equation per point.
+    table = ValueTable([0.0, 0.3, 2.0], [1.0, 1.6, 5.0])
+    exact(x, y) = x * (1 - x) + y * (1 - y)
+    for (k, narr) in (table => 1, (z -> table_value(table, z)) => 0)
+        eq = Dt(w) ~ k(x) * Dxx(w) + k(w) * Dyy(w) + k(t) + 3 + 4x + 4w - 2t
+        bcs = [
+            u(0, x, y) ~ exact(x, y),
+            u(t, 0, y) ~ k(exact(0, y)) - 1 - exact(0, y), u(t, 1, y) ~ exact(1, y),
+            u(t, x, 0) ~ exact(x, 0), u(t, x, 1) + k(t * x) ~ exact(x, 1) + 1 + 2t * x,
+        ]
+        @named pdesys = PDESystem(eq, bcs, domains, [t, x, y], [w])
+        prob = DAEProblem(pdesys, disc; initializealg = SciMLBase.NoInit())
+        residual() = (r = similar(prob.u0); prob.f(r, zero(r), prob.u0, prob.p, 0.7); r)
+        @test maximum(abs, residual()) < 1.0e-9
+        @test narrayeqs_interior(first(symbolic_discretize(pdesys, disc))) == narr
+
+        # A problem follows its table: `Dxx(w) + Dyy(w) + 1 = -3` at the 9 x 9 points inside.
+        table.values .+= 1
+        @test count(r -> abs(r) ≈ 3, residual()) == 81
+        table.values .-= 1
+    end
+end
+
+@testset "Outside the domain of a function the array form gives NaN" begin
+    @parameters t x
+    @variables u(..)
+    Dt = Differential(t)
+    Dxx = Differential(x)^2
+    domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)]
+    bcs = [u(0, x) ~ sinpi(x), u(t, 0) ~ 0.0, u(t, 1) ~ 0.0]
+    disc = MOLFiniteDifference([x => 0.1], t)
+    w = u(t, x)
+    for f in (sqrt, log, z -> z^1.5)
+        guarded = ifelse(w > 0, f(w), 0)
+        nans = map([guarded, f(w)]) do term
+            @named pdesys = PDESystem(Dt(w) ~ Dxx(w) - term, bcs, domains, [t, x], [w])
+            @test narrayeqs_interior(first(symbolic_discretize(pdesys, disc))) == 1
+            prob = DAEProblem(pdesys, disc; initializealg = SciMLBase.NoInit())
+            r = similar(prob.u0)
+            prob.f(r, zero(r), [isodd(i) ? 0.1 : -0.1 for i in eachindex(r)], prob.p, 0.5)
+            count(isnan, r)
+        end
+        @test nans == [0, 5]
+    end
+    @test MethodOfLines.mol_broadcast(ifelse, [true, false], [0.5, 1.5], 0) isa Vector{Float64}
+end
+
+@testset "Callable parameter in an equation of second order in time" begin
+    @parameters t x (f::typeof(sin))(..) = sin
+    @variables u(..)
+    Dt = Differential(t)
+    Dxx = Differential(x)^2
+    domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)]
+    bcs = [u(0, x) ~ sinpi(x), Dt(u(0, x)) ~ 0.0, u(t, 0) ~ 0.0, u(t, 1) ~ 0.0]
+    w = u(t, x)
+    rates = map([f => [f], sin => []]) do (g, ps)
+        @named pdesys = PDESystem(Dt(Dt(w)) ~ Dxx(w) + g(w), bcs, domains, [t, x], [w], ps)
+        prob = discretize(pdesys, MOLFiniteDifference([x => 0.1], t))
+        prob.f(collect(1.0:length(prob.u0)), prob.p, 0.0)
+    end
+    @test rates[1] ≈ rates[2]
+end
+
 @testset "unsupported patterns fall back to pointwise equations" begin
     @parameters t x
     @variables u(..)

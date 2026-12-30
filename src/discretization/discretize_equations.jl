@@ -565,6 +565,7 @@ function array_translate_key(eq, x, arrays)
         op = operation(ex)
         parts = UInt[structure(a) for a in args]
         (op === (+) || op === (*)) && sort!(parts)
+        is_callable_object(op) && return hash(parts, objectid(op))
         return hash(parts, hash(op isa Function ? op : string(op)))
     end
     return hash(structure(eq.rhs), structure(eq.lhs)), base
@@ -3186,6 +3187,27 @@ is_array_parameter(x) = is_array_valued(x) && is_symbolic_parameter(x)
 
 is_field_slice(x) = is_array_valued(x) && !is_array_parameter(x)
 
+# An object that can be called, like a table of values from DataInterpolations.
+function is_callable_object(op)
+    return !(
+        op isa Union{Function, Type, SymbolicUtils.BasicSymbolic, SymbolicUtils.Operator, Integral}
+    )
+end
+
+# Whether `op` is called point by point, so that it can be broadcast over slices. Symbolic
+# operators (`Integral`, ...) cannot.
+is_pointwise_call(op) = op isa Function || is_symbolic_parameter(op) || is_callable_object(op)
+
+# Whether `broadcast` takes `x` as one value and does not iterate over it, as over a table.
+function broadcasts_as_value(x)
+    x isa Union{Number, SymbolicUtils.BasicSymbolic} && return true
+    return try
+        Broadcast.broadcastable(x) isa Ref
+    catch
+        false
+    end
+end
+
 function is_field_parameter_call(args)
     return length(args) == 2 && is_field_slice(args[1]) && is_array_parameter(args[2])
 end
@@ -3336,6 +3358,11 @@ inlines every loop into one function that takes hours to compile (JuliaLang/juli
 """
 @noinline mol_broadcast(f, As...) = broadcast(f, As...)
 
+# Branches of two types, like `u` and `0`, would give an array of `Real`, which is slower and
+# which Enzyme cannot differentiate.
+@noinline mol_broadcast(::typeof(ifelse), cond, a, b) = broadcast(promoted_ifelse, cond, a, b)
+promoted_ifelse(cond, a, b) = ifelse(cond, promote(a, b)...)
+
 # Rebuilt (by `substitute`) and scalarized exactly as the `broadcast` it wraps.
 function TermInterface.maketerm(
         ::Type{SymbolicUtils.BasicSymbolic{SymbolicUtils.SymReal}}, ::typeof(mol_broadcast),
@@ -3344,19 +3371,40 @@ function TermInterface.maketerm(
     T = SymbolicUtils.BasicSymbolic{SymbolicUtils.SymReal}
     return array_noinline_broadcasts(TermInterface.maketerm(T, broadcast, args, metadata))
 end
-function SymbolicUtils.scalarization_function(::typeof(mol_broadcast))
-    return SymbolicUtils.scalarization_function(broadcast)
+SymbolicUtils.scalarization_function(::typeof(mol_broadcast)) = scalarize_mol_broadcast
+
+# `broadcast` would take a callable parameter, which is symbolic itself, for an argument.
+function scalarize_mol_broadcast(f, ex, toplevel)
+    op = first(arguments(ex))
+    if is_symbolic_parameter(op)
+        ex = SymbolicUtils.Term{SymbolicUtils.SymReal}(
+            broadcast, Any[(xs...) -> op(xs...), arguments(ex)[2:end]...];
+            type = SymbolicUtils.symtype(ex), shape = SymbolicUtils.shape(ex)
+        )
+    end
+    return SymbolicUtils.scalarization_function(broadcast)(f, ex, toplevel)
 end
 # Fused broadcast codegen (the `:fuse_broadcasts` rewrite) fuses it like `broadcast`.
 @static if isdefined(SymbolicUtils.Code, :is_elementwise_call)
     SymbolicUtils.Code.is_elementwise_call(::typeof(mol_broadcast)) = true
 end
 
+# The function to call for `f` in a broadcast: outside the domain of `f` it gives `NaN`, so that
+# a solver can reject the step. ModelingToolkit does the same in a scalar equation
+# (`nanmath = true`), but does not look into a broadcast.
+nan_version(f, args...) = f
+nan_version(::typeof(^), x, p) = unwrap_const(p) isa Integer ? (^) : NaNMath.pow
+for f in (
+        :sin, :cos, :tan, :asin, :acos, :acosh, :atanh, :log, :log2, :log10, :log1p, :sqrt,
+    )
+    @eval nan_version(::typeof($f), x) = NaNMath.$f
+end
+
 """
     array_noinline_broadcasts(ex)
 
 `ex` (an expression or an equation) with each symbolic `broadcast` spelled as
-[`mol_broadcast`](@ref).
+[`mol_broadcast`](@ref), of the `nan_version` of its function.
 """
 function array_noinline_broadcasts(eq::Equation)
     return Equation(array_noinline_broadcasts(eq.lhs), array_noinline_broadcasts(eq.rhs))
@@ -3367,8 +3415,9 @@ function array_noinline_broadcasts(ex)
     args = arguments(ex)
     newargs = map(array_noinline_broadcasts, args)
     if operation(ex) === broadcast
+        f = nan_version(unwrap_const(newargs[1]), newargs[2:end]...)
         return SymbolicUtils.Term{SymbolicUtils.SymReal}(
-            mol_broadcast, collect(Any, newargs);
+            mol_broadcast, Any[f, newargs[2:end]...];
             type = SymbolicUtils.symtype(ex), shape = SymbolicUtils.shape(ex)
         )
     end
@@ -3401,8 +3450,17 @@ function array_broadcast_call(op, newargs; lazy = false)
     # node per point. Unwrapped, numbers alone evaluate to a numeric array (one constant)
     # and anything symbolic gives a single lazy broadcast. Only laplacian coefficients ask
     # for the latter: a long forcing term nested that way overflows the compiler's stack.
+    # A table is called at every evaluation, since its values can change.
     values = Any[unwrap_const(safe_unwrap(a)) for a in newargs]
-    op isa Function && all(is_numeric_value, values) && return broadcast(op, values...)
+    if all(is_numeric_value, values)
+        op isa Function && return broadcast(op, values...)
+        lazy |= is_callable_object(op)
+    end
+    # Next to a slice, the generated code would iterate over a table among the arguments.
+    if any(a -> unwrap(a) isa SymbolicUtils.BasicSymbolic && is_array_valued(a), newargs)
+        all(v -> v isa AbstractArray || broadcasts_as_value(v), values) ||
+            throw(ArrayFormFallback("unhandled object in a call of $op"))
+    end
     lazy || return broadcast(op, newargs...)
     return Symbolics.wrap(broadcast(op, map(array_symbolic_const, values)...))
 end
@@ -3498,7 +3556,7 @@ function arrayify(expr, ctx)
             inner = safe_unwrap(args[1])
             if iscall(inner)
                 iop = operation(inner)
-                if iop isa Function || is_symbolic_parameter(iop)
+                if is_pointwise_call(iop)
                     inputs = callable_inputs(arguments(inner), ctx)
                     inputs === nothing &&
                         throw(ArrayFormFallback("unhandled callable getindex in $expr"))
@@ -3514,10 +3572,7 @@ function arrayify(expr, ctx)
             end
         end
     end
-    if !(op isa Function) && !is_symbolic_parameter(op)
-        # Symbolic operators (`Integral`, ...) cannot be broadcast over slices.
-        throw(ArrayFormFallback("unhandled operation $op in $expr"))
-    end
+    is_pointwise_call(op) || throw(ArrayFormFallback("unhandled operation $op in $expr"))
     if length(arguments(expr)) == 2 && is_array_literal(arguments(expr)[1])
         inputs = callable_inputs(arguments(expr), ctx)
         inputs === nothing && throw(ArrayFormFallback("unhandled array literal in $expr"))
