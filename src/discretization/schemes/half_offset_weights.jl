@@ -163,9 +163,11 @@ function half_offset_operator_from_rows(dx, order, width, row)
     }(1, order, dx, 1, width, center, boundary_width, radius, low, high, 0, nothing, nothing)
 end
 
+const NONUNIFORM_FLUX_WIDTH = 8
+
 function nonuniform_flux_correction(faces, steps)
     m = length(steps)
-    band = 3
+    band = (NONUNIFORM_FLUX_WIDTH - 2) ÷ 2
     m > band || return zeros(eltype(steps), 1, m), steps, 2
     squares = steps .^ 2 ./ 4
     target = cumsum(steps .* (dot(steps, squares) / sum(steps) .- squares))
@@ -191,7 +193,7 @@ function nonuniform_flux_correction(faces, steps)
         end
         view(correction, :, i) ./= steps[i]
     end
-    all(>(0), mass) && return correction, mass, 2band + 2
+    all(>(0), mass) && return correction, mass, NONUNIFORM_FLUX_WIDTH
     return zeros(eltype(steps), 1, m), steps, 2
 end
 
