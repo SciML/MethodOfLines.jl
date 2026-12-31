@@ -98,6 +98,7 @@ Currently, the package can discretize almost any system, with some assumptions l
   - That odd order derivatives do not multiply or divide each other, unless the WENO Scheme is used.
   - That the WENO scheme must be used when there are mixed derivatives.
   - Note that the WENO Scheme is often unstable in more than 1 spatial dimension due to difficulties with boundary handling, this can be avoided if you supply 2 or more bcs per boundary in the dimension along which an advection term acts.
+  - In array-form sums and products, custom literal values or callables of the same type with identical printed representations retain their relative input order.
 
 ## Reproducibility
 
