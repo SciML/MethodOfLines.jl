@@ -4125,7 +4125,7 @@ function expand_untransformed_mixed_derivatives(ex, s::DiscreteSpace)
     end
     new_args = map(a -> expand_untransformed_mixed_derivatives(a, s), args)
     if any(i -> !isequal(new_args[i], args[i]), eachindex(args))
-        return TermInterface.maketerm(typeof(u), op, new_args, SymbolicUtils.metadata(u))
+        return TermInterface.maketerm(typeof(u), op, new_args, TermInterface.metadata(u))
     end
     return ex
 end
