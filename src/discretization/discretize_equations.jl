@@ -2918,11 +2918,21 @@ end
     inputs[J] = :(indices[$i])
     inner = Expr(:ref, :A)
     append!(inner.args, inputs)
-    return :(Symbolics.wrap(Symbolics.@arrayop $output $inner $i in 1:length(indices)))
+    gather = Expr(
+        :macrocall, GlobalRef(Symbolics, Symbol("@arrayop")), LineNumberNode(@__LINE__, @__FILE__),
+        output, inner
+    )
+    # The unshifted axes can be slices of a larger symbolic array.
+    for (k, idx) in enumerate(output.args)
+        len = k == J ? :(length(indices)) : :(size(A, $k))
+        push!(gather.args, :($idx in 1:$len))
+    end
+    return :(Symbolics.wrap($gather))
 end
 
 function array_indexed_half_offset(D, values, rows, len, j)
     stencils = [array_half_offset_branch(D, i, len, nothing) for i in rows]
+    # The two-face fallback and the compact correction use the same array expression.
     width = max(NONUNIFORM_FLUX_WIDTH, D.stencil_length, D.boundary_stencil_length)
     N = ndims(values)
     shape = ntuple(k -> k == j ? length(rows) : 1, N)
@@ -2932,7 +2942,7 @@ function array_indexed_half_offset(D, values, rows, len, j)
         indices = [i + get(taps, k, first(taps)) for (i, (_, taps)) in zip(rows, stencils)]
         vals = [get(coefs, k, zero(eltype(coefs))) for (coefs, _) in stencils]
         weights[k] = reshape(vals, shape)
-        slices[k] = array_flux_gather(values, SymbolicUtils.Const{SymbolicUtils.SymReal}(indices), Val(j))
+        slices[k] = array_flux_gather(values, array_symbolic_const(indices), Val(j))
     end
     return array_stencil(weights, slices)
 end
