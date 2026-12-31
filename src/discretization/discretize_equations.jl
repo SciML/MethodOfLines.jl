@@ -2918,33 +2918,43 @@ end
     inputs[J] = :(indices[$i])
     inner = Expr(:ref, :A)
     append!(inner.args, inputs)
+    push!(output.args, 1)
     gather = Expr(
         :macrocall, GlobalRef(Symbolics, Symbol("@arrayop")), LineNumberNode(@__LINE__, @__FILE__),
         output, inner
     )
     # The unshifted axes can be slices of a larger symbolic array.
-    for (k, idx) in enumerate(output.args)
+    for k in 1:N
         len = k == J ? :(length(indices)) : :(size(A, $k))
-        push!(gather.args, :($idx in 1:$len))
+        push!(gather.args, :($(output.args[k]) in 1:$len))
     end
     return :(Symbolics.wrap($gather))
+end
+
+@generated function array_flux_contract(taps::Symbolics.Arr{T, N}, weights, ::Val{J}) where {T, N, J}
+    output = Expr(:tuple)
+    append!(output.args, [gensym(:i) for _ in 1:(N - 1)])
+    k = gensym(:tap)
+    sample = Expr(:ref, :taps)
+    append!(sample.args, output.args)
+    push!(sample.args, k)
+    weight = :(weights[$(output.args[J]), $k])
+    return :(Symbolics.wrap(Symbolics.@arrayop $output $sample * $weight))
 end
 
 function array_indexed_half_offset(D, values, rows, len, j)
     stencils = [array_half_offset_branch(D, i, len, nothing) for i in rows]
     # The two-face fallback and the compact correction use the same array expression.
     width = max(NONUNIFORM_FLUX_WIDTH, D.stencil_length, D.boundary_stencil_length)
-    N = ndims(values)
-    shape = ntuple(k -> k == j ? length(rows) : 1, N)
-    weights = Vector{Array{eltype(D.dx), N}}(undef, width)
-    slices = Vector{typeof(values)}(undef, width)
-    for k in 1:width
+    ranges = ntuple(i -> 1:(i == j ? length(rows) : size(values, i)), ndims(values))
+    regions = [(ranges..., k:k) for k in 1:width]
+    slices = map(1:width) do k
         indices = [i + get(taps, k, first(taps)) for (i, (_, taps)) in zip(rows, stencils)]
-        vals = [get(coefs, k, zero(eltype(coefs))) for (coefs, _) in stencils]
-        weights[k] = reshape(vals, shape)
-        slices[k] = array_flux_gather(values, array_symbolic_const(indices), Val(j))
+        return safe_unwrap(array_flux_gather(values, array_symbolic_const(indices), Val(j)))
     end
-    return array_stencil(weights, slices)
+    weights = [get(coefs, k, zero(eltype(coefs))) for (coefs, _) in stencils, k in 1:width]
+    taps = Symbolics.wrap(SymbolicUtils.ArrayMaker{SymbolicUtils.SymReal}(regions, slices))
+    return array_flux_contract(taps, weights, Val(j))
 end
 
 function array_nonlinear_flux(stencil, xvals, m, s, depvars, derivweights, ranges, indexmap, orders)
