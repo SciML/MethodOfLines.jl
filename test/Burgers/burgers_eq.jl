@@ -1,6 +1,7 @@
 using ModelingToolkit, MethodOfLines, LinearAlgebra, OrdinaryDiffEq, Test
 using DomainSets
 using StableRNGs
+using SciMLBase: successful_retcode
 #using Plots
 
 @testset "Inviscid Burgers equation, 1D, upwind, u(0, x) ~ x" begin
@@ -100,6 +101,36 @@ end
         u_analytic = analytic_u.([t], x_disc)
         u_disc = solu[i, :]
         @test all(isapprox.(u_analytic, u_disc, atol = 1.0e-3))
+    end
+end
+
+@testset "Edge-aligned WENO for inviscid Burgers at benchmark tolerances" begin
+    @parameters t x
+    @variables u(..)
+    Dt, Dx = Differential(t), Differential(x)
+    equation = Dt(u(t, x)) ~ -u(t, x) * Dx(u(t, x))
+    domains = [t ∈ Interval(0.0, 6.0), x ∈ Interval(0.0, 1.0)]
+    discretization = MOLFiniteDifference(
+        [x => 0.01], t; advection_scheme = WENOScheme(), grid_align = edge_align
+    )
+
+    for offset in (0.0, 1.0)
+        exact(time, position) = (position - offset) / (1 + time)
+        bcs = [u(0, x) ~ exact(0, x), u(t, 0.0) ~ exact(t, 0.0), u(t, 1.0) ~ exact(t, 1.0)]
+        @named system = PDESystem(
+            equation, bcs, domains, [t, x], [u(t, x)]; analytic = u(t, x) ~ exact(t, x)
+        )
+        prob = discretize(system, discretization; analytic = system.analytic_func)
+        for (abstol, reltol, error_bound) in ((1.0e-5, 0.1, 0.01), (1.0e-6, 0.01, 0.002))
+            sol = solve(
+                prob, FBDF(); abstol, reltol, save_everystep = false, maxiters = 100_000,
+                wrap = Val(false), timeseries_errors = false, dense_errors = false
+            )
+            final_error = sol.errors === nothing ? NaN : get(sol.errors, :final, NaN)
+            @test successful_retcode(sol)
+            @test last(sol.t) == 6.0
+            @test 0 <= final_error < error_bound
+        end
     end
 end
 
