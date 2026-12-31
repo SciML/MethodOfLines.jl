@@ -258,6 +258,29 @@ integral_profile(c) = IntegralProfile(c)
     prob = discretize(pde_system, MOLFiniteDifference([x => 0.1], t))
     sol = solve(prob; abstol = 1.0e-10, reltol = 1.0e-10)
 
+    @test MethodOfLines.rule_eligibility(eqs[2], nothing).contains_integral
+    @test !MethodOfLines.rule_eligibility(eqs[2], nothing).contains_running_integral
+
     # the integral of 2x over (0, 1) is 1, so w = t + t^2/2
     @test sol[w(t, x)][end, :] ≈ fill(1.5, length(sol[x])) atol = 1.0e-6
+end
+
+@testset "Running integral inside a symbolic call operation" begin
+    @parameters t x
+    @variables u(..) w(..)
+    Dt = Differential(t)
+    Ix = Integral(x in DomainSets.ClosedInterval(0.0, x))
+    eqs = [u(t, x) ~ 2x, Dt(w(t, x)) ~ integral_profile(Ix(u(t, x)))(t) + u(t, x)]
+    bcs = [w(0, x) ~ 0.0, u(t, 0.0) ~ 0.0, u(t, 1.0) ~ 2.0]
+    domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)]
+    @named pde_system = PDESystem(eqs, bcs, domains, [t, x], [u(t, x), w(t, x)])
+
+    @test MethodOfLines.rule_eligibility(eqs[2], nothing).contains_running_integral
+    prob = discretize(pde_system, MOLFiniteDifference([x => 0.1], t))
+    sol = solve(prob; abstol = 1.0e-10, reltol = 1.0e-10)
+    @test MethodOfLines.SciMLBase.successful_retcode(sol)
+
+    # At t=1, the integrated forcing is 1.5x^2 + 2x.
+    xs = sol[x]
+    @test sol[w(t, x)][end, :] ≈ 1.5 .* xs .^ 2 .+ 2 .* xs atol = 1.0e-6
 end

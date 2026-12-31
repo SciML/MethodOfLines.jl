@@ -94,7 +94,8 @@ function rule_eligibility(pde, s)
     needs_boundary_rules = contains_integral ||
         !isempty(array_numeric_arg_depvars(pde, s)) ||
         has_call_operation(safe_unwrap(pde.lhs)) || has_call_operation(safe_unwrap(pde.rhs))
-    return (; contains_integral, needs_boundary_rules)
+    contains_running_integral = contains_integral && has_integral(pde, is_running_integral)
+    return (; contains_integral, contains_running_integral, needs_boundary_rules)
 end
 
 function discretize_equation_at_point(
@@ -107,7 +108,7 @@ function discretize_equation_at_point(
     rules = vcat(
         generate_finite_difference_rules(
             II, s, depvars, pde, derivweights, bcmap, indexmap;
-            eligibility.contains_integral
+            eligibility.contains_integral, eligibility.contains_running_integral
         ),
         boundaryrules,
         valmaps(s, eqvar, depvars, II, indexmap),

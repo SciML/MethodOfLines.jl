@@ -47,7 +47,8 @@ Please submit an issue if you know of any special cases which impact stability o
 function generate_finite_difference_rules(
         II::CartesianIndex, s::DiscreteSpace, depvars, pde::Equation,
         derivweights::DifferentialDiscretizer, bmap, indexmap;
-        contains_integral = has_integral(pde)
+        contains_integral = has_integral(pde),
+        contains_running_integral = contains_integral && has_integral(pde, is_running_integral)
     )
     terms = split_terms(pde, s.x̄)
     if length(II) != 0
@@ -104,7 +105,7 @@ function generate_finite_difference_rules(
         )
         # The running-integral rules cost O(index) symbolic terms each, so building them at
         # every point is quadratic in the grid size.
-        integration_rules = contains_integral ?
+        integration_rules = contains_running_integral ?
             vec(generate_euler_integration_rules(II, s, stencilvars, indexmap, terms)) : []
     else
         central_deriv_rules_cartesian = []
@@ -133,7 +134,7 @@ end
 function generate_finite_difference_rules(
         II::CartesianIndex, s::DiscreteSpace{W, M, G}, depvars,
         pde::Equation, derivweights::DifferentialDiscretizer,
-        bmap, indexmap; contains_integral = has_integral(pde)
+        bmap, indexmap; contains_integral = has_integral(pde), contains_running_integral = false
     ) where {W, M, G <: StaggeredGrid}
     terms = split_terms(pde, s.x̄)
     if length(II) != 0
