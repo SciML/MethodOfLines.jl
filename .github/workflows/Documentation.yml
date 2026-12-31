@@ -8,8 +8,12 @@ on:
   pull_request:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch || github.ref != 'refs/tags/v*' }}
+  group: >-
+    ${{ (github.event_name != 'pull_request'
+        || (github.event.pull_request.head.repo.full_name == github.repository
+            && github.actor != 'dependabot[bot]'))
+        && 'docs-gh-pages' || format('docs-build-{0}', github.ref) }}
+  queue: max
 
 jobs:
   build-and-deploy-docs:
