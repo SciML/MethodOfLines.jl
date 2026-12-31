@@ -306,3 +306,39 @@ end
         @test maximum(abs, sol[grid[field]][end] .- reference) < 1.0e-8
     end
 end
+
+@testset "WENO mixed-diffusion corners with singular or nonlinear walls" begin
+    @parameters t x y
+    @variables u(..)
+    Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
+    field = u(t, x, y)
+    weighted = expm1(y) * u(t, 0, y) ~ exp(y) - 1
+    cubic_x = u(t, 0, y)^3 ~ 1.0
+    cubic_y = u(t, x, 0)^3 ~ 1.0
+    linear_y = u(t, x, 0) ~ 1.0
+    eq = Dt(field) ~ Dx(Dx(field)) + Dy(Dy(field)) + 0.8 * Dx(Dy(field))
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    analytic = Dict(field => ((p, t, x, y) -> 1.0))
+    g = [0.0, 0.1, 0.23, 0.41, 0.55, 0.72, 0.86, 1.0]
+    for (wall, lower_x, lower_y) in (
+                ("weighted wall", weighted, linear_y),
+                ("cubic wall", cubic_x, linear_y),
+                ("two cubic walls", cubic_x, cubic_y),
+            ), grid_align in (center_align, edge_align)
+        @testset "$wall, $grid_align" begin
+            @named pdesys = PDESystem(
+                [eq], [u(0, x, y) ~ 1.0, lower_x, u(t, 1, y) ~ 1.0, lower_y, u(t, x, 1) ~ 1.0],
+                domains, [t, x, y], [field]
+            )
+            disc = MOLFiniteDifference([x => g, y => g], t; grid_align, advection_scheme = WENOScheme())
+            grid = get_discrete(pdesys, disc)
+            prob = discretize(pdesys, disc; analytic)
+            sol = solve(prob, Rodas5P(); abstol = 1.0e-10, reltol = 1.0e-10, wrap = Val(false))
+            @test successful_retcode(sol)
+            @test sol.t[end] == 0.1
+            vals = sol[grid[field]][end]
+            @test all(isfinite, vals)
+            @test maximum(abs, vals .- 1.0) < 1.0e-12
+        end
+    end
+end

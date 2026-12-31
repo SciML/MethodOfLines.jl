@@ -30,6 +30,8 @@ Supports only first order derivatives, other odd order derivatives are unsupport
 
 Nonuniform grids are supported: when a grid vector is supplied for a spatial variable, a node-centered nonuniform WENO-5 reconstruction (4th order accurate in smooth regions) is used, with one-sided reconstructions at physical boundaries. See the [WENO tutorial](@ref weno_tutorial) for a worked example.
 
+In 2D, WENO applies prescribed corner values when both adjacent boundary bands are one node wide, both walls have order-zero conditions, and at least one condition gives usable linear data at the physical corner. On edge-aligned grids, WENO imposes the value on the interpolant at the physical corner.
+
 Periodic and interface boundary conditions are supported on nonuniform grids. Stencils that wrap across a periodic boundary or an interface between two domains are evaluated with the exact physical coordinates of the connected grid, so no accuracy is lost at the seam. The grids on either side of an interface do not need to match when a nonuniform grid vector is supplied for both connected variables. This applies to first-order (advection) derivatives only: systems with spatial derivative orders above 1 in variables connected by a mismatched-grid interface are rejected at discretization time, since higher-order stencils are not coordinate-aware at the interface.
 
 Specified on pages 8-9 of [this document](https://repository.library.brown.edu/studio/item/bdr:297524/PDF/)

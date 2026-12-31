@@ -450,11 +450,15 @@ function array_dirichlet_corner_data(s, u, ranges, J, bcmap; coords = nothing)
         isempty(dir) && return nothing
         if val === nothing
             b = first(dir)
+            if coords !== nothing
+                F = array_physical_corner_value(b, s, args, coords)
+                F === nothing || (val = fill(F, map(length, ranges)))
+                continue
+            end
             F = symbolic_linear_solve(b.eq, b.u)
             isequal(Symbolics.value(F), NaN) && return nothing
             val = map(CartesianIndices(map(length, ranges))) do I
                 sub = Dict(args[k] => s.grid[args[k]][ranges[k][I[k]]] for k in 1:length(args))
-                coords === nothing || merge!(sub, coords)
                 substitute(expand_derivatives(F), sub)
             end
             all(w -> _is_corner_data(Symbolics.unwrap(w), s, args), val) || return nothing
@@ -463,7 +467,22 @@ function array_dirichlet_corner_data(s, u, ranges, J, bcmap; coords = nothing)
     return val
 end
 
-function _is_corner_data(ex, s, args)
+function array_physical_corner_value(b, s, args, coords)
+    a, r, linear = Symbolics.linear_expansion(b.eq.lhs - b.eq.rhs, b.u)
+    linear || return nothing
+    a = Symbolics.value(substitute(expand_derivatives(a), coords; fold = Val(true)))
+    a isa Number && (iszero(a) || !isfinite(a)) && return nothing
+    r = Symbolics.value(substitute(expand_derivatives(r), coords; fold = Val(true)))
+    r isa Number && !isfinite(r) && return nothing
+    val = -r / a
+    return _is_corner_data(val, s, args; finite = true) ? val : nothing
+end
+
+function _is_corner_data(ex, s, args; finite = false)
+    if finite
+        val = unwrap_const(ex)
+        val isa Number && return isfinite(val)
+    end
     ex isa SymbolicUtils.BasicSymbolic || return true
     iscall(ex) || return !any(a -> isequal(ex, Symbolics.unwrap(a)), args)
     op = operation(ex)
@@ -474,7 +493,7 @@ function _is_corner_data(ex, s, args)
             any(p -> isequal(unwrap(p isa Pair ? first(p) : p), base), params(s))
     end
     any(isequal(op, operation(unwrap(d))) for d in s.ū) && return false
-    return all(a -> _is_corner_data(a, s, args), arguments(ex))
+    return all(a -> _is_corner_data(a, s, args; finite), arguments(ex))
 end
 
 const _fused_operations = (+, -, *, /)
