@@ -470,30 +470,38 @@ end
 function array_physical_corner_value(b, s, args, coords)
     a, r, linear = Symbolics.linear_expansion(b.eq.lhs - b.eq.rhs, b.u)
     linear || return nothing
-    a = Symbolics.value(substitute(expand_derivatives(a), coords; fold = Val(true)))
-    a isa Number && (iszero(a) || !isfinite(a)) && return nothing
-    r = Symbolics.value(substitute(expand_derivatives(r), coords; fold = Val(true)))
-    r isa Number && !isfinite(r) && return nothing
-    val = -r / a
+    val = try
+        a = Symbolics.value(substitute(expand_derivatives(a), coords; fold = Val(true)))
+        a isa Number && isfinite(a) && !iszero(a) || return nothing
+        r = Symbolics.value(substitute(expand_derivatives(r), coords; fold = Val(true)))
+        -r / a
+    catch err
+        err isa DomainError || rethrow()
+        return nothing
+    end
     return _is_corner_data(val, s, args; finite = true) ? val : nothing
 end
 
 function _is_corner_data(ex, s, args; finite = false)
-    if finite
-        val = unwrap_const(ex)
-        val isa Number && return isfinite(val)
+    nonfinite(x) = x isa Number && !isfinite(x)
+    recurse(node) = operation(node) !== getindex
+    return !SymbolicUtils.query(ex; recurse) do node
+        finite && nonfinite(unwrap_const(node)) && return true
+        node isa SymbolicUtils.BasicSymbolic || return false
+        iscall(node) || return any(a -> isequal(node, Symbolics.unwrap(a)), args)
+        if finite && (SymbolicUtils.isadd(node) || SymbolicUtils.ismul(node))
+            # query visits the symbolic keys, while coefficients and exponents are stored separately.
+            (nonfinite(node.coeff) || any(nonfinite, values(node.dict))) && return true
+        end
+        op = operation(node)
+        op isa Differential && return true
+        if op === getindex
+            base, idxs = Iterators.peel(arguments(node))
+            all(i -> unwrap_const(i) isa Integer, idxs) || return true
+            return !any(p -> isequal(unwrap(p isa Pair ? first(p) : p), base), params(s))
+        end
+        return any(isequal(op, operation(unwrap(d))) for d in s.ū)
     end
-    ex isa SymbolicUtils.BasicSymbolic || return true
-    iscall(ex) || return !any(a -> isequal(ex, Symbolics.unwrap(a)), args)
-    op = operation(ex)
-    op isa Differential && return false
-    if op === getindex
-        base, idxs = Iterators.peel(arguments(ex))
-        return all(i -> unwrap_const(i) isa Integer, idxs) &&
-            any(p -> isequal(unwrap(p isa Pair ? first(p) : p), base), params(s))
-    end
-    any(isequal(op, operation(unwrap(d))) for d in s.ū) && return false
-    return all(a -> _is_corner_data(a, s, args; finite), arguments(ex))
 end
 
 const _fused_operations = (+, -, *, /)

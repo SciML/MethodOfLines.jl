@@ -1,7 +1,8 @@
 using ModelingToolkit, MethodOfLines, LinearAlgebra, OrdinaryDiffEq, Test
 using DomainSets
 using StableRNGs
-using SciMLBase: successful_retcode
+using SciMLBase: DAEProblem, successful_retcode
+using Symbolics: @register_symbolic
 #using Plots
 
 @testset "Inviscid Burgers equation, 1D, upwind, u(0, x) ~ x" begin
@@ -339,6 +340,57 @@ end
             vals = sol[grid[field]][end]
             @test all(isfinite, vals)
             @test maximum(abs, vals .- 1.0) < 1.0e-12
+        end
+    end
+end
+
+weno_open_wall(y) = iszero(y) ? throw(DomainError(y, "open wall excludes zero")) : 1.0
+@register_symbolic weno_open_wall(y)
+
+@testset "WENO mixed-diffusion corners with unavailable wall data" begin
+    @parameters t x y p
+    @variables u(..)
+    Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
+    field = u(t, x, y)
+    eq = Dt(field) ~ Dx(Dx(field)) + Dy(Dy(field)) + 0.8 * Dx(Dy(field))
+    domains = [t ∈ Interval(0.0, 0.05), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    g = [0.0, 0.09, 0.21, 0.37, 0.51, 0.68, 0.81, 0.91, 1.0]
+    analytic = Dict(field => ((p, t, x, y) -> 1.0))
+    direct_x = u(t, 0, y) ~ 1.0
+    direct_y = u(t, x, 0) ~ 1.0
+    open_x = u(t, 0, y) ~ weno_open_wall(y)
+    open_y = u(t, x, 0) ~ weno_open_wall(x)
+    for (wall, lower_x, lower_y, ps) in (
+                ("time-dependent pivot", (y + t) * u(t, 0, y) ~ y + log1p(expm1(t)), direct_y, []),
+                ("parameter-dependent pivot", (y + p) * u(t, 0, y) ~ y + log1p(expm1(p)), direct_y, [p => 0.0]),
+                ("open wall", open_x, direct_y, []),
+                ("two open walls", open_x, open_y, []),
+                ("direct walls", direct_x, direct_y, []),
+            ), grid_align in (center_align, edge_align)
+        @testset "$wall, $grid_align" begin
+            @named pdesys = PDESystem(
+                [eq], [u(0, x, y) ~ 1.0, lower_x, u(t, 1, y) ~ 1.0, lower_y, u(t, x, 1) ~ 1.0],
+                domains, [t, x, y], [field], ps
+            )
+            disc = MOLFiniteDifference([x => g, y => g], t; grid_align, advection_scheme = WENOScheme())
+            grid = get_discrete(pdesys, disc)
+            ode = discretize(pdesys, disc; analytic)
+            rhs = similar(ode.u0)
+            ode.f(rhs, ode.u0, ode.p, 0.0)
+            @test maximum(abs, rhs) < 1.0e-10
+
+            dae = discretize(pdesys, disc; fallback = false)
+            @test dae isa DAEProblem
+            residual = similar(dae.u0)
+            dae.f(residual, zero(dae.du0), one.(dae.u0), dae.p, 0.0)
+            @test maximum(abs, residual) < 1.0e-10
+
+            options = (; abstol = 1.0e-10, reltol = 1.0e-10, wrap = Val(false))
+            for sol in (solve(ode, Rodas5P(); options...), solve(dae; options...))
+                @test successful_retcode(sol)
+                @test sol.t[end] == 0.05
+                @test maximum(abs, sol[grid[field]][end] .- 1.0) < 1.0e-10
+            end
         end
     end
 end
