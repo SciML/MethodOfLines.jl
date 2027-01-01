@@ -3446,24 +3446,108 @@ end
     SymbolicUtils.Code.is_elementwise_call(::typeof(mol_broadcast)) = true
 end
 
+function compare_broadcast_operands(a, b, cache)::Int
+    @nospecialize a b
+    a === b && return 0
+    typeof(a) === typeof(b) || return cmp(string(typeof(a)), string(typeof(b)))
+    return cmp(repr(a), repr(b))
+end
+
+compare_broadcast_operands(a::T, b::T, cache) where {T <: Union{Integer, AbstractFloat}} =
+    cmp(a, b)
+
+compare_broadcast_operands(a::T, b::T, cache) where {T <: AbstractUnitRange{Int}} =
+    cmp((first(a), last(a)), (first(b), last(b)))
+
+function compare_broadcast_operands(
+        a::T, b::T, cache
+    ) where {T <: Vector{<:Real}}
+    order = cmp(length(a), length(b))
+    iszero(order) || return order
+    return cmp(a, b)
+end
+
+function compare_broadcast_operands(
+        a::T, b::T, cache
+    ) where {T <: Array{<:Real}}
+    order = cmp(size(a), size(b))
+    iszero(order) || return order
+    return compare_broadcast_arguments(a, b, cache)
+end
+
+function broadcast_order_arguments(ex, cache)
+    if SymbolicUtils.isadd(ex) || SymbolicUtils.ismul(ex)
+        return get!(cache, ex) do
+            sort!(collect(arguments(ex)); lt = (a, b) -> compare_broadcast_operands(a, b, cache) < 0)
+        end
+    end
+    return arguments(ex)
+end
+
+function compare_broadcast_arguments(args_a, args_b, cache)::Int
+    for (left, right) in zip(args_a, args_b)
+        order = compare_broadcast_operands(left, right, cache)
+        iszero(order) || return order
+    end
+    return cmp(length(args_a), length(args_b))
+end
+
+function compare_broadcast_operands(
+        a::SymbolicUtils.BasicSymbolic, b::SymbolicUtils.BasicSymbolic, cache
+    )::Int
+    a === b && return 0
+    call_a, call_b = iscall(a), iscall(b)
+    call_a == call_b || return cmp(call_a, call_b)
+    if call_a
+        order = compare_broadcast_operands(operation(a), operation(b), cache)
+        iszero(order) || return order
+        order = compare_broadcast_arguments(
+            broadcast_order_arguments(a, cache), broadcast_order_arguments(b, cache), cache
+        )
+    else
+        sym_a, sym_b = SymbolicUtils.issym(a), SymbolicUtils.issym(b)
+        sym_a == sym_b || return cmp(sym_a, sym_b)
+        sym_a || return compare_broadcast_operands(unwrap_const(a), unwrap_const(b), cache)
+        order = cmp(nameof(a), nameof(b))
+    end
+    iszero(order) || return order
+
+    type_a, type_b = SymbolicUtils.symtype(a), SymbolicUtils.symtype(b)
+    type_a === type_b || return cmp(string(type_a), string(type_b))
+    shape_a, shape_b = SymbolicUtils.shape(a), SymbolicUtils.shape(b)
+    return isequal(shape_a, shape_b) ? 0 : cmp(repr(shape_a), repr(shape_b))
+end
+
 """
     array_noinline_broadcasts(ex)
 
 `ex` (an expression or an equation) with each symbolic `broadcast` spelled as
 [`mol_broadcast`](@ref).
 """
-function array_noinline_broadcasts(eq::Equation)
-    return Equation(array_noinline_broadcasts(eq.lhs), array_noinline_broadcasts(eq.rhs))
+array_noinline_broadcasts(ex) =
+    array_noinline_broadcasts(ex, IdDict{SymbolicUtils.BasicSymbolic, Vector{SymbolicUtils.BasicSymbolic}}())
+
+function array_noinline_broadcasts(eq::Equation, cache)
+    return Equation(array_noinline_broadcasts(eq.lhs, cache), array_noinline_broadcasts(eq.rhs, cache))
 end
-function array_noinline_broadcasts(ex)
+
+function array_noinline_broadcasts(ex, cache)
     ex = safe_unwrap(ex)
     ex isa SymbolicUtils.BasicSymbolic && iscall(ex) || return ex
     args = arguments(ex)
-    newargs = map(array_noinline_broadcasts, args)
-    if operation(ex) === broadcast
+    op = operation(ex)
+    newargs = [array_noinline_broadcasts(arg, cache) for arg in args]
+    if op === broadcast || op === mol_broadcast
+        f = unwrap_const(first(newargs))
+        if length(newargs) > 2 && (f === (+) || f === (*))
+            # Sort without evaluating the operator on whole slices.
+            sort!(
+                view(newargs, 2:length(newargs));
+                lt = (a, b) -> compare_broadcast_operands(a, b, cache) < 0
+            )
+        end
         return SymbolicUtils.Term{SymbolicUtils.SymReal}(
-            mol_broadcast, collect(Any, newargs);
-            type = SymbolicUtils.symtype(ex), shape = SymbolicUtils.shape(ex)
+            mol_broadcast, newargs; type = SymbolicUtils.symtype(ex), shape = SymbolicUtils.shape(ex)
         )
     end
     return all(map(===, args, newargs)) ? ex : array_rebuild(ex, newargs)
@@ -3474,10 +3558,10 @@ function array_rebuild(ex, newargs)
     # A term keeps its own type: registered array functions can carry a `UnionAll`
     # symtype that `maketerm` cannot re-derive.
     SymbolicUtils.isterm(ex) && return SymbolicUtils.Term{SymbolicUtils.SymReal}(
-        operation(ex), collect(Any, newargs); type = SymbolicUtils.symtype(ex),
+        op, newargs; type = SymbolicUtils.symtype(ex),
         shape = SymbolicUtils.shape(ex), metadata = TermInterface.metadata(ex)
     )
-    return TermInterface.maketerm(typeof(ex), operation(ex), newargs, TermInterface.metadata(ex))
+    return TermInterface.maketerm(typeof(ex), op, newargs, TermInterface.metadata(ex))
 end
 
 array_iszero(x) = (v = unwrap_const(safe_unwrap(x)); v isa Number && iszero(v))

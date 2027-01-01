@@ -44,8 +44,9 @@ function CompleteUpwindDifference(
     ]
     low_boundary_coefs = convert(SVector{low_boundary_point_count}, _low_boundary_coefs)
 
-    high_boundary_x = 0.0:-1.0:(-(boundary_stencil_length - 1.0))
+    high_boundary_x = (-(boundary_stencil_length - 1.0)):0.0
     R_boundary_deriv_spots = 0.0:-1.0:(-(high_boundary_point_count - 1.0))
+    # Entry k belongs to the point k places from the end, as `_upwind_difference` indexes it.
     _high_boundary_coefs = SVector{boundary_stencil_length, T}[
         convert(
             SVector{
@@ -53,10 +54,8 @@ function CompleteUpwindDifference(
                 T,
             },
             (
-                (
-                    -1 /
-                        dx
-                )^derivative_order
+                1 /
+                    dx^derivative_order
             ) *
                 calculate_weights(
                 derivative_order,
@@ -68,10 +67,7 @@ function CompleteUpwindDifference(
             for x0 in
             R_boundary_deriv_spots
     ]
-    high_boundary_coefs = convert(
-        SVector{high_boundary_point_count},
-        reverse(_high_boundary_coefs)
-    )
+    high_boundary_coefs = convert(SVector{high_boundary_point_count}, _high_boundary_coefs)
 
     coefficients = nothing
 

@@ -6133,3 +6133,98 @@ bc_closure_allocations(f::F, II) where {F} = @allocated f(II)
     f2, direct2, _ = closures(heat2, hdisc, [x, y])
     @test length(f2(CartesianIndex(3, 3))) > length(direct2(CartesianIndex(3, 3)))
 end
+
+@testset "Commutative slice broadcasts preserve operands in a fixed order" begin
+    @variables A[1:8, 1:8] B[1:8, 1:8] C[1:8, 1:8] v[1:8] w[1:8]
+    a, b = A[1:4, 4:7], A[4:7, 4:7]
+    c, d = A[1:4, 1:4], A[4:7, 1:4]
+    stencil = (
+        broadcast(*, -729.0, a), broadcast(*, 729.0, b),
+        broadcast(*, -2187.0, c), broadcast(*, 2187.0, d),
+    )
+    finalize(expr) = MethodOfLines.array_noinline_broadcasts(Symbolics.unwrap(expr))
+    for (f, ops) in (
+            (+, stencil), (+, (a, b, a)), (+, (0.0, 1.0, 2.0, a, b)),
+            (+, (1.0, a)), (*, (v, w, v)), (*, (A, B, C)),
+            (*, (A[:, 1:1], B[1:1, :])), (+, (A, B[:, 1:1], C[1:1, :])),
+        )
+        expr = Symbolics.unwrap(broadcast(f, ops...))
+        canonical = finalize(expr)
+        @test isequal(canonical, finalize(broadcast(f, reverse(ops)...)))
+        @test isequal(canonical, finalize(broadcast(f, Base.tail(ops)..., first(ops))))
+        input = map(finalize, SymbolicUtils.arguments(expr))
+        output = SymbolicUtils.arguments(canonical)
+        @test length(output) == length(input)
+        @test all(arg -> count(isequal(arg), input) == count(isequal(arg), output), input)
+        @test size(canonical) == size(expr)
+    end
+    @test !isequal(finalize(broadcast(-, a, b)), finalize(broadcast(-, b, a)))
+end
+
+@testset "Dense stencil weights compare without rendering" begin
+    cache = IdDict{SymbolicUtils.BasicSymbolic, Vector{SymbolicUtils.BasicSymbolic}}()
+    short_a, short_b = [1.0, 2.0], [0.0, 2.0]
+    long_a = collect(2.0:4097)
+    long_b = copy(long_a)
+    long_b[1] = 10.0
+    for (a, b) in ((short_a, short_b), (long_a, long_b))
+        MethodOfLines.compare_broadcast_operands(a, b, cache)
+    end
+    short_alloc = @allocated MethodOfLines.compare_broadcast_operands(short_a, short_b, cache)
+    long_alloc = @allocated MethodOfLines.compare_broadcast_operands(long_a, long_b, cache)
+    @test long_alloc < short_alloc + 1024
+    @test MethodOfLines.compare_broadcast_operands(long_a, long_b, cache) < 0
+    @test MethodOfLines.compare_broadcast_operands(long_b, long_a, cache) > 0
+    @test MethodOfLines.compare_broadcast_operands(long_a, copy(long_a), cache) == 0
+
+    matrix_a = reshape(collect(2.0:17), 4, 4)
+    matrix_b = copy(matrix_a)
+    matrix_b[1] = 10.0
+    @test MethodOfLines.compare_broadcast_operands(matrix_a, matrix_b, cache) < 0
+    @test MethodOfLines.compare_broadcast_operands(matrix_b, matrix_a, cache) > 0
+
+    @variables u[1:2]
+    left = broadcast(*, [1.0, 2.0], u[1:2])
+    right = broadcast(*, [0.0, 2.0], u[1:2])
+    expr = Symbolics.unwrap(broadcast(+, left, right))
+    canonical = MethodOfLines.array_noinline_broadcasts(expr)
+    reversed = MethodOfLines.array_noinline_broadcasts(Symbolics.unwrap(broadcast(+, right, left)))
+    @test isequal(canonical, reversed)
+    input = map(
+        x -> MethodOfLines.array_noinline_broadcasts(Symbolics.unwrap(x)),
+        SymbolicUtils.arguments(expr)
+    )
+    output = SymbolicUtils.arguments(canonical)
+    @test length(output) == length(input)
+    @test all(arg -> count(isequal(arg), input) == count(isequal(arg), output), input)
+end
+
+function discretized_third_derivative_eqs(rhs)
+    @parameters t x y
+    @variables u(..)
+    Dt = Differential(t)
+    U = u(t, x, y)
+    bcs = [u(0, x, y) ~ sinpi(x) * sinpi(y), u(t, 0, y) ~ 0.0, u(t, x, 1) ~ 0.0]
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    @named pdesys = PDESystem(Dt(U) ~ rhs, bcs, domains, [t, x, y], [U])
+    n = 10
+    disc = MOLFiniteDifference([x => 1 / (n - 1), y => 1 / (n - 1)], t; approx_order = 2)
+    sys, _ = symbolic_discretize(pdesys, disc)
+    return get_eqs(sys)
+end
+
+@testset "2D third-derivative discretization keeps a fixed summand order" begin
+    @parameters t x y
+    @variables u(..)
+    Dx, Dy = Differential(x), Differential(y)
+    U = u(t, x, y)
+    rhs_a = (Dx^2)(U) + (Dy^2)(U) + (Dx^3)(U) + (Dy^3)(U)
+    rhs_b = (Dy^3)(U) + (Dx^3)(U) + (Dy^2)(U) + (Dx^2)(U)
+
+    eqs = discretized_third_derivative_eqs(rhs_a)
+    @test length(eqs) > 0
+    for _ in 1:4
+        @test isequal(discretized_third_derivative_eqs(rhs_a), eqs)
+    end
+    @test isequal(discretized_third_derivative_eqs(rhs_b), eqs)
+end
