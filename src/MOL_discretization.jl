@@ -243,7 +243,7 @@ function SciMLBase.ODEFunction(
             f_analytic = nothing
             if analytic !== nothing
                 analytic = analytic isa Dict ? analytic : Dict(analytic)
-                s = getmetadata(sys, ModelingToolkit.ProblemTypeCtx, nothing).discretespace
+                s = getmetadata(sys, ModelingToolkitBase.ProblemTypeCtx, nothing).discretespace
                 us = get_unknowns(simpsys)
                 gridlocs = get_gridloc.(us, (s,))
                 f_analytic = generate_function_from_gridlocs(analytic, gridlocs, s)
@@ -339,7 +339,7 @@ end
 
 function _stationary_problem(sys, discretization::MOLDiscretization; kwargs...)
     simpsys = mtkcompile(sys)
-    PDEBase.add_metadata!(getmetadata(sys, ModelingToolkit.ProblemTypeCtx, nothing), sys)
+    PDEBase.add_metadata!(getmetadata(sys, ModelingToolkitBase.ProblemTypeCtx, nothing), sys)
     u0_guess = Dict(u => 1.0 for u in get_unknowns(simpsys))
     return NonlinearProblem(
         simpsys, u0_guess; discretization.kwargs..., kwargs...
@@ -352,7 +352,7 @@ function _ode_problem(
     )
     simpsys = mtkcompile(sys)
     PDEBase.add_metadata!(
-        getmetadata(simpsys, ModelingToolkit.ProblemTypeCtx, nothing), sys
+        getmetadata(simpsys, ModelingToolkitBase.ProblemTypeCtx, nothing), sys
     )
     prob = ODEProblem(simpsys, nothing, tspan; discretization.kwargs..., kwargs...)
     analytic === nothing && return prob

@@ -6,12 +6,9 @@ using SciMLBase: DAEProblem, NonlinearProblem, ODEFunction, ODEProblem, SplitFun
     SplitODEProblem
 import DiffEqBase
 import ModelingToolkit
-using ModelingToolkit: get_unknowns,
-    get_eqs, get_bcs, get_dvs,
-    get_ivs
 import ModelingToolkitBase
-using ModelingToolkitBase: @named, @parameters, PDESystem, complete, initialization_equations,
-    mtkcompile
+using ModelingToolkitBase: @named, @parameters, PDESystem, complete, get_bcs,
+    get_dvs, get_eqs, get_ivs, get_unknowns, initialization_equations, mtkcompile
 import SymbolicIndexingInterface
 using SymbolicIndexingInterface: NotSymbolic, symbolic_type
 import SymbolicUtils

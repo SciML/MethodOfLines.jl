@@ -8,14 +8,14 @@ function SciMLBase.discretize(
     return try
         simpsys = mtkcompile(sys)
         if tspan === nothing
-            add_metadata!(getmetadata(sys, ModelingToolkit.ProblemTypeCtx, nothing), sys)
+            add_metadata!(getmetadata(sys, ModelingToolkitBase.ProblemTypeCtx, nothing), sys)
             unkns = get_unknowns(simpsys)
             return prob = NonlinearProblem(
                 simpsys, unkns .=> ones(length(unkns));
                 discretization.kwargs..., kwargs...
             )
         else
-            mol_metadata = getmetadata(simpsys, ModelingToolkit.ProblemTypeCtx, nothing)
+            mol_metadata = getmetadata(simpsys, ModelingToolkitBase.ProblemTypeCtx, nothing)
             add_metadata!(mol_metadata, sys)
             prob = ODEProblem(
                 simpsys, nothing, tspan;
@@ -227,7 +227,7 @@ function _group_update(sys, eqs, u0; lossy, fuse_broadcasts, codegen_kwargs...)
                 maker = SymbolicUtils.ArrayMaker{T}(regions, values; shape = sh)
             end
             _, iip = ModelingToolkitBase.build_function_wrapper(
-                sys, maker, dvs, ps..., ModelingToolkit.get_iv(sys), dt, ab...; p_start = 2,
+                sys, maker, dvs, ps..., ModelingToolkitBase.get_iv(sys), dt, ab...; p_start = 2,
                 p_end = 1 + length(ps), u_arg = 1, n_param_buffers = length(ps),
                 fuse_broadcasts, fuse_unalias = false, codegen_kwargs...
             )
