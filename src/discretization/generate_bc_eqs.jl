@@ -357,8 +357,7 @@ end
 """
 `generate_extrap_eqs`
 
-Pads the boundaries with extrapolation equations, extrapolated with 6th order lagrangian polynomials.
-Reuses `central_difference` as this already dispatches the correct stencil, given a `DerivativeOperator` which contains the correct weights.
+Pads the boundaries with polynomial extrapolation equations.
 """
 function generate_extrap_eqs!(disc_state, pde, u, s, derivweights, interiormap, bcmap)
     args = ivs(u, s)
@@ -370,34 +369,48 @@ function generate_extrap_eqs!(disc_state, pde, u, s, derivweights, interiormap, 
     ufunc(u, I, x) = s.discvars[u][I]
 
     eqmap = [[] for _ in CartesianIndices(s.discvars[u])]
+    function interior_stencil(boundary, target, j, x, islower, I1)
+        # Each ghost row samples only the interior to avoid dependent equations.
+        interior = interiormap.I[pde]
+        ntaps = min(boundary.boundary_stencil_length - 1, size(interior, j))
+        start = islower ? first(interior)[j] : last(interior)[j] - ntaps + 1
+        taps = start:(start + ntaps - 1)
+        grid = s.grid[x]
+        return calculate_weights(0, grid[target], grid[taps]), [(tap - target) * I1 for tap in taps]
+    end
+    extrapolate(::Nothing, boundary, II, bs, j, x) =
+        central_difference(boundary, II, s, bs, (j, x), u, ufunc)
+    extrapolate((weights, shifts), boundary, II, bs, j, x) =
+        central_difference(weights, II .+ shifts, x, u, ufunc)
     for (j, x) in enumerate(args)
-        ninterp = lowerextents[j] - vlower[j]
+        boundary = derivweights.boundary[x]
+        ninterp = min(lowerextents[j] - vlower[j], lowerextents[j] - 1)
+        independent_lower = lowerextents[j] == 2 && iszero(vlower[j])
         I1 = unitindex(length(args), j)
-        bs = bcmap[operation(u)][x]
+        bs = filter_interfaces(bcmap[operation(u)][x])
         haslower, hasupper = haslowerupper(bs, x)
         while lowerextents[j] > 0 && ninterp >= vlower[j]
             if haslower
                 break
             end
-            for Il in (edge(interiormap, s, u, j, true) .+ (ninterp * I1,))
-                expr = central_difference(
-                    derivweights.boundary[x], Il, s,
-                    filter_interfaces(bcmap[operation(u)][x]), (j, x), u, ufunc
-                )
+            row = edge(interiormap, s, u, j, true) .+ (ninterp * I1,)
+            stencil = independent_lower ? interior_stencil(boundary, first(row)[j], j, x, true, I1) : nothing
+            for Il in row
+                expr = extrapolate(stencil, boundary, Il, bs, j, x)
                 push!(eqmap[Il], expr)
             end
             ninterp = ninterp - 1
         end
-        ninterp = upperextents[j] - vupper[j]
+        ninterp = min(upperextents[j] - vupper[j], upperextents[j] - 1)
+        independent_upper = upperextents[j] == 2 && iszero(vupper[j])
         while upperextents[j] > 0 && ninterp >= vupper[j]
             if hasupper
                 break
             end
-            for Iu in (edge(interiormap, s, u, j, false) .- (ninterp * I1,))
-                expr = central_difference(
-                    derivweights.boundary[x], Iu, s,
-                    filter_interfaces(bcmap[operation(u)][x]), (j, x), u, ufunc
-                )
+            row = edge(interiormap, s, u, j, false) .- (ninterp * I1,)
+            stencil = independent_upper ? interior_stencil(boundary, first(row)[j], j, x, false, I1) : nothing
+            for Iu in row
+                expr = extrapolate(stencil, boundary, Iu, bs, j, x)
                 push!(eqmap[Iu], expr)
             end
             ninterp = ninterp - 1
