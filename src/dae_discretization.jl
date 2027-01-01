@@ -262,6 +262,7 @@ function _dae_problem(
             )
         )
     end
+    sys = align_equations(sys, t)
     metadata = getmetadata(sys, ModelingToolkit.ProblemTypeCtx, nothing)
     op = _dae_operating_point(sys, metadata.u0, t)
     requested = _requested_initializeprob(discretization, build_initializeprob)
