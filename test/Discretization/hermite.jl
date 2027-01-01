@@ -454,9 +454,9 @@ end
         [Dt(U) ~ Dx(Dx(U) * Dx(V) * (Dy^2)(V)), Dt(V) ~ 0],
         bcs, domains, [t, x, y], [U, V]
     )
-    grid = [x => 17, y => [2pi * (j / 16)^1.2 for j in 0:16]]
+    ygrid = [2pi * (j / 16)^1.2 for j in 0:16]
     disc = MOLFiniteDifference(
-        grid, t; should_transform = false,
+        [x => 17, y => ygrid], t; should_transform = false,
         advection_scheme = HermiteScheme(deriv_var = [(u, x) => v])
     )
     sys, _ = symbolic_discretize(pdesys, disc)
@@ -466,7 +466,21 @@ end
             equations(sys)
         )
     )
-    @test occursin("v(t)", string(target))
+    unknowns = ModelingToolkit.get_unknowns(sys)
+    xgrid = range(0, 2pi, length = 17)
+    ugrid = [sin(xi) * cos(yi) for xi in xgrid, yi in ygrid]
+    vgrid = [cos(xi) * cos(yi) for xi in xgrid, yi in ygrid]
+    rules = Dict{Any, Any}(unknowns[1] => ugrid, unknowns[2] => vgrid)
+    lhs = Symbolics.value(target.lhs)
+    rate_term = if Symbolics.SymbolicUtils.operation(lhs) isa Differential
+        lhs
+    else
+        Symbolics.SymbolicUtils.arguments(lhs)[1]
+    end
+    rules[rate_term] = 0
+    valued = Symbolics.substitute(target.lhs, rules)
+    rate = -Symbolics.symbolic_to_float(valued)
+    @test isapprox(rate, -cos(ygrid[3])^3; rtol = 0.1)
 end
 
 @testset "HermiteScheme automatic transformation picks the Dt(u) equation" begin
