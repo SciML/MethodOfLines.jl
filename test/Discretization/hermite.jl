@@ -434,6 +434,41 @@ end
     @test occursin(r"\(v\(t\)\)\[1(:\d+)?\]", v2) && occursin(r"\(v\(t\)\)\[3(:\d+)?\]", v2)
 end
 
+@testset "HermiteScheme preserves conservative mixed fluxes" begin
+    @parameters t x y
+    @variables u(..) v(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    U = u(t, x, y)
+    V = v(t, x, y)
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 2pi), y ∈ Interval(0.0, 2pi)]
+    bcs = [
+        u(0, x, y) ~ sin(x) * cos(y), v(0, x, y) ~ cos(x) * cos(y),
+        u(t, 0, y) ~ u(t, 2pi, y), v(t, 0, y) ~ v(t, 2pi, y),
+        u(t, x, 0) ~ exp(-t) * sin(x) * cos(y),
+        u(t, x, 2pi) ~ exp(-t) * sin(x) * cos(y),
+        v(t, x, 0) ~ cos(x) * cos(y), v(t, x, 2pi) ~ cos(x) * cos(y),
+    ]
+    @named pdesys = PDESystem(
+        [Dt(U) ~ Dx(Dx(U) * Dx(V) * (Dy^2)(V)), Dt(V) ~ 0],
+        bcs, domains, [t, x, y], [U, V]
+    )
+    grid = [x => 17, y => [2pi * (j / 16)^1.2 for j in 0:16]]
+    disc = MOLFiniteDifference(
+        grid, t; should_transform = false,
+        advection_scheme = HermiteScheme(deriv_var = [(u, x) => v])
+    )
+    sys, _ = symbolic_discretize(pdesys, disc)
+    target = only(
+        filter(
+            eq -> occursin("Differential(t, 1)((u(t))[9, 3])", string(eq)),
+            equations(sys)
+        )
+    )
+    @test occursin("v(t)", string(target))
+end
+
 @testset "HermiteScheme automatic transformation picks the Dt(u) equation" begin
     @parameters t x
     @variables u(..) w(..)

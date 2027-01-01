@@ -368,4 +368,20 @@ end
     @test SciMLBase.successful_retcode(sol_f)
     asol_f = [u_exact(ti, xi, yi) for ti in sol_f[t], xi in sol_f[x], yi in sol_f[y]]
     @test maximum(abs, sol_f[u(t, x, y)] .- asol_f) < 0.01
+
+    nested_forcing(t, x, y) = -u_exact(t, x, y) -
+        exp(-t) * sin(y) * (sin(x) + sin(x) * cos(x))
+    eq_nested = [Dt(u(t, x, y)) ~ Dx(c(x) * Dx(Dy(u(t, x, y)))) + nested_forcing(t, x, y)]
+    @named pdesys_nested = PDESystem(
+        eq_nested, bcs_dirichlet, domain_dirichlet, [t, x, y], [u(t, x, y)]
+    )
+    prob_nested = discretize(
+        pdesys_nested, MOLFiniteDifference([x => 11, y => 11], t; should_transform = false)
+    )
+    sol_nested = solve(prob_nested; saveat = 0.2)
+    @test SciMLBase.successful_retcode(sol_nested)
+    asol_nested = [
+        u_exact(ti, xi, yi) for ti in sol_nested[t], xi in sol_nested[x], yi in sol_nested[y]
+    ]
+    @test maximum(abs, sol_nested[u(t, x, y)] .- asol_nested) < 0.01
 end
