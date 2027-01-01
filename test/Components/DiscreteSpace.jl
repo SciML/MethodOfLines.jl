@@ -160,4 +160,32 @@ end
         @test isapprox((s_edge.grid[x][1] + s_edge.grid[x][2]) / 2, dom[1]; atol = 1.0e-14)
         @test isapprox((s_edge.grid[x][end - 1] + s_edge.grid[x][end]) / 2, dom[2]; atol = 1.0e-14)
     end
+
+    # Regression: BigFloat LinRange uniform grids stay uniform with scalar dx
+    @testset "BigFloat uniform ranges" begin
+        eq_bf = (Differential(x)^2)(u(x)) ~ 0
+        bcs_bf = [u(BigFloat(0)) ~ BigFloat(0), u(BigFloat(1)) ~ BigFloat(1)]
+        dom_bf = [x ∈ Interval(BigFloat(0), BigFloat(1))]
+        @named pdesys_bf = PDESystem(eq_bf, bcs_bf, dom_bf, [x], [u(x)])
+
+        disc_bf_center = MOLFiniteDifference([x => 5], nothing; grid_align = center_align)
+        s_bf_center = MethodOfLines.construct_discrete_space(
+            MethodOfLines.VariableMap(pdesys_bf, disc_bf_center), disc_bf_center
+        )
+        @test s_bf_center.grid[x] isa AbstractRange
+        @test s_bf_center.dxs[x] isa BigFloat
+        @test length(s_bf_center.grid[x]) == 5
+        sys_bf_center, _ = symbolic_discretize(pdesys_bf, disc_bf_center)
+        @test length(ModelingToolkit.get_eqs(sys_bf_center)) == 5
+
+        disc_bf_edge = MOLFiniteDifference([x => BigFloat(0.25)], nothing; grid_align = edge_align)
+        s_bf_edge = MethodOfLines.construct_discrete_space(
+            MethodOfLines.VariableMap(pdesys_bf, disc_bf_edge), disc_bf_edge
+        )
+        @test s_bf_edge.grid[x] isa AbstractRange
+        @test s_bf_edge.dxs[x] isa BigFloat
+        @test length(s_bf_edge.grid[x]) == 6
+        sys_bf_edge, _ = symbolic_discretize(pdesys_bf, disc_bf_edge)
+        @test length(ModelingToolkit.get_eqs(sys_bf_edge)) == 6
+    end
 end

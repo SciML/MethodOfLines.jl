@@ -290,10 +290,10 @@ generate dxs
 @inline function generate_dxs(x̄, grid, vars, discretization)
     dxs = map(x̄) do x
         discx = Dict(grid)[x]
-        if discx isa StepRangeLen
+        if discx isa AbstractRange
             xdomain = vars.intervals[x]
             x => prepare_dx(discretization.dxs[x], xdomain, discretization.grid_align)
-        elseif discx isa AbstractVector # is an abstract vector but not StepRangeLen
+        elseif discx isa AbstractVector # is an abstract vector but not AbstractRange
             x => [discx[i + 1] - discx[i] for i in 1:(length(discx) - 1)]
         else
             throw(ArgumentError("Supplied d$x is not a Number or AbstractVector, got $(typeof(discretization.dxs[x])) for $x"))
@@ -495,7 +495,7 @@ end
     return map(x̄) do x
         xdomain = intervals[x]
         dx = prepare_dx(discretization.dxs[x], xdomain, discretization.grid_align)
-        if dict[x] isa StepRangeLen
+        if dict[x] isa AbstractRange
             x => range(xdomain[1] - dx / 2, xdomain[2] + dx / 2; length = length(dict[x]) + 1)
         else
             discx = [(dict[x][i] + dict[x][i + 1]) / 2 for i in 1:(length(dict[x]) - 1)]
