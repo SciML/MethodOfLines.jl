@@ -29,3 +29,19 @@ include(joinpath(@__DIR__, "..", "shared", "ode_discretize.jl"))
     @test default ≈ initial(discretize(system(2 * sinpi(x) + 0.5 * x * (1 - x), []), disc))
     @test initial(remake(prob; p = [a => -1.0, b => 3.0])) ≈ default
 end
+
+# `D` and `c` get their value in the list, `a` has it from its declaration.
+@testset "Parameters with and without a value in one list" begin
+    @parameters t x D a = 2.0 c[1:2]
+    @variables u(..)
+    eq = Differential(t)(u(t, x)) ~ D * (Differential(x)^2)(u(t, x)) + a * c[1] * u(t, x) + c[2]
+    bcs = [u(0, x) ~ sinpi(x), u(t, 0) ~ 0.0, u(t, 1) ~ 0.0]
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+    @testset "$ps" for ps in ([D => 0.1, a, c => [3.0, 4.0]], [a, c => [3.0, 4.0], D => 0.1])
+        pdesys = PDESystem(eq, bcs, domains, [t, x], [u(t, x)], ps; name = :heat)
+        prob = discretize(pdesys, MOLFiniteDifference([x => 0.25], t))
+        @test prob.ps[D] == 0.1
+        @test prob.ps[a] == 2.0
+        @test prob.ps[c] == [3.0, 4.0]
+    end
+end
