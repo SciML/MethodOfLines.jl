@@ -413,10 +413,10 @@ function PDEBase.discretize_equation!(
         derivweights::SpectralDifferentialDiscretizer, indexmap,
         discretization::PseudospectralDiscretization
     )
-    boundaryvalfuncs = generate_boundary_val_funcs(
-        s, depvars, bcmap, indexmap, derivweights
-    )
     eqvarbcs = mapreduce(x -> bcmap[operation(eqvar)][x], vcat, s.x̄)
+    boundaryvalfuncs = generate_boundary_val_funcs(
+        s, depvars, bcmap, indexmap, derivweights; used_ops = used_depvar_ops(pde, eqvarbcs, s)
+    )
     for boundary in eqvarbcs
         if boundary isa HigherOrderInterfaceBoundary
             check_spectral_periodic_matching(s, boundaryvalfuncs, boundary, interiormap)
