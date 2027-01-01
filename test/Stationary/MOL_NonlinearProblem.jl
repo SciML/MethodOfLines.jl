@@ -3,9 +3,11 @@
 # Packages and inclusions
 using ModelingToolkit, MethodOfLines, LinearAlgebra, Test
 using ModelingToolkit: Differential, get_ps, get_unknowns
+using ModelingToolkitBase: ProblemTypeCtx, extend, get_initial_conditions
 using NonlinearSolve
 using DomainSets
 using Symbolics: unwrap
+using SymbolicUtils: getmetadata
 
 # Handrolled discrete laplace problem
 @testset "Hand rolled 1D Laplace" begin
@@ -280,5 +282,25 @@ end
         @test prob.ps[D] == 0.1
         @test prob.ps[a] == 2.0
         @test prob.ps[c] == [3.0, 4.0]
+    end
+end
+
+@testset "Stationary source metadata survives extend" begin
+    @parameters x D
+    @variables u(..) aux
+    ps = [D => 0.25]
+    pdesys = PDESystem(
+        D * (Differential(x)^2)(u(x)) ~ x,
+        [u(0) ~ 0.0, u(1) ~ 0.0],
+        [x ∈ Interval(0.0, 1.0)], [x], [u(x)], ps;
+        name = :stationary_source, initial_conditions = Dict(D => 0.5)
+    )
+    sys, _ = symbolic_discretize(pdesys, MOLFiniteDifference([x => 1 / 8], nothing))
+    @named extra = System([0 ~ aux - 1], [aux], [])
+    extended = extend(sys, extra)
+    for result in (sys, extended)
+        source_pde = getmetadata(result, ProblemTypeCtx, nothing).pdesys
+        @test isequal(get_ps(source_pde), ps)
+        @test isequal(get_initial_conditions(source_pde), get_initial_conditions(pdesys))
     end
 end
