@@ -12,12 +12,56 @@ on:
       - master
     paths-ignore:
       - 'docs/**'
+  schedule:
+    - cron: '37 5 * * 1'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-schedule' || '' }}
   cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch || github.ref != 'refs/tags/v*' }}
 
 jobs:
+  detect:
+    name: "tests / detect"
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.compute.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: SciML/.github
+          ref: v1
+          path: .sciml-dotgithub
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: "1"
+      - name: "Compute test-group matrix for this event"
+        id: compute
+        run: |
+          matrix=$(julia .sciml-dotgithub/scripts/compute_affected_sublibraries.jl . --root-matrix)
+          matrix=$(jq -c --arg event "$GITHUB_EVENT_NAME" '
+            def weekly: .version == "pre" and .group != "Components";
+            map(select(if $event == "schedule" then weekly
+                       elif $event == "pull_request" then (weekly | not)
+                       else true end))
+          ' <<< "$matrix")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
   tests:
-    uses: "SciML/.github/.github/workflows/grouped-tests.yml@v1"
+    needs: detect
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.detect.outputs.matrix) }}
+    name: "tests / ${{ matrix.group }} (julia ${{ matrix.version }}, ${{ join(matrix.runner, ' ') }}${{ matrix.arch != '' && format(', {0}', matrix.arch) || '' }})"
+    uses: "SciML/.github/.github/workflows/tests.yml@v1"
+    with:
+      project: "."
+      group: "${{ matrix.group }}"
+      julia-version: "${{ matrix.version }}"
+      julia-arch: "${{ matrix.arch }}"
+      runner: ${{ toJSON(matrix.runner) }}
+      timeout-minutes: ${{ matrix.timeout }}
+      num-threads: "${{ matrix.num_threads }}"
+      continue-on-error: ${{ matrix.continue_on_error }}
     secrets: "inherit"

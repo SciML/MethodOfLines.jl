@@ -24,7 +24,8 @@ end
 
 # The value of `rhs` at every point of the grid of `u`. A right-hand side of the spatial
 # coordinates alone is compiled once and broadcast over the coordinates; one that also
-# involves parameters or other variables is substituted point by point.
+# involves parameters or other variables is substituted point by point, with the values
+# of the dependent variables only where it refers to them.
 function ic_values(rhs, s::DiscreteSpace, u, depvars)
     xs = ivs(u, s)
     if !SymbolicUtils.issym(rhs) && !iscall(rhs)
@@ -40,8 +41,21 @@ function ic_values(rhs, s::DiscreteSpace, u, depvars)
         end
         return f.(coords...)
     end
+    if !has_symbolic_call(rhs)
+        return map(s.Igrid[u]) do II
+            symbolic_to_float(pde_substitute(rhs, Dict(gridvals(s, u, II))))
+        end
+    end
     indexmap = Dict(x => i for (i, x) in enumerate(xs))
     return map(s.Igrid[u]) do II
         symbolic_to_float(pde_substitute(rhs, Dict(valmaps(s, u, depvars, II, indexmap))))
     end
+end
+
+# Whether `ex` calls a symbolic function, such as a dependent variable `u(t, x)`: the only
+# kind of term the values of the dependent variables in `valmaps` can replace.
+function has_symbolic_call(ex)
+    iscall(ex) || return false
+    operation(ex) isa SymbolicUtils.BasicSymbolic && return true
+    return any(has_symbolic_call, arguments(ex))
 end

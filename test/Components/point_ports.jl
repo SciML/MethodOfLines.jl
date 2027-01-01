@@ -108,6 +108,14 @@ end
     @test select_port_nodes(port_spec(p), s; restrict_to = (2:8,))[1:2] == ([CartesianIndex(6)], [1.0])
 end
 
+@testset "Coordinate precision is preserved" begin
+    g = [big"1.0", big"1.0" + big"1e-20", big"1.0" + big"2e-20"]
+    @named p = PointPort(HeatPort; var = T(t, x), at = [x => g[2]], across = :T, select = Nearest())
+    coord = last(only(port_spec(p).at))
+    @test coord == g[2]
+    @test MethodOfLines.select_port_nodes_1d(Nearest(), g, g, coord, 1:3, :x)[1] == [2]
+end
+
 @testset "Periodic direction wraps" begin
     @named p = PointPort(HeatPort; var = T(t, x), at = [x => 0.005], across = :T)
     spec, s = port_space(p, [x => 0.02])

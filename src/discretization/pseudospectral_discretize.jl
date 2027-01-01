@@ -26,9 +26,12 @@ function PDEBase.check_boundarymap(
     bs = flatten_vardict(boundarymap)
     for b in bs
         if b isa Union{InterfaceBoundary, HigherOrderInterfaceBoundary}
-            isequal(b.x, b.x2) || throw(
+            same_var = isequal(
+                operation(safe_unwrap(b.u)), operation(safe_unwrap(b.u2))
+            )
+            (isequal(b.x, b.x2) && same_var) || throw(
                 ArgumentError(
-                    "PseudospectralDiscretization does not yet support multi-domain interface boundary conditions like $(b.eq), only same-variable periodic conditions are supported."
+                    "PseudospectralDiscretization does not yet support multi-domain or cross-variable interface boundary conditions like $(b.eq), only same-variable periodic conditions are supported."
                 )
             )
         end
@@ -37,17 +40,18 @@ function PDEBase.check_boundarymap(
         spec = discretization.dxs[x]
         for uop in keys(boundarymap)
             ubs = boundarymap[uop][x]
-            hasperiodic = any(
-                b -> b isa Union{InterfaceBoundary, HigherOrderInterfaceBoundary}, ubs
+            hasperiodic_value = any(b -> b isa InterfaceBoundary, ubs)
+            hasperiodic = hasperiodic_value || any(
+                b -> b isa HigherOrderInterfaceBoundary, ubs
             )
             hastruncating = any(
                 b -> b isa AbstractTruncatingBoundary &&
                     !(b isa Union{InterfaceBoundary, HigherOrderInterfaceBoundary}), ubs
             )
             if spec isa FourierCollocation
-                hasperiodic || throw(
+                hasperiodic_value || throw(
                     ArgumentError(
-                        "`FourierCollocation` for $x requires a periodic boundary condition `u(t, a) ~ u(t, b)` on every dependent variable in that direction; none was found for $uop."
+                        "`FourierCollocation` for $x requires a periodic value boundary condition `u(t, a) ~ u(t, b)` on every dependent variable in that direction; none was found for $uop."
                     )
                 )
                 hastruncating && throw(
@@ -55,6 +59,9 @@ function PDEBase.check_boundarymap(
                         "Periodic direction $x discretized with `FourierCollocation` does not accept additional truncating boundary conditions like $(first(filter(b -> b isa AbstractTruncatingBoundary && !(b isa Union{InterfaceBoundary, HigherOrderInterfaceBoundary}), ubs)).eq)."
                     )
                 )
+                for b in ubs
+                    b isa InterfaceBoundary && check_spectral_periodic_value(b)
+                end
             else
                 hasperiodic && throw(
                     ArgumentError(
@@ -350,6 +357,27 @@ function array_boundary_derivative_expr(
     return spectral_apply_along(
         Dop.mat[row:row, :], j, array_slice(u, s, innerranges, indexmap)
     )
+end
+
+"""
+Check that a value interface boundary condition under `FourierCollocation` is
+plain periodicity (`u(..., a) ~ u(..., b)`), since the trigonometric interpolant
+identifies both endpoints and cannot represent a jump or scaling (such as
+antiperiodicity).
+"""
+function check_spectral_periodic_value(b::InterfaceBoundary)
+    diff_expr = safe_unwrap(b.eq.lhs - b.eq.rhs)
+    sub = Symbolics.substitute(diff_expr, Dict(b.u2 => b.u))
+    v = unwrap_const(safe_unwrap(sub))
+    if !(v isa Number)
+        v = unwrap_const(safe_unwrap(SymbolicUtils.expand(sub)))
+    end
+    (v isa Number && iszero(v)) || throw(
+        ArgumentError(
+            "Periodic boundary condition $(b.eq) is inconsistent with the `FourierCollocation` discretization: only plain periodicity `u(..., a) ~ u(..., b)` is supported, and `FourierCollocation` cannot express a jump or scaling."
+        )
+    )
+    return nothing
 end
 
 """
