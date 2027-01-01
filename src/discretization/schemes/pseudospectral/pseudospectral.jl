@@ -309,7 +309,7 @@ mixed derivatives `Dx(Dy(u))`, and boundary-value derivatives like
 function generate_finite_difference_rules(
         II::CartesianIndex, s::DiscreteSpace, depvars, pde::Equation,
         derivweights::SpectralDifferentialDiscretizer, bmap, indexmap;
-        contains_integral = false
+        contains_integral = false, contains_running_integral = false
     )
     length(II) == 0 && return []
     terms = split_terms(pde, s.x̄)
