@@ -17,24 +17,26 @@ function PDEBase.generate_system(
     )
     t = get_time(disc)
     if t === nothing || isempty(u0)
-        return invoke(
+        delegated_metadata = t === nothing ? stationary_parameter_metadata(metadata) : metadata
+        sys, tspan = invoke(
             PDEBase.generate_system,
             Tuple{
                 PDEBase.EquationState, Any, Any, Any, Any,
                 AbstractEquationSystemDiscretization,
             },
-            disc_state, s, u0, tspan, metadata, disc; checks
+            disc_state, s, u0, tspan, delegated_metadata, disc; checks
         )
+        if delegated_metadata !== metadata
+            sys = setmetadata(sys, ModelingToolkitBase.ProblemTypeCtx, metadata)
+        end
+        return sys, tspan
     end
     pdesys = metadata.pdesys
     alleqs = vcat(disc_state.eqs, unique(disc_state.bceqs))
     init_eqs, guesses = discrete_initialization(alleqs, safe_unwrap(t), u0)
-    defaults = Dict{Any, Any}(pdesys.initial_conditions)
     ps = ModelingToolkitBase.get_ps(pdesys)
     ps = ps === nothing || ps === SciMLBase.NullParameters() ? Num[] : ps
-    # parameters given as `p => value` carry their defaults
-    merge!(defaults, Dict{Any, Any}(p for p in ps if p isa Pair))
-    ps = [p isa Pair ? first(p) : p for p in ps]
+    ps, defaults = split_parameter_defaults(pdesys, ps)
     sys = ModelingToolkitBase.System(
         alleqs, t, get_system_unknowns(s), ps;
         initial_conditions = defaults, initialization_eqs = init_eqs, guesses, tspan,
@@ -42,6 +44,30 @@ function PDEBase.generate_system(
         metadata = [ModelingToolkitBase.ProblemTypeCtx => metadata], checks
     )
     return sys, tspan
+end
+
+function split_parameter_defaults(pdesys, ps)
+    defaults = Dict{Any, Any}(ModelingToolkitBase.get_initial_conditions(pdesys))
+    merge!(defaults, Dict{Any, Any}(p for p in ps if p isa Pair))
+    return [p isa Pair ? first(p) : p for p in ps], defaults
+end
+
+function stationary_parameter_metadata(metadata)
+    pdesys = metadata.pdesys
+    ps = ModelingToolkitBase.get_ps(pdesys)
+    (ps === nothing || ps === SciMLBase.NullParameters() || !any(p -> p isa Pair, ps)) &&
+        return metadata
+
+    # Older PDEBase releases can consume defaults from initial_conditions for a bare parameter list.
+    ps, defaults = split_parameter_defaults(pdesys, ps)
+    delegated_pdesys = PDESystem(
+        get_eqs(pdesys), get_bcs(pdesys), pdesys.domain, get_ivs(pdesys), get_dvs(pdesys), ps;
+        name = nameof(pdesys), initial_conditions = defaults, checks = false
+    )
+    return MOLMetadata(
+        metadata.discretespace, metadata.disc, delegated_pdesys, nothing,
+        metadata.complexmap, metadata.metadata[], metadata.u0
+    )
 end
 
 """
