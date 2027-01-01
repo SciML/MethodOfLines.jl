@@ -138,6 +138,7 @@ function PDEBase.discretize_equation!(
         eqvar, bcmap, depvars, s::DiscreteSpace, derivweights, indexmap,
         discretization::MOLFiniteDifference
     )
+    products = weno_product_matches(pde, s, eqvar, bcmap, derivweights.advection_scheme)
     nbceqs0 = length(disc_state.bceqs)
     # Boundary handling is shared with the pointwise fallback.
     boundaryvalfuncs = generate_boundary_val_funcs(
@@ -196,7 +197,7 @@ function PDEBase.discretize_equation!(
         try
             discretize_equation_array_form(
                 pde, interior, s, depvars, derivweights, bcmap,
-                eqvar, indexmap, boundaryvalfuncs
+                eqvar, indexmap, boundaryvalfuncs; products
             )
         catch e
             e isa InterruptException && rethrow(e)
@@ -211,7 +212,8 @@ function PDEBase.discretize_equation!(
                 map(interior) do II
                     discretize_equation_at_point(
                         II, s, depvars, pde, derivweights, bcmap,
-                        eqvar, indexmap, boundaryvalfuncs
+                        eqvar, indexmap, boundaryvalfuncs;
+                        extra_rules = weno_product_point_rules(products, s, eqvar, II, derivweights.advection_scheme)
                     )
                 end
             )
@@ -241,7 +243,7 @@ stencils differ from the translation-invariant interior stencil. Throws
 """
 function discretize_equation_array_form(
         pde, interior, s, depvars, derivweights, bcmap,
-        eqvar, indexmap, boundaryvalfuncs
+        eqvar, indexmap, boundaryvalfuncs; products = ()
     )
     isstag = get_grid_type(s) <: StaggeredGrid
     # Stationary: PDEBase emits `0 ~ residual`; Symbolics rejects scalar ~ array.
@@ -314,7 +316,7 @@ function discretize_equation_array_form(
     ishermite && array_hermite_mixed_orders!(mixedorders, pde, s, slicevars, derivweights)
     bands, clean = array_bands(
         interior, s, args, pdeorders, derivweights, indexmap, periodic, nllap_orders,
-        sph_orders, mixedorders, layered
+        sph_orders, mixedorders, layered; products
     )
     any(isempty, bands) && throw(ArrayFormFallback("empty core region"))
     N = length(args)
@@ -351,8 +353,9 @@ function discretize_equation_array_form(
         ranges = Dict(j => II[j]:II[j] for j in 1:N)
         eq = discretize_equation_at_point(
             II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs;
-            extra_rules = array_point_boundary_derivative_rules(
-                pde, s, ranges, indexmap, derivweights, periodic, bcmap
+            extra_rules = vcat(
+                array_point_boundary_derivative_rules(pde, s, ranges, indexmap, derivweights, periodic, bcmap),
+                weno_product_point_rules(products, s, eqvar, II, derivweights.advection_scheme)
             )
         )
         return array_substitute_boundary_values(
@@ -369,7 +372,7 @@ function discretize_equation_array_form(
         array_core_equation(
             pde, Dict(j => rs[j] for j in 1:N), s, slicevars, derivweights,
             args, pdeorders, indexmap, terms, periodic, nllap_matches, sph_matches,
-            mixedterms, bcmap, depvars; eqvar
+            mixedterms, bcmap, depvars; eqvar, products
         )
     end
     frame = setdiff(vec(collect(interior)), vec(collect(core)))
@@ -585,7 +588,7 @@ range). `depvars` are the sliceable fields; `allvars` includes rank-dropping int
 function array_core_equation(
         pde, ranges, s, depvars, derivweights, args, pdeorders, indexmap, terms,
         periodic, nllap_matches, sph_matches, mixedterms, bcmap, allvars = depvars;
-        eqvar
+        eqvar, products = ()
     )
     N = length(args)
     # Deriv rules before bare bvals and time-literals, both before field rules.
@@ -661,6 +664,7 @@ function array_core_equation(
     # Integrals sit with the other operators, before the bare-variable rules.
     ctx = ArrayifyContext(
         vcat(
+            weno_product_array_rules(products, s, eqvar, ranges, indexmap, derivweights.advection_scheme),
             bvalrules, mixedrules, windrules, advrules, nllaprules, sphrules,
             intrules, derivrules, varrules, gridrules
         ),
@@ -898,7 +902,7 @@ select — at first order and `approx_order` 4/6 this is the original mixed firs
 """
 function array_bands(
         interior, s, args, pdeorders, derivweights, indexmap, periodic,
-        nllap_orders, sph_orders, mixedorders, layered
+        nllap_orders, sph_orders, mixedorders, layered; products = ()
     )
     N = length(args)
     bands = [UnitRange{Int}[] for _ in 1:N]
@@ -915,6 +919,10 @@ function array_bands(
         mintap, maxtap = array_tap_extents(
             x, Dict(x => hardorders), derivweights, get_grid_type(s), mixedorders
         )
+        if any(m -> isequal(m.x, x), products)
+            mintap = min(mintap, -3)
+            maxtap = max(maxtap, 3)
+        end
         nl = if haskey(nllap_orders, x)
             c = array_nonlinlap_constraints(
                 x, n, derivweights, sort(collect(nllap_orders[x]))
@@ -3344,34 +3352,118 @@ end
     SymbolicUtils.Code.is_elementwise_call(::typeof(mol_broadcast)) = true
 end
 
+function compare_broadcast_operands(a, b, cache)::Int
+    @nospecialize a b
+    a === b && return 0
+    typeof(a) === typeof(b) || return cmp(string(typeof(a)), string(typeof(b)))
+    return cmp(repr(a), repr(b))
+end
+
+compare_broadcast_operands(a::T, b::T, cache) where {T <: Union{Integer, AbstractFloat}} =
+    cmp(a, b)
+
+compare_broadcast_operands(a::T, b::T, cache) where {T <: AbstractUnitRange{Int}} =
+    cmp((first(a), last(a)), (first(b), last(b)))
+
+function compare_broadcast_operands(
+        a::T, b::T, cache
+    ) where {T <: Vector{<:Real}}
+    order = cmp(length(a), length(b))
+    iszero(order) || return order
+    return cmp(a, b)
+end
+
+function compare_broadcast_operands(
+        a::T, b::T, cache
+    ) where {T <: Array{<:Real}}
+    order = cmp(size(a), size(b))
+    iszero(order) || return order
+    return compare_broadcast_arguments(a, b, cache)
+end
+
+function broadcast_order_arguments(ex, cache)
+    if SymbolicUtils.isadd(ex) || SymbolicUtils.ismul(ex)
+        return get!(cache, ex) do
+            sort!(collect(arguments(ex)); lt = (a, b) -> compare_broadcast_operands(a, b, cache) < 0)
+        end
+    end
+    return arguments(ex)
+end
+
+function compare_broadcast_arguments(args_a, args_b, cache)::Int
+    for (left, right) in zip(args_a, args_b)
+        order = compare_broadcast_operands(left, right, cache)
+        iszero(order) || return order
+    end
+    return cmp(length(args_a), length(args_b))
+end
+
+function compare_broadcast_operands(
+        a::SymbolicUtils.BasicSymbolic, b::SymbolicUtils.BasicSymbolic, cache
+    )::Int
+    a === b && return 0
+    call_a, call_b = iscall(a), iscall(b)
+    call_a == call_b || return cmp(call_a, call_b)
+    if call_a
+        order = compare_broadcast_operands(operation(a), operation(b), cache)
+        iszero(order) || return order
+        order = compare_broadcast_arguments(
+            broadcast_order_arguments(a, cache), broadcast_order_arguments(b, cache), cache
+        )
+    else
+        sym_a, sym_b = SymbolicUtils.issym(a), SymbolicUtils.issym(b)
+        sym_a == sym_b || return cmp(sym_a, sym_b)
+        sym_a || return compare_broadcast_operands(unwrap_const(a), unwrap_const(b), cache)
+        order = cmp(nameof(a), nameof(b))
+    end
+    iszero(order) || return order
+
+    type_a, type_b = SymbolicUtils.symtype(a), SymbolicUtils.symtype(b)
+    type_a === type_b || return cmp(string(type_a), string(type_b))
+    shape_a, shape_b = SymbolicUtils.shape(a), SymbolicUtils.shape(b)
+    return isequal(shape_a, shape_b) ? 0 : cmp(repr(shape_a), repr(shape_b))
+end
+
 """
     array_noinline_broadcasts(ex)
 
 `ex` (an expression or an equation) with each symbolic `broadcast` spelled as
 [`mol_broadcast`](@ref).
 """
-function array_noinline_broadcasts(eq::Equation)
-    return Equation(array_noinline_broadcasts(eq.lhs), array_noinline_broadcasts(eq.rhs))
+array_noinline_broadcasts(ex) =
+    array_noinline_broadcasts(ex, IdDict{SymbolicUtils.BasicSymbolic, Vector{SymbolicUtils.BasicSymbolic}}())
+
+function array_noinline_broadcasts(eq::Equation, cache)
+    return Equation(array_noinline_broadcasts(eq.lhs, cache), array_noinline_broadcasts(eq.rhs, cache))
 end
-function array_noinline_broadcasts(ex)
+
+function array_noinline_broadcasts(ex, cache)
     ex = safe_unwrap(ex)
     ex isa SymbolicUtils.BasicSymbolic && iscall(ex) || return ex
     args = arguments(ex)
-    newargs = map(array_noinline_broadcasts, args)
-    if operation(ex) === broadcast
+    op = operation(ex)
+    newargs = [array_noinline_broadcasts(arg, cache) for arg in args]
+    if op === broadcast || op === mol_broadcast
+        f = unwrap_const(first(newargs))
+        if length(newargs) > 2 && (f === (+) || f === (*))
+            # Sort without evaluating the operator on whole slices.
+            sort!(
+                view(newargs, 2:length(newargs));
+                lt = (a, b) -> compare_broadcast_operands(a, b, cache) < 0
+            )
+        end
         return SymbolicUtils.Term{SymbolicUtils.SymReal}(
-            mol_broadcast, collect(Any, newargs);
-            type = SymbolicUtils.symtype(ex), shape = SymbolicUtils.shape(ex)
+            mol_broadcast, newargs; type = SymbolicUtils.symtype(ex), shape = SymbolicUtils.shape(ex)
         )
     end
     all(map(===, args, newargs)) && return ex
     # A term keeps its own type: registered array functions can carry a `UnionAll`
     # symtype that `maketerm` cannot re-derive.
     SymbolicUtils.isterm(ex) && return SymbolicUtils.Term{SymbolicUtils.SymReal}(
-        operation(ex), collect(Any, newargs); type = SymbolicUtils.symtype(ex),
+        op, newargs; type = SymbolicUtils.symtype(ex),
         shape = SymbolicUtils.shape(ex), metadata = TermInterface.metadata(ex)
     )
-    return TermInterface.maketerm(typeof(ex), operation(ex), newargs, TermInterface.metadata(ex))
+    return TermInterface.maketerm(typeof(ex), op, newargs, TermInterface.metadata(ex))
 end
 
 array_iszero(x) = (v = unwrap_const(safe_unwrap(x)); v isa Number && iszero(v))
