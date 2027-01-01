@@ -79,15 +79,36 @@ struct ArrayFormFallback <: Exception
     msg::String
 end
 
+# Calls such as `profile(u(t, 1))(x)`, whose operation `pde_substitute` also rewrites
+has_call_operation(ex) = iscall(ex) &&
+    (iscall(operation(ex)) || any(has_call_operation, arguments(ex)))
+
+"""
+Which optional rules the pointwise equations of `pde` can match. Scans the whole equation,
+so compute it once per PDE rather than at every grid point.
+"""
+function rule_eligibility(pde, s)
+    contains_integral = has_integral(pde)
+    # Every boundary value map is keyed on a boundary value or an integral. A boundary
+    # value inside a call operation is not looked for, so any such call is eligible.
+    needs_boundary_rules = contains_integral ||
+        !isempty(array_numeric_arg_depvars(pde, s)) ||
+        has_call_operation(safe_unwrap(pde.lhs)) || has_call_operation(safe_unwrap(pde.rhs))
+    contains_running_integral = contains_integral && has_integral(pde, is_running_integral)
+    return (; contains_integral, contains_running_integral, needs_boundary_rules)
+end
+
 function discretize_equation_at_point(
         II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs;
-        extra_rules = []
+        extra_rules = [], eligibility = rule_eligibility(pde, s)
     )
-    boundaryrules = mapreduce(f -> f(II), vcat, boundaryvalfuncs, init = [])
+    boundaryrules = eligibility.needs_boundary_rules ?
+        mapreduce(f -> f(II), vcat, boundaryvalfuncs, init = []) : []
     # extra_rules last: Dict last-key-wins, and before expand_derivatives.
     rules = vcat(
         generate_finite_difference_rules(
-            II, s, depvars, pde, derivweights, bcmap, indexmap
+            II, s, depvars, pde, derivweights, bcmap, indexmap;
+            eligibility.contains_integral, eligibility.contains_running_integral
         ),
         boundaryrules,
         valmaps(s, eqvar, depvars, II, indexmap),
@@ -138,6 +159,7 @@ function PDEBase.discretize_equation!(
         eqvar, bcmap, depvars, s::DiscreteSpace, derivweights, indexmap,
         discretization::MOLFiniteDifference
     )
+    products = weno_product_matches(pde, s, eqvar, bcmap, derivweights.advection_scheme)
     nbceqs0 = length(disc_state.bceqs)
     # Boundary handling is shared with the pointwise fallback.
     boundaryvalfuncs = generate_boundary_val_funcs(
@@ -185,18 +207,20 @@ function PDEBase.discretize_equation!(
     end
 
     interior = interiormap.I[pde]
+    eligibility = rule_eligibility(pde, s)
     eqs = if length(interior) == 0
         II = CartesianIndex()
         [
             discretize_equation_at_point(
-                II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs
+                II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs;
+                eligibility
             ),
         ]
     else
         try
             discretize_equation_array_form(
                 pde, interior, s, depvars, derivweights, bcmap,
-                eqvar, indexmap, boundaryvalfuncs
+                eqvar, indexmap, boundaryvalfuncs; products, eligibility
             )
         catch e
             e isa InterruptException && rethrow(e)
@@ -211,7 +235,9 @@ function PDEBase.discretize_equation!(
                 map(interior) do II
                     discretize_equation_at_point(
                         II, s, depvars, pde, derivweights, bcmap,
-                        eqvar, indexmap, boundaryvalfuncs
+                        eqvar, indexmap, boundaryvalfuncs;
+                        eligibility,
+                        extra_rules = weno_product_point_rules(products, s, eqvar, II, derivweights.advection_scheme)
                     )
                 end
             )
@@ -241,7 +267,7 @@ stencils differ from the translation-invariant interior stencil. Throws
 """
 function discretize_equation_array_form(
         pde, interior, s, depvars, derivweights, bcmap,
-        eqvar, indexmap, boundaryvalfuncs
+        eqvar, indexmap, boundaryvalfuncs; products = (), eligibility = rule_eligibility(pde, s)
     )
     isstag = get_grid_type(s) <: StaggeredGrid
     # Stationary: PDEBase emits `0 ~ residual`; Symbolics rejects scalar ~ array.
@@ -279,6 +305,7 @@ function discretize_equation_array_form(
     nllap_orders = Dict()
     sph_matches = SphericalMatch[]
     sph_orders = Dict()
+    layered = false
     if !isstag
         nllap_matches = match_nonlinlap_terms(terms, s, depvars)
         for m in nllap_matches
@@ -292,13 +319,28 @@ function discretize_equation_array_form(
             orders = Set(nonlinlap_coeff_orders(m, depvars, derivweights))
             sph_orders[m.x] = union(get(sph_orders, m.x, Set{Int}()), orders)
         end
+        # A second or higher derivative inside a coefficient is centered or half-offset in the
+        # pointwise scheme depending on the direction, so there the boundary layers stay
+        # pointwise.
+        layered = !isempty(nllap_matches) && all(isempty, values(nllap_orders))
+        # The matched laplacians are replaced whole, so the operators `d_orders` reports for
+        # their nested derivatives are never applied and must not narrow the bands. Each
+        # gets its own placeholder: a number could cancel the terms around it.
+        if layered
+            matched = Dict(
+                m.term => Symbolics.variable(Symbol("##mol_nllap"), i)
+                    for (i, m) in enumerate(nllap_matches)
+            )
+            rest = pde_substitute(pde.lhs, matched) => pde_substitute(pde.rhs, matched)
+            pdeorders = Dict(x => d_orders(x, [rest]) for x in args)
+        end
     end
     mixedterms = isstag ? [] : array_mixed_terms(pde, slicevars, args, pdeorders, s)
     mixedorders = mixed_orders_by_direction(mixedterms)
     ishermite && array_hermite_mixed_orders!(mixedorders, pde, s, slicevars, derivweights)
     bands, clean = array_bands(
         interior, s, args, pdeorders, derivweights, indexmap, periodic, nllap_orders,
-        sph_orders, mixedorders
+        sph_orders, mixedorders, layered; products
     )
     any(isempty, bands) && throw(ArrayFormFallback("empty core region"))
     N = length(args)
@@ -335,8 +377,10 @@ function discretize_equation_array_form(
         ranges = Dict(j => II[j]:II[j] for j in 1:N)
         eq = discretize_equation_at_point(
             II, s, depvars, pde, derivweights, bcmap, eqvar, indexmap, boundaryvalfuncs;
-            extra_rules = array_point_boundary_derivative_rules(
-                pde, s, ranges, indexmap, derivweights, periodic, bcmap
+            eligibility,
+            extra_rules = vcat(
+                array_point_boundary_derivative_rules(pde, s, ranges, indexmap, derivweights, periodic, bcmap),
+                weno_product_point_rules(products, s, eqvar, II, derivweights.advection_scheme)
             )
         )
         return array_substitute_boundary_values(
@@ -353,7 +397,7 @@ function discretize_equation_array_form(
         array_core_equation(
             pde, Dict(j => rs[j] for j in 1:N), s, slicevars, derivweights,
             args, pdeorders, indexmap, terms, periodic, nllap_matches, sph_matches,
-            mixedterms, bcmap, depvars; eqvar
+            mixedterms, bcmap, depvars; eqvar, products
         )
     end
     frame = setdiff(vec(collect(interior)), vec(collect(core)))
@@ -569,7 +613,7 @@ range). `depvars` are the sliceable fields; `allvars` includes rank-dropping int
 function array_core_equation(
         pde, ranges, s, depvars, derivweights, args, pdeorders, indexmap, terms,
         periodic, nllap_matches, sph_matches, mixedterms, bcmap, allvars = depvars;
-        eqvar
+        eqvar, products = ()
     )
     N = length(args)
     # Deriv rules before bare bvals and time-literals, both before field rules.
@@ -645,6 +689,7 @@ function array_core_equation(
     # Integrals sit with the other operators, before the bare-variable rules.
     ctx = ArrayifyContext(
         vcat(
+            weno_product_array_rules(products, s, eqvar, ranges, indexmap, derivweights.advection_scheme),
             bvalrules, mixedrules, windrules, advrules, nllaprules, sphrules,
             intrules, derivrules, varrules, gridrules
         ),
@@ -858,6 +903,9 @@ In a direction with no interface boundaries this is the single subbox of the int
 which every derivative resolves to the translation-invariant interior stencil, mirroring
 the branch conditions in `central_difference_weights_and_stencil` and
 `_upwind_difference`; interior points outside it — the frame — are discretized pointwise.
+With `layered`, points left out only because a nonlinear laplacian or a centered difference
+takes a boundary stencil there become one-index ranges instead: with a coefficient varying
+over the grid, no two equations of a pointwise frame are translates of each other.
 
 A wrapping end — self-periodic or two-domain — has no such boundary branch: the interior
 stencil applies through that end, but for points within a stencil of the seam some taps
@@ -879,7 +927,7 @@ select — at first order and `approx_order` 4/6 this is the original mixed firs
 """
 function array_bands(
         interior, s, args, pdeorders, derivweights, indexmap, periodic,
-        nllap_orders, sph_orders, mixedorders
+        nllap_orders, sph_orders, mixedorders, layered; products = ()
     )
     N = length(args)
     bands = [UnitRange{Int}[] for _ in 1:N]
@@ -889,15 +937,25 @@ function array_bands(
         lo = first(interior)[j]
         hi = last(interior)[j]
         n = length(s, x)
+        orders = pdeorders[x]
+        layerorders = layered && !(derivweights.advection_scheme isa HermiteScheme) ?
+            filter(iseven, orders) : Int[]
+        hardorders = setdiff(orders, layerorders)
         mintap, maxtap = array_tap_extents(
-            x, pdeorders, derivweights, get_grid_type(s), mixedorders
+            x, Dict(x => hardorders), derivweights, get_grid_type(s), mixedorders
         )
+        if any(m -> isequal(m.x, x), products)
+            mintap = min(mintap, -3)
+            maxtap = max(maxtap, 3)
+        end
         nl = if haskey(nllap_orders, x)
             c = array_nonlinlap_constraints(
                 x, n, derivweights, sort(collect(nllap_orders[x]))
             )
-            mintap = min(mintap, c[3])
-            maxtap = max(maxtap, c[4])
+            if !layered
+                mintap = min(mintap, c[3])
+                maxtap = max(maxtap, c[4])
+            end
             c
         else
             nothing
@@ -929,7 +987,7 @@ function array_bands(
         if wupper === nothing
             hi = min(hi, n - maxtap)
         end
-        for d in pdeorders[x]
+        for d in hardorders
             if get_grid_type(s) <: StaggeredGrid
                 bpc = derivweights.map[Differential(x)^d].boundary_point_count
                 wlower === nothing && (lo = max(lo, bpc + 1))
@@ -963,7 +1021,7 @@ function array_bands(
                 wupper === nothing && (hi = min(hi, n - bpc))
             end
         end
-        if nl !== nothing
+        if nl !== nothing && !layered
             wlower === nothing && (lo = max(lo, nl[1]))
             wupper === nothing && (hi = min(hi, nl[2]))
         end
@@ -984,21 +1042,34 @@ function array_bands(
                 )
             )
         end
-        if wlower === nothing && wupper === nothing
-            lo > hi && return bands, clean
-            bands[j] = [lo:hi]
-            clean[j] = 1
-            continue
-        end
         lo > hi && return bands, clean
-        wraps(i) = (wlower !== nothing && i + mintap <= 1) ||
-            (wupper !== nothing && i + maxtap > n)
+        layerlo, layerhi, lowtap, hightap = layered && nl !== nothing ?
+            nl : (lo, hi, 0, 0)
+        # Two-argument `min`/`max` only: these are not inferred, and a package adding a varargs
+        # method would invalidate the precompiled band code.
+        for d in layerorders
+            D = derivweights.map[Differential(x)^d]
+            layerlo = max(layerlo, D.boundary_point_count + 1)
+            layerhi = min(layerhi, n - D.boundary_point_count)
+            taps = half_range(D.stencil_length)
+            lowtap = min(lowtap, first(taps))
+            hightap = max(hightap, last(taps))
+        end
+        # Points where some layered operator takes a boundary stencil or some tap wraps.
+        single(i) = (
+            wlower === nothing ? i < max(layerlo, 1 - lowtap) :
+                i + min(mintap, lowtap) <= 1
+        ) ||
+            (
+            wupper === nothing ? i > min(layerhi, n - hightap) :
+                i + max(maxtap, hightap) > n
+        )
         lastlow = lo - 1
-        while lastlow < hi && wraps(lastlow + 1)
+        while lastlow < hi && single(lastlow + 1)
             lastlow += 1
         end
         firsthigh = hi + 1
-        while firsthigh > lastlow + 1 && wraps(firsthigh - 1)
+        while firsthigh > lastlow + 1 && single(firsthigh - 1)
             firsthigh -= 1
         end
         bands[j] = [i:i for i in lo:lastlow]
@@ -2118,7 +2189,7 @@ function array_interior_stencil(Dop, rng, j, N)
 end
 
 """
-Array form of `central_difference` on the core region for the even order derivative
+Array form of `central_difference` on one box for the even order derivative
 `(Differential(x)^d)(u)`.
 """
 function array_central_difference(Dop, s, u, x, d, ranges, indexmap, periodic)
@@ -2129,9 +2200,23 @@ function array_central_difference(Dop, s, u, x, d, ranges, indexmap, periodic)
     )
     N = length(ranges)
     j = indexmap[x]
-    weights, taps = array_interior_stencil(Dop, ranges[j], j, N)
+    i, n = first(ranges[j]), length(s, x)
+    wrap = get(periodic, x, (lower = nothing, upper = nothing))
+    # The boundary branches of `central_difference_weights_and_stencil`, reached only by the
+    # one-index layers of `array_bands`. They read their own grid only, where the interior
+    # stencil wraps across an interface.
+    wrapping = nothing
+    weights, taps = if i <= Dop.boundary_point_count && wrap.lower === nothing
+        collect(Dop.low_boundary_coefs[i]), (0:(Dop.boundary_stencil_length - 1)) .+ (1 - i)
+    elseif i > n - Dop.boundary_point_count && wrap.upper === nothing
+        collect(Dop.high_boundary_coefs[n - i + 1]),
+            ((1 - Dop.boundary_stencil_length):0) .+ (n - i)
+    else
+        wrapping = periodic
+        array_interior_stencil(Dop, ranges[j], j, N)
+    end
     slices = [
-        array_slice(u, s, ranges, indexmap; shiftx = x, offset = k, periodic = periodic)
+        array_slice(u, s, ranges, indexmap; shiftx = x, offset = k, periodic = wrapping)
             for k in taps
     ]
     return array_stencil(weights, slices)
@@ -2766,21 +2851,43 @@ function array_nonlinlap_constraints(x, n, derivweights, coeff_orders)
 end
 
 """
-Slice form of the half-offset operator `D` applied to `v` at offset `o` from each core
-point (interior branch of `get_half_offset_weights_and_stencil`). On nonuniform grids
-the weights vary per point, indexed as `stencil_coefs[i + o - boundary_point_count]`.
+Weights and tap offsets of the half-offset operator `D` at half-offset index `i` of a
+direction with `len` points: the branches of `get_half_offset_weights_and_stencil`.
+`wrap` is the direction's entry in `periodic`, or `nothing`. Only the one-index ranges of
+`array_bands` reach a boundary branch.
+"""
+function array_half_offset_branch(D, i, len, wrap)
+    bpc = D.boundary_point_count
+    if i <= bpc && (wrap === nothing || wrap.lower === nothing)
+        return D.low_boundary_coefs[i], (0:(D.boundary_stencil_length - 1)) .+ (1 - i)
+    elseif i > len - bpc && (wrap === nothing || wrap.upper === nothing)
+        return D.high_boundary_coefs[len - i],
+            ((1 - D.boundary_stencil_length):0) .+ (len - i)
+    end
+    return D.dx isa Number ? D.stencil_coefs : D.stencil_coefs[i - bpc], half_offset_taps(D)
+end
+
+"""
+Slice form of the half-offset operator `D` applied to `v` at offset `o` from each point
+of the box. On nonuniform grids the weights vary per point, indexed as `stencil_coefs[i + o - boundary_point_count]`.
 """
 function array_half_offset_stencil(D, v, o, s, x, ranges, indexmap, periodic)
     N = length(ranges)
     j = indexmap[x]
     rng = ranges[j]
     taps = half_offset_taps(D)
+    coefs = nothing
+    if length(rng) == 1
+        coefs, taps = array_half_offset_branch(D, first(rng) + o, length(s, x), get(periodic, x, nothing))
+    end
     slices = [
         array_slice(
             v, s, ranges, indexmap; shiftx = x, offset = o + q, periodic = periodic
         ) for q in taps
     ]
-    weights = if D.dx isa Number
+    weights = if coefs !== nothing
+        collect(coefs)
+    elseif D.dx isa Number
         collect(D.stencil_coefs)
     else
         [
@@ -2794,23 +2901,29 @@ end
 
 """
 Numeric grid values of `x` interpolated to the half-offset point at offset `o`, shaped
-to broadcast along the dimension of `x` (slice form of `map_ivs_to_interpolated`, with
-`_wrapperiodic`-style wrapping).
+to broadcast along the dimension of `x` (slice form of `map_ivs_to_interpolated`).
+Self-periodic taps take the translated coordinate `array_periodic_coord`, matching
+`bcoord` on the pointwise path.
 """
 function array_interp_grid_vals(interp, o, s, x, ranges, indexmap, periodic, N)
     j = indexmap[x]
     rng = ranges[j]
     grid = s.grid[x]
     n = length(s, x)
+    self_periodic = haskey(periodic, x) && !array_wrap_is_twodomain(periodic[x])
+    coord(i) = self_periodic ? array_periodic_coord(grid, i, n) : grid[i]
     taps = half_offset_taps(interp)
-    wrap(i) = if haskey(periodic, x) && !array_wrap_is_twodomain(periodic[x])
-        i <= 1 ? i + n - 1 : (i > n ? i - n + 1 : i)
-    else
-        i
-    end
     getweights(i) = interp.dx isa Number ? interp.stencil_coefs :
         interp.stencil_coefs[i + o - interp.boundary_point_count]
-    vals = [dot(getweights(i), [grid[wrap(i + o + q)] for q in taps]) for i in rng]
+    vals = map(rng) do i
+        face = i + o
+        anchor = self_periodic ? mod1(face, n - 1) : face
+        if length(rng) == 1
+            weights, offsets = array_half_offset_branch(interp, anchor, n, get(periodic, x, nothing))
+            return dot(weights, [coord(anchor + q) for q in offsets])
+        end
+        dot(getweights(i), [coord(anchor + q) for q in taps])
+    end
     N == 1 && return vals
     return reshape(vals, ntuple(k -> k == j ? length(vals) : 1, N))
 end
@@ -2843,8 +2956,16 @@ function array_nonlinear_laplacian(
 
     D_outer = derivweights.halfoffsetmap[2][Differential(x)]
     interp = derivweights.interpmap[x]
-    # Outer derivative is applied at II - 1 (`outerstencil` in the pointwise path).
+    # Outer derivative is applied at II - 1 on the clipped length (`outerstencil` in the
+    # pointwise path).
     outer_taps = half_offset_taps(D_outer) .- 1
+    coefs = nothing
+    if length(rng) == 1
+        coefs, taps = array_half_offset_branch(
+            D_outer, first(rng) - 1, length(s, x) - 1, get(periodic, x, nothing)
+        )
+        outer_taps = taps .- 1
+    end
 
     # Only build rules for orders the coefficient uses: slices are built eagerly and the
     # band only guarantees in-range taps for those operators.
@@ -2882,11 +3003,13 @@ function array_nonlinear_laplacian(
             isequal(y, x) && continue
             push!(rules, safe_unwrap(y) => array_grid_vals(y, s, ranges, indexmap, N))
         end
-        ctx = ArrayifyContext(rules, s.time)
+        ctx = ArrayifyContext(rules, s.time; lazy = true)
         return arrayify(m.expr * Differential(x)(u), ctx)
     end
 
-    outerweights = if D_outer.dx isa Number
+    outerweights = if coefs !== nothing
+        collect(coefs)
+    elseif D_outer.dx isa Number
         collect(D_outer.stencil_coefs)
     else
         # -1: the outer derivative sits at II - 1.
@@ -3070,10 +3193,13 @@ function array_spherical_rules(
     return rules
 end
 
+# `lazy` spells symbolic scalars over grid values as one broadcast, see `array_broadcast_call`.
 struct ArrayifyContext
     rules::Vector{<:Pair}
     time::Any
+    lazy::Bool
 end
+ArrayifyContext(rules, time; lazy = false) = ArrayifyContext(rules, time, lazy)
 
 # symtype falls back to typeof for non-symbolic values, so this covers literal arrays,
 # symbolic arrays and scalars of either kind.
@@ -3251,39 +3377,123 @@ end
     SymbolicUtils.Code.is_elementwise_call(::typeof(mol_broadcast)) = true
 end
 
+function compare_broadcast_operands(a, b, cache)::Int
+    @nospecialize a b
+    a === b && return 0
+    typeof(a) === typeof(b) || return cmp(string(typeof(a)), string(typeof(b)))
+    return cmp(repr(a), repr(b))
+end
+
+compare_broadcast_operands(a::T, b::T, cache) where {T <: Union{Integer, AbstractFloat}} =
+    cmp(a, b)
+
+compare_broadcast_operands(a::T, b::T, cache) where {T <: AbstractUnitRange{Int}} =
+    cmp((first(a), last(a)), (first(b), last(b)))
+
+function compare_broadcast_operands(
+        a::T, b::T, cache
+    ) where {T <: Vector{<:Real}}
+    order = cmp(length(a), length(b))
+    iszero(order) || return order
+    return cmp(a, b)
+end
+
+function compare_broadcast_operands(
+        a::T, b::T, cache
+    ) where {T <: Array{<:Real}}
+    order = cmp(size(a), size(b))
+    iszero(order) || return order
+    return compare_broadcast_arguments(a, b, cache)
+end
+
+function broadcast_order_arguments(ex, cache)
+    if SymbolicUtils.isadd(ex) || SymbolicUtils.ismul(ex)
+        return get!(cache, ex) do
+            sort!(collect(arguments(ex)); lt = (a, b) -> compare_broadcast_operands(a, b, cache) < 0)
+        end
+    end
+    return arguments(ex)
+end
+
+function compare_broadcast_arguments(args_a, args_b, cache)::Int
+    for (left, right) in zip(args_a, args_b)
+        order = compare_broadcast_operands(left, right, cache)
+        iszero(order) || return order
+    end
+    return cmp(length(args_a), length(args_b))
+end
+
+function compare_broadcast_operands(
+        a::SymbolicUtils.BasicSymbolic, b::SymbolicUtils.BasicSymbolic, cache
+    )::Int
+    a === b && return 0
+    call_a, call_b = iscall(a), iscall(b)
+    call_a == call_b || return cmp(call_a, call_b)
+    if call_a
+        order = compare_broadcast_operands(operation(a), operation(b), cache)
+        iszero(order) || return order
+        order = compare_broadcast_arguments(
+            broadcast_order_arguments(a, cache), broadcast_order_arguments(b, cache), cache
+        )
+    else
+        sym_a, sym_b = SymbolicUtils.issym(a), SymbolicUtils.issym(b)
+        sym_a == sym_b || return cmp(sym_a, sym_b)
+        sym_a || return compare_broadcast_operands(unwrap_const(a), unwrap_const(b), cache)
+        order = cmp(nameof(a), nameof(b))
+    end
+    iszero(order) || return order
+
+    type_a, type_b = SymbolicUtils.symtype(a), SymbolicUtils.symtype(b)
+    type_a === type_b || return cmp(string(type_a), string(type_b))
+    shape_a, shape_b = SymbolicUtils.shape(a), SymbolicUtils.shape(b)
+    return isequal(shape_a, shape_b) ? 0 : cmp(repr(shape_a), repr(shape_b))
+end
+
 """
     array_noinline_broadcasts(ex)
 
 `ex` (an expression or an equation) with each symbolic `broadcast` spelled as
 [`mol_broadcast`](@ref).
 """
-function array_noinline_broadcasts(eq::Equation)
-    return Equation(array_noinline_broadcasts(eq.lhs), array_noinline_broadcasts(eq.rhs))
+array_noinline_broadcasts(ex) =
+    array_noinline_broadcasts(ex, IdDict{SymbolicUtils.BasicSymbolic, Vector{SymbolicUtils.BasicSymbolic}}())
+
+function array_noinline_broadcasts(eq::Equation, cache)
+    return Equation(array_noinline_broadcasts(eq.lhs, cache), array_noinline_broadcasts(eq.rhs, cache))
 end
-function array_noinline_broadcasts(ex)
+
+function array_noinline_broadcasts(ex, cache)
     ex = safe_unwrap(ex)
     ex isa SymbolicUtils.BasicSymbolic && iscall(ex) || return ex
     args = arguments(ex)
-    newargs = map(array_noinline_broadcasts, args)
-    if operation(ex) === broadcast
+    op = operation(ex)
+    newargs = [array_noinline_broadcasts(arg, cache) for arg in args]
+    if op === broadcast || op === mol_broadcast
+        f = unwrap_const(first(newargs))
+        if length(newargs) > 2 && (f === (+) || f === (*))
+            # Sort without evaluating the operator on whole slices.
+            sort!(
+                view(newargs, 2:length(newargs));
+                lt = (a, b) -> compare_broadcast_operands(a, b, cache) < 0
+            )
+        end
         return SymbolicUtils.Term{SymbolicUtils.SymReal}(
-            mol_broadcast, collect(Any, newargs);
-            type = SymbolicUtils.symtype(ex), shape = SymbolicUtils.shape(ex)
+            mol_broadcast, newargs; type = SymbolicUtils.symtype(ex), shape = SymbolicUtils.shape(ex)
         )
     end
     all(map(===, args, newargs)) && return ex
     # A term keeps its own type: registered array functions can carry a `UnionAll`
     # symtype that `maketerm` cannot re-derive.
     SymbolicUtils.isterm(ex) && return SymbolicUtils.Term{SymbolicUtils.SymReal}(
-        operation(ex), collect(Any, newargs); type = SymbolicUtils.symtype(ex),
+        op, newargs; type = SymbolicUtils.symtype(ex),
         shape = SymbolicUtils.shape(ex), metadata = TermInterface.metadata(ex)
     )
-    return TermInterface.maketerm(typeof(ex), operation(ex), newargs, TermInterface.metadata(ex))
+    return TermInterface.maketerm(typeof(ex), op, newargs, TermInterface.metadata(ex))
 end
 
 array_iszero(x) = (v = unwrap_const(safe_unwrap(x)); v isa Number && iszero(v))
 
-function array_broadcast_call(op, newargs)
+function array_broadcast_call(op, newargs; lazy = false)
     is_field_parameter_call(newargs) &&
         return array_map_callable(op, newargs[1], newargs[2])
     if any(is_array_parameter, newargs)
@@ -3296,8 +3506,24 @@ function array_broadcast_call(op, newargs)
     any(is_array_valued, newargs) || return op(newargs...)
     # `[u]` has no slice form; broadcasting the literal would wrap each point.
     is_array_literal_op(op) && throw(ArrayFormFallback("unhandled array literal of a field"))
-    return broadcast(op, newargs...)
+    # A literal or parameter wrapped in `Num` would broadcast over grid values one symbolic
+    # node per point. Unwrapped, numbers alone evaluate to a numeric array (one constant)
+    # and anything symbolic gives a single lazy broadcast. Only laplacian coefficients ask
+    # for the latter: a long forcing term nested that way overflows the compiler's stack.
+    values = Any[unwrap_const(safe_unwrap(a)) for a in newargs]
+    op isa Function && all(is_numeric_value, values) && return broadcast(op, values...)
+    lazy || return broadcast(op, newargs...)
+    return Symbolics.wrap(broadcast(op, map(array_symbolic_const, values)...))
 end
+
+const NumericValue = Union{
+    AbstractFloat, Integer, Rational, AbstractIrrational, Complex{<:AbstractFloat},
+}
+is_numeric_value(x) = x isa Union{NumericValue, AbstractArray{<:NumericValue}}
+
+array_symbolic_const(x) = x
+array_symbolic_const(x::AbstractArray{<:NumericValue}) =
+    SymbolicUtils.Const{SymbolicUtils.SymReal}(x)
 
 function array_shape_donor(rules)
     for r in rules
@@ -3407,7 +3633,9 @@ function arrayify(expr, ctx)
         X, θ, _ = inputs
         return array_map_callable_stacked(op, X, θ)
     end
-    return array_broadcast_call(op, [arrayify(a, ctx) for a in arguments(expr)])
+    return array_broadcast_call(
+        op, [arrayify(a, ctx) for a in arguments(expr)]; lazy = ctx.lazy
+    )
 end
 
 ####

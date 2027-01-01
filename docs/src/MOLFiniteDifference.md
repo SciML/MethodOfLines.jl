@@ -46,6 +46,8 @@ Currently supported options are `grid_align`: `center_align` and `edge_align`. E
 
 `should_transform`: Whether to automatically transform the system to make it compatible with MethodOfLines where possible, defaults to true. If your system has no mixed derivatives, all derivatives are purely of a dependent variable i.e. `Dx(u_aux(t,x))` not `Dx(v(t,x)*u(t,x))`, excepting nonlinear and spherical Laplacians for which this holds for the innermost derivative argument, and no expandable derivatives, this can be set to false for better discretization performance at the cost of generality, if you perform these transformations yourself.
 
+When an auxiliary variable represents a normal derivative, automatic transformation can infer an incorrect boundary condition from the Dirichlet trace of the original variable alone. Transform the system manually when you need to specify boundary data for that auxiliary variable.
+
 MethodOfLines generates the interior of each PDE as a single symbolic array equation over slices of the discretized variables, e.g. `D(u[2:n-1]) - (u[1:n-2] .- 2u[2:n-1] .+ u[3:n]) ./ dx^2 ~ 0`. This keeps the number of symbolic equations independent of the grid resolution and therefore scales better during symbolic processing of the `System`. Patterns without a slice representation automatically fall back to pointwise scalar equations for the affected equation.
 
 Any unrecognized keyword arguments are passed to the generated problem constructor; see the [ModelingToolkit problem documentation](https://docs.sciml.ai/ModelingToolkit/stable/API/problems/#Dynamical-systems) for available options.

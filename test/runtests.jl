@@ -82,6 +82,9 @@ run_tests(;
             @safetestset "Undiscretized derivative error" begin
                 include(joinpath(@__DIR__, "Components", "undiscretized_derivative.jl"))
             end
+            @safetestset "Divergence-form mixed derivatives" begin
+                include(joinpath(@__DIR__, "Components", "divergence_form_derivatives.jl"))
+            end
             @safetestset "Spatial derivative of an expression" begin
                 include(joinpath(@__DIR__, "Components", "derivative_of_expression.jl"))
             end

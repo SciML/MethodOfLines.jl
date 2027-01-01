@@ -321,8 +321,19 @@ function whole_domain_integral(II, s, jx, u, ufunc)
     return _euler_integral(Imax, s, jx, u, ufunc, dx)
 end
 
-has_integral(ex) = iscall(ex) && (operation(ex) isa Integral || any(has_integral, arguments(ex)))
-has_integral(pde::Equation) = has_integral(safe_unwrap(pde.lhs)) || has_integral(safe_unwrap(pde.rhs))
+is_running_integral(op::Integral) = isequal(op.domain.domain.right, Num(op.domain.variables))
+
+function has_integral(ex, matches = Returns(true))
+    iscall(ex) || return false
+    op = operation(ex)
+    return (op isa Integral && matches(op)) || has_integral(op, matches) ||
+        any(arg -> has_integral(arg, matches), arguments(ex))
+end
+
+function has_integral(pde::Equation, matches = Returns(true))
+    return has_integral(safe_unwrap(pde.lhs), matches) ||
+        has_integral(safe_unwrap(pde.rhs), matches)
+end
 
 @inline function generate_euler_integration_rules(
         II::CartesianIndex, s::DiscreteSpace, depvars, indexmap, terms

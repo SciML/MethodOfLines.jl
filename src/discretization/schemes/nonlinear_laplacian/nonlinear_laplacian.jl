@@ -34,6 +34,7 @@ function cartesian_nonlinear_laplacian(
     N = ndims(u, s)
     N == 0 && return 0
     jx = j, x = (x2i(s, u, x), x)
+    I1 = unitindex(N, j)
 
     D_inner = derivweights.halfoffsetmap[1][Differential(x)]
     D_outer = derivweights.halfoffsetmap[2][Differential(x)]
@@ -45,7 +46,7 @@ function cartesian_nonlinear_laplacian(
     cliplen = length(s, x) - 1
     outerweights,
         outerstencil = get_half_offset_weights_and_stencil(
-        D_outer, II - unitindex(N, j), s, bs, u, jx, cliplen
+        D_outer, II - I1, s, bs, u, jx, cliplen
     )
 
     interface_wrap(stencil) = bwrap.(stencil, (bs,), (s,), (jx,))
@@ -71,12 +72,15 @@ function cartesian_nonlinear_laplacian(
 
     # Map parameters to interpolated values. Using simplistic extrapolation/interpolation for now as grids are uniform
     #TODO: make this more efficient
-    function map_ivs_to_interpolated(stencil, weights)
+    self_periodic = !isempty(bs) && all(bs) do b
+        isequal(b.x, b.x2) && isequal(operation(b.u), operation(b.u2))
+    end
+    function map_ivs_to_interpolated(stencil, weights, face)
+        # Both cells sharing a periodic face must use the same coordinate stencil.
+        shift = (self_periodic ? mod1(face[j], cliplen) - face[j] : 0) * I1
         return safe_vcat(
             [
-                x => dot(
-                    weights, getindex.((s.grid[x],), getindex.(interface_wrap(stencil), (j,)))
-                ),
+                x => dot(weights, [bcoord(I + shift, bs, s, jx) for I in stencil]),
             ],
             transverse_iv_substitutions(s, u, II, x)
         )
@@ -93,7 +97,7 @@ function cartesian_nonlinear_laplacian(
         weights, stencil = weights_stencil
         rules = vcat(
             mapreduce(d -> d(i), vcat, drules), map_vars_to_interpolated(stencil, weights),
-            map_ivs_to_interpolated(stencil, weights)
+            map_ivs_to_interpolated(stencil, weights, outerstencil[i])
         )
         substitute(expr * Differential(x)(u), Dict(rules))
     end
@@ -300,9 +304,8 @@ end
     nonlinlap_rules = []
     for t in terms
         for r in rules
-            if r(t) !== nothing
-                push!(nonlinlap_rules, t => r(t))
-            end
+            rhs = r(t)
+            rhs === nothing || push!(nonlinlap_rules, t => rhs)
         end
     end
     return nonlinlap_rules
