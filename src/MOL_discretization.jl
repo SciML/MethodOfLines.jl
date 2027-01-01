@@ -240,18 +240,7 @@ function SciMLBase.ODEFunction(
             @assert true "Codegen for NonlinearSystems is not yet implemented."
         else
             simpsys = mtkcompile(sys)
-            f_analytic = nothing
-            if analytic !== nothing
-                analytic = analytic isa Dict ? analytic : Dict(analytic)
-                s = getmetadata(sys, ModelingToolkit.ProblemTypeCtx, nothing).discretespace
-                us = get_unknowns(simpsys)
-                gridlocs = get_gridloc.(us, (s,))
-                f_analytic = generate_function_from_gridlocs(analytic, gridlocs, s)
-            end
-            return ODEFunction(
-                simpsys; analytic = f_analytic, eval_module = @__MODULE__,
-                discretization.kwargs..., kwargs...
-            )
+            return _compiled_odefunction(sys, simpsys, discretization; analytic, kwargs...)
         end
     catch e
         println("The system of equations is:")
@@ -261,6 +250,24 @@ function SciMLBase.ODEFunction(
         println()
         rethrow(e)
     end
+end
+
+# `simpsys` is `mtkcompile(sys)`; the analytic solution follows the order of its unknowns.
+function _compiled_odefunction(
+        sys, simpsys, discretization::MOLDiscretization; analytic = nothing, kwargs...
+    )
+    f_analytic = nothing
+    if analytic !== nothing
+        analytic = analytic isa Dict ? analytic : Dict(analytic)
+        s = getmetadata(sys, ModelingToolkit.ProblemTypeCtx, nothing).discretespace
+        us = get_unknowns(simpsys)
+        gridlocs = get_gridloc.(us, (s,))
+        f_analytic = generate_function_from_gridlocs(analytic, gridlocs, s)
+    end
+    return ODEFunction(
+        simpsys; analytic = f_analytic, eval_module = @__MODULE__,
+        discretization.kwargs..., kwargs...
+    )
 end
 
 """
@@ -334,7 +341,7 @@ function SciMLBase.discretize(
             @debug "Falling back to `mtkcompile` and an `ODEProblem`: $(sprint(showerror, e))"
         end
     end
-    return _ode_problem(sys, tspan, pdesys, discretization; analytic, kwargs...)
+    return _ode_problem(sys, tspan, discretization; analytic, kwargs...)
 end
 
 function _stationary_problem(sys, discretization::MOLDiscretization; kwargs...)
@@ -347,8 +354,7 @@ function _stationary_problem(sys, discretization::MOLDiscretization; kwargs...)
 end
 
 function _ode_problem(
-        sys, tspan, pdesys, discretization::MOLDiscretization; analytic = nothing,
-        kwargs...
+        sys, tspan, discretization::MOLDiscretization; analytic = nothing, kwargs...
     )
     simpsys = mtkcompile(sys)
     PDEBase.add_metadata!(
@@ -356,9 +362,7 @@ function _ode_problem(
     )
     prob = ODEProblem(simpsys, nothing, tspan; discretization.kwargs..., kwargs...)
     analytic === nothing && return prob
-    f = ODEFunction(
-        pdesys, discretization; analytic = analytic, discretization.kwargs..., kwargs...
-    )
+    f = _compiled_odefunction(sys, simpsys, discretization; analytic, kwargs...)
     return ODEProblem(
         f, prob.u0, prob.tspan, prob.p; discretization.kwargs..., kwargs...
     )
