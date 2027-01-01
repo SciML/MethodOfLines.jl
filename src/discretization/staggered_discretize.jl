@@ -56,7 +56,8 @@ function staggered_split(prob, sys, edge_dims)
     g1, g2 = rhs(rows1), rhs(rows2)
     f1(du, u, p, t) = (g1(view(du, rows1), u, p, t); du[rows2] .= 0; nothing)
     f2(du, u, p, t) = (g2(view(du, rows2), u, p, t); du[rows1] .= 0; nothing)
-    return SplitODEProblem(f1, f2, prob.u0, prob.tspan, prob.p)
+    f = SplitFunction(f1, f2; sys = prob.f.sys, observed = prob.f.observed)
+    return SplitODEProblem(f, prob.u0, prob.tspan, prob.p; prob.kwargs...)
 end
 
 # Colour 1 or 2 for each of `owner`, the variables whose time derivatives `derivs` give, so
@@ -175,7 +176,7 @@ end
 # function over the variable's grid, compiled from an `ArrayMaker` whose regions are the
 # equations' `r` and whose values are `u[r] + dt * f` (or `a[r] * u[r] + b[r] * f`), called
 # on the variable's block of `u`. The `ArrayMaker` writes only its regions, so constant and
-# algebraic states keep their values.
+# algebraic states keep their values. A scalar variable's function writes its one value.
 function _group_update(sys, eqs, u0; lossy, fuse_broadcasts, codegen_kwargs...)
     owner(eq) = _parent_array(only(arguments(eq.lhs)))
     # Without a race every region reads the elements of `u` it writes only at their own
@@ -194,30 +195,37 @@ function _group_update(sys, eqs, u0; lossy, fuse_broadcasts, codegen_kwargs...)
             vec(collect(idx)) == block || throw(
                 ArgumentError("The states of $v are not contiguous in the state vector.")
             )
-            sh = SymbolicUtils.shape(v)
+            # a time-only state has no grid: its output and coefficients are 1-element vectors
+            scalar = !is_array_valued(v)
+            sh = scalar ? SymbolicUtils.ShapeVecT((1:1,)) : SymbolicUtils.shape(v)
             coef(name) = SymbolicUtils.Sym{T}(name; type = Array{Real, length(sh)}, shape = sh)
             ab = lossy ? (coef(:mol_a), coef(:mol_b)) : ()
-            # An `ArrayMaker` this small is generated element by element, uncovered elements
-            # included, so it is given the variable itself everywhere first.
-            regions = length(v) <= 16 ? [collect(UnitRange{Int}, sh)] : Vector{UnitRange{Int}}[]
-            values = length(v) <= 16 ? Any[v] : Any[]
-            for eq in eqs
-                isequal(owner(eq), v) || continue
-                x = only(arguments(eq.lhs))
-                r = x === v ? collect(UnitRange{Int}, sh) : map(unwrap_const.(arguments(x)[2:end])) do i
-                        UnitRange{Int}(i isa Integer ? (i:i) : i)
+            step(x, ar, rhs) = lossy ?
+                _broadcast(+, _broadcast(*, ar[1], x), _broadcast(*, ar[2], rhs)) :
+                _broadcast(+, x, _broadcast(*, dt, rhs))
+            slice(c, r) = Symbolics.unwrap(Symbolics.wrap(c)[r...])
+            if scalar
+                eq = only(filter(eq -> isequal(owner(eq), v), eqs))
+                maker = [step(v, map(c -> slice(c, 1), ab), eq.rhs)]
+            else
+                # An `ArrayMaker` this small is generated element by element, uncovered
+                # elements included, so it is given the variable itself everywhere first.
+                regions = length(v) <= 16 ? [collect(UnitRange{Int}, sh)] : Vector{UnitRange{Int}}[]
+                values = length(v) <= 16 ? Any[v] : Any[]
+                for eq in eqs
+                    isequal(owner(eq), v) || continue
+                    x = only(arguments(eq.lhs))
+                    r = x === v ? collect(UnitRange{Int}, sh) : map(unwrap_const.(arguments(x)[2:end])) do i
+                            UnitRange{Int}(i isa Integer ? (i:i) : i)
+                    end
+                    ar = map(c -> slice(c, r), ab)
+                    # a pointwise equation writes `u[i]`, a scalar: its region is `u[i:i]`
+                    xr = is_array_valued(x) ? x : slice(v, r)
+                    push!(regions, r)
+                    push!(values, step(xr, ar, eq.rhs))
                 end
-                slice(c) = Symbolics.unwrap(Symbolics.wrap(c)[r...])
-                ar = map(slice, ab)
-                # a pointwise equation writes `u[i]`, a scalar: its region is `u[i:i]`
-                xr = is_array_valued(x) ? x : slice(v)
-                value = lossy ?
-                    _broadcast(+, _broadcast(*, ar[1], xr), _broadcast(*, ar[2], eq.rhs)) :
-                    _broadcast(+, xr, _broadcast(*, dt, eq.rhs))
-                push!(regions, r)
-                push!(values, value)
+                maker = SymbolicUtils.ArrayMaker{T}(regions, values; shape = sh)
             end
-            maker = SymbolicUtils.ArrayMaker{T}(regions, values; shape = sh)
             _, iip = ModelingToolkitBase.build_function_wrapper(
                 sys, maker, dvs, ps..., ModelingToolkit.get_iv(sys), dt, ab...; p_start = 2,
                 p_end = 1 + length(ps), u_arg = 1, n_param_buffers = length(ps),

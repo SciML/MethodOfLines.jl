@@ -64,6 +64,9 @@ run_tests(;
             @safetestset "WENO Interface Coordinates" begin
                 include(joinpath(@__DIR__, "Components", "weno_interface_coords.jl"))
             end
+            @safetestset "WENO Stationary System" begin
+                include(joinpath(@__DIR__, "Components", "weno_stationary.jl"))
+            end
             @safetestset "ODEFunction" begin
                 include(joinpath(@__DIR__, "Components", "ODEFunction_test.jl"))
             end
@@ -79,6 +82,12 @@ run_tests(;
             @safetestset "Undiscretized derivative error" begin
                 include(joinpath(@__DIR__, "Components", "undiscretized_derivative.jl"))
             end
+            @safetestset "Divergence-form mixed derivatives" begin
+                include(joinpath(@__DIR__, "Components", "divergence_form_derivatives.jl"))
+            end
+            @safetestset "Spatial derivative of an expression" begin
+                include(joinpath(@__DIR__, "Components", "derivative_of_expression.jl"))
+            end
             @safetestset "Zero-extent BC extrapolation on small grids" begin
                 include(joinpath(@__DIR__, "Components", "bc_extrap_zero_extent.jl"))
             end
@@ -87,6 +96,9 @@ run_tests(;
             end
             @safetestset "PointPort node selection" begin
                 include(joinpath(@__DIR__, "Components", "point_ports.jl"))
+            end
+            @safetestset "Parameters in initial conditions" begin
+                include(joinpath(@__DIR__, "Components", "parameter_initial_conditions.jl"))
             end
             return @safetestset "Discrete Callbacks" begin
                 include(joinpath(@__DIR__, "Components", "callbacks.jl"))
