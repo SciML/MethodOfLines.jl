@@ -470,14 +470,9 @@ end
     xgrid = range(0, 2pi, length = 17)
     ugrid = [sin(xi) * cos(yi) for xi in xgrid, yi in ygrid]
     vgrid = [cos(xi) * cos(yi) for xi in xgrid, yi in ygrid]
-    rules = Dict{Any, Any}(unknowns[1] => ugrid, unknowns[2] => vgrid)
-    lhs = Symbolics.value(target.lhs)
-    rate_term = if Symbolics.SymbolicUtils.operation(lhs) isa Differential
-        lhs
-    else
-        Symbolics.SymbolicUtils.arguments(lhs)[1]
-    end
-    rules[rate_term] = 0
+    uvar = only(filter(w -> string(w) == "u(t)", unknowns))
+    vvar = only(filter(w -> string(w) == "v(t)", unknowns))
+    rules = Dict{Any, Any}(uvar => ugrid, vvar => vgrid, Dt(uvar[9, 3]) => 0)
     valued = Symbolics.substitute(target.lhs, rules)
     rate = -Symbolics.symbolic_to_float(valued)
     @test isapprox(rate, -cos(ygrid[3])^3; rtol = 0.1)
