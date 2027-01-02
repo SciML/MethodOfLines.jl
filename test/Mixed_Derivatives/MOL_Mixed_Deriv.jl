@@ -311,3 +311,117 @@ end
     )
     @test sys1 isa ModelingToolkit.System
 end
+
+@testset "Mixed derivative with coefficient when untransformed (#783)" begin
+    @parameters t x y
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    Dy = Differential(y)
+
+    c(x) = 1 + cos(x) / 2
+    u_exact(t, x, y) = exp(-t) * sin(x) * cos(y)
+    forcing(t, x, y) = -u_exact(t, x, y) +
+        exp(-t) * sin(y) * ((1 + cos(x) / 2) * cos(x) - sin(x)^2 / 2)
+
+    eq = [Dt(u(t, x, y)) ~ Dx(c(x) * Dy(u(t, x, y))) + forcing(t, x, y)]
+
+    # Periodic BCs disable system transformation automatically
+    bcs_periodic = [
+        u(0, x, y) ~ u_exact(0, x, y),
+        u(t, 0, y) ~ u(t, 2pi, y),
+        u(t, x, 0) ~ u(t, x, 2pi),
+    ]
+    domain_periodic = [t ∈ Interval(0.0, 0.2), x ∈ Interval(0.0, 2pi), y ∈ Interval(0.0, 2pi)]
+    @named pdesys_periodic = PDESystem(eq, bcs_periodic, domain_periodic, [t, x, y], [u(t, x, y)])
+
+    for scheme in (UpwindScheme(), WENOScheme())
+        disc = MOLFiniteDifference([x => 17, y => 17], t; advection_scheme = scheme)
+        prob = discretize(pdesys_periodic, disc)
+        sol = solve(prob; saveat = 0.2)
+        @test SciMLBase.successful_retcode(sol)
+        xdisc = sol[x]
+        ydisc = sol[y]
+        tdisc = sol[t]
+        usol = sol[u(t, x, y)]
+        asol = [u_exact(ti, xi, yi) for ti in tdisc, xi in xdisc, yi in ydisc]
+        @test maximum(abs, usol .- asol) < 0.02
+    end
+
+    # Explicit should_transform = false with Dirichlet BCs on a parabolic mixed-derivative PDE
+    eq_dirichlet = [
+        Dt(u(t, x, y)) ~ (Dx^2)(u(t, x, y)) + (Dy^2)(u(t, x, y)) +
+            Dx(c(x) * Dy(u(t, x, y))) + forcing(t, x, y) + 2 * u_exact(t, x, y),
+    ]
+    bcs_dirichlet = [
+        u(0, x, y) ~ u_exact(0, x, y),
+        u(t, 0, y) ~ u_exact(t, 0, y),
+        u(t, 1, y) ~ u_exact(t, 1, y),
+        u(t, x, 0) ~ u_exact(t, x, 0),
+        u(t, x, 1) ~ u_exact(t, x, 1),
+    ]
+    domain_dirichlet = [t ∈ Interval(0.0, 0.2), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
+    @named pdesys_dirichlet = PDESystem(eq_dirichlet, bcs_dirichlet, domain_dirichlet, [t, x, y], [u(t, x, y)])
+
+    prob_f = discretize(pdesys_dirichlet, MOLFiniteDifference([x => 11, y => 11], t; should_transform = false))
+    sol_f = solve(prob_f; saveat = 0.2)
+    @test SciMLBase.successful_retcode(sol_f)
+    asol_f = [u_exact(ti, xi, yi) for ti in sol_f[t], xi in sol_f[x], yi in sol_f[y]]
+    @test maximum(abs, sol_f[u(t, x, y)] .- asol_f) < 0.01
+
+    nested_forcing(t, x, y) = -u_exact(t, x, y) -
+        exp(-t) * sin(y) * (sin(x) + sin(x) * cos(x))
+    eq_nested = [Dt(u(t, x, y)) ~ Dx(c(x) * Dx(Dy(u(t, x, y)))) + nested_forcing(t, x, y)]
+    @named pdesys_nested = PDESystem(
+        eq_nested, bcs_dirichlet, domain_dirichlet, [t, x, y], [u(t, x, y)]
+    )
+    prob_nested = discretize(
+        pdesys_nested, MOLFiniteDifference([x => 11, y => 11], t; should_transform = false)
+    )
+    sol_nested = solve(prob_nested; saveat = 0.2)
+    @test SciMLBase.successful_retcode(sol_nested)
+    asol_nested = [
+        u_exact(ti, xi, yi) for ti in sol_nested[t], xi in sol_nested[x], yi in sol_nested[y]
+    ]
+    @test maximum(abs, sol_nested[u(t, x, y)] .- asol_nested) < 0.01
+end
+
+@testset "Mixed derivative in a flux with two same-axis derivatives (WENO)" begin
+    @parameters t x y
+    @variables u(..) w(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    U = u(t, x, y)
+    W = w(t, x, y)
+    domains = [t ∈ Interval(0.0, 0.05), x ∈ Interval(0.0, 2pi), y ∈ Interval(0.0, 2pi)]
+    disc = MOLFiniteDifference([x => 17, y => 17], t; advection_scheme = WENOScheme())
+
+    flux = Dx(Dx(U) * Dx(Dy(U)))
+    bcs = [u(0, x, y) ~ sin(x) * cos(y), u(t, 0, y) ~ u(t, 2pi, y), u(t, x, 0) ~ u(t, x, 2pi)]
+    @named original = PDESystem([Dt(U) ~ flux], bcs, domains, [t, x, y], [U])
+    @named expanded = PDESystem(
+        [Dt(U) ~ expand_derivatives(flux)], bcs, domains, [t, x, y], [U]
+    )
+    sys_original, _ = symbolic_discretize(original, disc)
+    sys_expanded, _ = symbolic_discretize(expanded, disc)
+    @test isequal(equations(sys_original), equations(sys_expanded))
+
+    u_exact(t, x, y) = exp(-t) * sin(x) * cos(y)
+    forcing(t, x, y) = -u_exact(t, x, y) -
+        exp(-t) * cos(y)^3 * (cos(x)^3 - 2 * cos(x) * sin(x)^2)
+    eqs = [
+        Dt(U) ~ Dx(Dx(U) * Dx(W) * (Dy^2)(W)) + forcing(t, x, y),
+        Dt(W) ~ 0,
+    ]
+    bcs = [
+        u(0, x, y) ~ u_exact(0, x, y), w(0, x, y) ~ cos(x) * cos(y),
+        u(t, 0, y) ~ u(t, 2pi, y), u(t, x, 0) ~ u(t, x, 2pi),
+        w(t, 0, y) ~ w(t, 2pi, y), w(t, x, 0) ~ w(t, x, 2pi),
+    ]
+    @named pdesys = PDESystem(eqs, bcs, domains, [t, x, y], [U, W])
+    sol = solve(discretize(pdesys, disc); saveat = 0.05)
+    @test SciMLBase.successful_retcode(sol)
+    asol = [u_exact(ti, xi, yi) for ti in sol[t], xi in sol[x], yi in sol[y]]
+    @test maximum(abs, sol[U] .- asol) < 0.01
+end

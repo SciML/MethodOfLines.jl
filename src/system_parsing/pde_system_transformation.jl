@@ -78,13 +78,29 @@ function PDEBase.should_transform(pdesys::PDESystem, disc::MOLFiniteDifference, 
     return true
 end
 
+function _has_transverse_derivative(ex, x, xs)
+    ex = safe_unwrap(ex)
+    iscall(ex) || return false
+    op = operation(ex)
+    if op isa Differential && any(isequal(op.x), xs) && !isequal(op.x, x)
+        return true
+    end
+    for arg in arguments(ex)
+        _has_transverse_derivative(arg, x, xs) && return true
+    end
+    return false
+end
+
 function expand_unhandled_spatial_derivatives!(v, boundarymap, sys)
     rewrite = SymbolicUtils.Rewriters.Postwalk() do ex
         iscall(ex) || return nothing
         op = operation(ex)
         op isa Differential && any(isequal(op.x), v.x̄) || return nothing
         arg = only(arguments(ex))
-        nonlinlap_check(arg, op) === nothing || return nothing
+        nllap = nonlinlap_check(arg, op)
+        if nllap !== nothing
+            _has_transverse_derivative(nllap, op.x, v.x̄) || return nothing
+        end
         while iscall(arg) && operation(arg) isa Differential
             any(isequal(operation(arg).x), v.x̄) || break
             arg = only(arguments(arg))

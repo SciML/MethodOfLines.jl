@@ -434,6 +434,40 @@ end
     @test occursin(r"\(v\(t\)\)\[1(:\d+)?\]", v2) && occursin(r"\(v\(t\)\)\[3(:\d+)?\]", v2)
 end
 
+_hermite_opaque_profile(x) = 0.75 * x
+@register_symbolic _hermite_opaque_profile(x)
+
+@testset "HermiteScheme with should_transform = false preserves get_discrete and callbacks" begin
+    @parameters t x
+    @variables u(..) v(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    U = u(t, x)
+    V = v(t, x)
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+    bcs = [
+        u(0, x) ~ 0.0, v(0, x) ~ 0.0,
+        u(t, 0) ~ u(t, 1), v(t, 0) ~ v(t, 1),
+    ]
+    @named pdesys = PDESystem(
+        [Dt(U) ~ (Dx^2)(U) + Dx(_hermite_opaque_profile(x)), Dt(V) ~ 0],
+        bcs, domains, [t, x], [U, V]
+    )
+    cb = MOLDiscCallback((s, p) -> p, 0.75, Symbolics.unwrap(Dx(_hermite_opaque_profile(x))))
+    disc = MOLFiniteDifference(
+        [x => 17], t; should_transform = false,
+        advection_scheme = HermiteScheme(deriv_var = u => v),
+        callbacks = [cb]
+    )
+    grid = get_discrete(pdesys, disc)
+    @test length(grid[x]) == 17
+    prob = discretize(pdesys, disc)
+    sol = solve(prob; saveat = [0.1])
+    @test successful_retcode(sol)
+    u_final = sol[u(t, x)][end, :]
+    @test maximum(abs.(u_final .- 0.075)) < 1e-9
+end
+
 @testset "HermiteScheme automatic transformation picks the Dt(u) equation" begin
     @parameters t x
     @variables u(..) w(..)
