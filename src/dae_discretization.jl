@@ -262,7 +262,7 @@ function _dae_problem(
             )
         )
     end
-    metadata = getmetadata(sys, ModelingToolkit.ProblemTypeCtx, nothing)
+    metadata = getmetadata(sys, ModelingToolkitBase.ProblemTypeCtx, nothing)
     op = _dae_operating_point(sys, metadata.u0, t)
     requested = _requested_initializeprob(discretization, build_initializeprob)
     requested === nothing && _has_parameter(metadata.u0) && @warn(
