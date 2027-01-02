@@ -10,6 +10,7 @@ struct DifferentialDiscretizer{T, D1, S} <: AbstractDifferentialDiscretizer
     advection_scheme::S
     map::D1
     halfoffsetmap::Tuple{Dict, Dict}
+    nonlinlap_gradients::Dict{Differential, DerivativeOperator}
     windmap::Any
     interpmap::Dict{Num, DerivativeOperator}
     orders::Dict{Num, Vector{Int}}
@@ -19,6 +20,10 @@ struct DifferentialDiscretizer{T, D1, S} <: AbstractDifferentialDiscretizer
     ports::Vector{Any}
     hermitemap::Dict{Differential, HermiteWeightData}
 end
+
+matches_uniform_grid_point(x, ref) = x == ref
+matches_uniform_grid_point(x::AbstractFloat, ref::AbstractFloat) =
+    prevfloat(ref) <= x <= nextfloat(ref)
 
 function PDEBase.construct_differential_discretizer(
         pdesys, s::DiscreteSpace, discretization::MOLFiniteDifference, orders
@@ -43,31 +48,36 @@ function PDEBase.construct_differential_discretizer(
     differentialmap = Array{Pair{Num, DerivativeOperator}, 1}()
     nonlinlap_inner = []
     nonlinlap_outer = []
+    nonlinlap_gradients = Dict{Differential, DerivativeOperator}()
     windpos = []
     windneg = []
     interp = []
     boundary = []
     # TODO: Make sure that only necessary orders are calculated, this is the lowest hanging performance fruit.
     for x in s.x̄
+        Dx = Differential(x)
         orders_ = orders[x]
         _orders = Set(vcat(orders_, [1, 2]))
 
         if s.grid[x] isa StepRangeLen # Uniform grid case
             dx = s.dxs[x]
 
-            nonlinlap_outer = push!(
-                nonlinlap_outer,
-                Differential(x) => CompleteHalfCenteredDifference(1, approx_order, dx)
-            )
+            push!(nonlinlap_outer, Dx => CompleteHalfCenteredDifference(1, approx_order, dx))
         elseif s.grid[x] isa AbstractVector # The nonuniform grid case
             dx = s.grid[x]
-
-            nonlinlap_outer = push!(
-                nonlinlap_outer,
-                Differential(x) => CompleteHalfCenteredDifference(
-                    1, approx_order, [(dx[i + 1] + dx[i]) / 2 for i in 1:(length(dx) - 1)]
+            uniform = range(first(dx), last(dx); length = length(dx))
+            if all(matches_uniform_grid_point(node, ref) for (node, ref) in zip(dx, uniform))
+                push!(
+                    nonlinlap_outer,
+                    Dx => CompleteHalfCenteredDifference(
+                        1, approx_order, [(dx[i + 1] + dx[i]) / 2 for i in 1:(length(dx) - 1)]
+                    )
                 )
-            )
+            else
+                gradient, divergence = nonuniform_nonlinlap_pair(dx, approx_order)
+                nonlinlap_gradients[Dx] = gradient
+                push!(nonlinlap_outer, Dx => divergence)
+            end
         else
             error("s.grid contains nonvectors")
         end
@@ -140,10 +150,16 @@ function PDEBase.construct_differential_discretizer(
         eltype(orders), typeof(Dict(differentialmap)), typeof(advection_scheme),
     }(
         approx_order, advection_scheme, Dict(differentialmap),
-        (Dict(nonlinlap_inner), Dict(nonlinlap_outer)), (Dict(windpos), Dict(windneg)),
+        (Dict(nonlinlap_inner), Dict(nonlinlap_outer)), nonlinlap_gradients,
+        (Dict(windpos), Dict(windneg)),
         Dict(interp), Dict(orders), Dict(boundary), callbacks,
         array_ic_formulas(pdesys, s), ports, hermitemap
     )
+end
+
+function nonlinlap_gradient(derivweights, x)
+    Dx = Differential(x)
+    return get(() -> derivweights.halfoffsetmap[1][Dx], derivweights.nonlinlap_gradients, Dx)
 end
 
 """

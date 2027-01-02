@@ -1173,6 +1173,8 @@ end
     square = [x => 0.1, y => 0.1]
     k = 1 + a * sin(π * x) * cos(y)
     agree(Dx((k * U + Dx(U)^2 + Dx(V)) * Dx(U)) + Dyy(U), square)
+    stretched = [x => collect(range(0.0, 1.0, 9)) .^ 1.3, y => 0.1]
+    agree(Dx((k * U + Dx(U)^2 + Dx(V)) * Dx(U)) + Dyy(U), stretched)
     agree(Dx((k + V^2) * Dx(U)) + Dy((k + Dy(V)) * Dy(U)), square)
     agree(Dx(k * Dx(U)) + Dyy(U), [x => 0.25, y => 0.1])
     agree(Dx((1 + x) * Dx(U)) + Dyy(U), square; approx_order = 4)

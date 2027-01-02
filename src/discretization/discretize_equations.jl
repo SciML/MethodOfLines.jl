@@ -948,7 +948,13 @@ function array_bands(
             mintap = min(mintap, -3)
             maxtap = max(maxtap, 3)
         end
-        nl = if haskey(nllap_orders, x)
+        nl = if !haskey(nllap_orders, x)
+            nothing
+        elseif layered && haskey(derivweights.nonlinlap_gradients, Differential(x))
+            lo = max(lo, 2)
+            hi = min(hi, n - 1)
+            nothing
+        else
             c = array_nonlinlap_constraints(
                 x, n, derivweights, sort(collect(nllap_orders[x]))
             )
@@ -957,8 +963,6 @@ function array_bands(
                 maxtap = max(maxtap, c[4])
             end
             c
-        else
-            nothing
         end
         sph = if haskey(sph_orders, x)
             haskey(periodic, x) && throw(
@@ -2835,7 +2839,10 @@ function array_nonlinlap_constraints(x, n, derivweights, coeff_orders)
     outer_taps = half_offset_taps(D_outer) .- 1
     mintap, maxtap = 0, 0
     inner_ops = vcat(
-        [derivweights.interpmap[x], derivweights.halfoffsetmap[1][Differential(x)]],
+        [
+            derivweights.interpmap[x], nonlinlap_gradient(derivweights, x),
+            derivweights.halfoffsetmap[1][Differential(x)],
+        ],
         [derivweights.halfoffsetmap[1][Differential(x)^d] for d in coeff_orders]
     )
     for D in inner_ops
@@ -2928,6 +2935,74 @@ function array_interp_grid_vals(interp, o, s, x, ranges, indexmap, periodic, N)
     return reshape(vals, ntuple(k -> k == j ? length(vals) : 1, N))
 end
 
+@generated function array_flux_gather(A::Symbolics.Arr{T, N}, indices, ::Val{J}) where {T, N, J}
+    output = Expr(:tuple)
+    append!(output.args, [gensym(:i) for _ in 1:N])
+    inputs = copy(output.args)
+    i = inputs[J]
+    inputs[J] = :(indices[$i])
+    inner = Expr(:ref, :A)
+    append!(inner.args, inputs)
+    push!(output.args, 1)
+    gather = Expr(
+        :macrocall, GlobalRef(Symbolics, Symbol("@arrayop")), LineNumberNode(@__LINE__, @__FILE__),
+        output, inner
+    )
+    # The unshifted axes can be slices of a larger symbolic array.
+    for k in 1:N
+        len = k == J ? :(length(indices)) : :(size(A, $k))
+        push!(gather.args, :($(output.args[k]) in 1:$len))
+    end
+    return :(Symbolics.wrap($gather))
+end
+
+@generated function array_flux_contract(taps::Symbolics.Arr{T, N}, weights, ::Val{J}) where {T, N, J}
+    output = Expr(:tuple)
+    append!(output.args, [gensym(:i) for _ in 1:(N - 1)])
+    k = gensym(:tap)
+    sample = Expr(:ref, :taps)
+    append!(sample.args, output.args)
+    push!(sample.args, k)
+    weight = :(weights[$(output.args[J]), $k])
+    return :(Symbolics.wrap(Symbolics.@arrayop $output $sample * $weight))
+end
+
+function array_indexed_half_offset(D, values, rows, len, j)
+    stencils = [array_half_offset_branch(D, i, len, nothing) for i in rows]
+    # The two-face fallback and the compact correction use the same array expression.
+    width = max(NONUNIFORM_FLUX_WIDTH, D.stencil_length, D.boundary_stencil_length)
+    ranges = ntuple(i -> 1:(i == j ? length(rows) : size(values, i)), ndims(values))
+    regions = [(ranges..., k:k) for k in 1:width]
+    slices = map(1:width) do k
+        indices = [i + get(taps, k, first(taps)) for (i, (_, taps)) in zip(rows, stencils)]
+        return safe_unwrap(array_flux_gather(values, array_symbolic_const(indices), Val(j)))
+    end
+    weights = [get(coefs, k, zero(eltype(coefs))) for (coefs, _) in stencils, k in 1:width]
+    taps = Symbolics.wrap(SymbolicUtils.ArrayMaker{SymbolicUtils.SymReal}(regions, slices))
+    return array_flux_contract(taps, weights, Val(j))
+end
+
+function array_nonlinear_flux(stencil, xvals, m, s, depvars, derivweights, ranges, indexmap, orders)
+    x, u = m.x, m.u
+    D_inner = nonlinlap_gradient(derivweights, x)
+    interp = derivweights.interpmap[x]
+    rules = Pair[]
+    for v in depvars
+        for order in orders
+            D = order == 1 && isequal(v, u) ? D_inner :
+                derivweights.halfoffsetmap[1][Differential(x)^order]
+            push!(rules, safe_unwrap((Differential(x)^order)(v)) => stencil(D, v))
+        end
+        push!(rules, safe_unwrap(v) => stencil(interp, v))
+    end
+    xvals === nothing || push!(rules, safe_unwrap(x) => xvals)
+    for y in ivs(depvar(u, s), s)
+        isequal(y, x) && continue
+        push!(rules, safe_unwrap(y) => array_grid_vals(y, s, ranges, indexmap, length(ranges)))
+    end
+    return arrayify(m.expr * Differential(x)(u), ArrayifyContext(rules, s.time; lazy = true))
+end
+
 """
 Slice form of `cartesian_nonlinear_laplacian` for a matched `Dx(expr * Dx(u))`: at each
 half-offset point of the outer stencil, `expr * Dx(u)` is rebuilt over shifted slices
@@ -2956,6 +3031,30 @@ function array_nonlinear_laplacian(
 
     D_outer = derivweights.halfoffsetmap[2][Differential(x)]
     interp = derivweights.interpmap[x]
+    orders = vcat(1, nonlinlap_coeff_orders(m, depvars, derivweights))
+    if length(rng) > 1 && haskey(derivweights.nonlinlap_gradients, Differential(x))
+        # Assemble the face flux once so boundary and interior rows can share a box.
+        n = length(s, x)
+        faces = 1:(n - 1)
+        node_ranges = merge(ranges, Dict(j => 1:n))
+        face_ranges = merge(ranges, Dict(j => faces))
+        grid = s.grid[x]
+        coords = map(faces) do i
+            w, taps = array_half_offset_branch(interp, i, n, nothing)
+            return dot(w, view(grid, i .+ taps))
+        end
+        xvals = reshape(coords, ntuple(k -> k == j ? length(faces) : 1, N))
+        flux = array_nonlinear_flux(
+            xvals, m, s, depvars, derivweights, face_ranges, indexmap, orders
+        ) do D, v
+            values = array_slice(v, s, node_ranges, indexmap)
+            if !array_iv_in(x, ivs(depvar(v, s), s))
+                return D.derivative_order == 0 ? values : 0
+            end
+            return array_indexed_half_offset(D, values, faces, n, j)
+        end
+        return array_indexed_half_offset(D_outer, flux, rng .- 1, n - 1, j)
+    end
     # Outer derivative is applied at II - 1 on the clipped length (`outerstencil` in the
     # pointwise path).
     outer_taps = half_offset_taps(D_outer) .- 1
@@ -2967,44 +3066,12 @@ function array_nonlinear_laplacian(
         outer_taps = taps .- 1
     end
 
-    # Only build rules for orders the coefficient uses: slices are built eagerly and the
-    # band only guarantees in-range taps for those operators.
-    orders = vcat(1, nonlinlap_coeff_orders(m, depvars, derivweights))
     interpolated = map(outer_taps) do o
-        rules = Pair[]
-        for v in depvars
-            for order in orders
-                D = derivweights.halfoffsetmap[1][Differential(x)^order]
-                push!(
-                    rules,
-                    safe_unwrap((Differential(x)^order)(v)) => array_half_offset_stencil(
-                        D, v, o, s, x, ranges, indexmap, periodic
-                    )
-                )
-            end
+        xvals = haskey(periodic, x) && array_wrap_is_twodomain(periodic[x]) ?
+            nothing : array_interp_grid_vals(interp, o, s, x, ranges, indexmap, periodic, N)
+        return array_nonlinear_flux(xvals, m, s, depvars, derivweights, ranges, indexmap, orders) do D, v
+            array_half_offset_stencil(D, v, o, s, x, ranges, indexmap, periodic)
         end
-        for v in depvars
-            push!(
-                rules,
-                safe_unwrap(v) => array_half_offset_stencil(
-                    interp, v, o, s, x, ranges, indexmap, periodic
-                )
-            )
-        end
-        if !(haskey(periodic, x) && array_wrap_is_twodomain(periodic[x]))
-            push!(
-                rules,
-                safe_unwrap(x) => array_interp_grid_vals(
-                    interp, o, s, x, ranges, indexmap, periodic, N
-                )
-            )
-        end
-        for y in ivs(depvar(u, s), s)
-            isequal(y, x) && continue
-            push!(rules, safe_unwrap(y) => array_grid_vals(y, s, ranges, indexmap, N))
-        end
-        ctx = ArrayifyContext(rules, s.time; lazy = true)
-        return arrayify(m.expr * Differential(x)(u), ctx)
     end
 
     outerweights = if coefs !== nothing

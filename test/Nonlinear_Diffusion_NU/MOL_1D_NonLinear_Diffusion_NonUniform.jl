@@ -6,7 +6,7 @@
 # Packages and inclusions
 using ModelingToolkit, MethodOfLines, LinearAlgebra, Test, OrdinaryDiffEq, DomainSets
 using SciMLBase
-using ModelingToolkit: Differential
+using ModelingToolkit: Differential, mtkcompile
 using StableRNGs
 
 # Tests
@@ -587,4 +587,141 @@ end
     #plot!(r_space, sol′, label="Numeric solution")
     #savefig("MOL_NonLinear_Diffusion_1D_Test03.png")
 
+end
+
+# Spacings h, 2h, h, 2h, ... on [0, 1], as in the nonuniform nonlinear-laplacian report.
+# `3m * h = 1`, and the final assignment removes the accumulated roundoff.
+function alternating_laplacian_grid(m)
+    h = 1 / (3m)
+    grid = [0.0; cumsum(repeat([h, 2h], m))]
+    grid[end] = 1.0
+    return grid
+end
+
+function nonlinear_laplacian_problem(pdesys, time, iv, grid; approx_order = 2)
+    disc = MOLFiniteDifference([iv => grid], time; approx_order = approx_order)
+    sys, tspan = symbolic_discretize(pdesys, disc)
+    return ODEProblem(mtkcompile(sys), nothing, tspan)
+end
+
+function nonlinear_laplacian_rhs(prob, state = prob.u0)
+    if SciMLBase.isinplace(prob.f)
+        out = similar(state)
+        prob.f(out, state, prob.p, 0.0)
+        return out
+    end
+    return prob.f(state, prob.p, 0.0)
+end
+
+function nonlinear_laplacian_rhs_error(pdesys, time, iv, grid; approx_order = 2, exact)
+    prob = nonlinear_laplacian_problem(pdesys, time, iv, grid; approx_order)
+    du = nonlinear_laplacian_rhs(prob)
+    @test all(xi -> 0 <= xi <= 1, prob.u0)
+    errs = [abs(du[i] - exact(prob.u0[i])) for i in eachindex(du, prob.u0)]
+    return maximum(errs)
+end
+
+@testset "Nonuniform nonlinear Laplacian right-hand side order" begin
+    # u = x. Then Dx(x^2 * Dx(u)) = 2x and Dx(exp(x) * Dx(u)) = exp(x).
+    @parameters t x
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    bcs = [u(0.0, x) ~ x, u(t, 0.0) ~ 0.0, u(t, 1.0) ~ 1.0]
+    domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)]
+    @named quad = PDESystem(
+        Dt(u(t, x)) ~ Dx(x^2 * Dx(u(t, x))), bcs, domains, [t, x], [u(t, x)]
+    )
+    @named exponential = PDESystem(
+        Dt(u(t, x)) ~ Dx(exp(x) * Dx(u(t, x))), bcs, domains, [t, x], [u(t, x)]
+    )
+
+    # A quadratic flux sampled at the faces is differentiated exactly by any
+    # stencil of at least three points. The tolerance is roundoff, far below the
+    # first-order error h/2 of the two-point face difference on this grid
+    # (about 1.7e-2 at m = 10, where h = 1/30).
+    quad_exact(xi) = 2xi
+    alternating = alternating_laplacian_grid(10)
+    uniform = collect(range(0.0, 1.0; length = 21))
+    @test nonlinear_laplacian_rhs_error(quad, t, x, uniform; exact = quad_exact) < 1.0e-8
+    @test nonlinear_laplacian_rhs_error(quad, t, x, alternating; exact = quad_exact) <
+        1.0e-8
+    @test nonlinear_laplacian_rhs_error(
+        quad, t, x, alternating; approx_order = 4, exact = quad_exact
+    ) < 1.0e-8
+
+    # exp(x) is not a low-degree polynomial. Halving h must reduce the interior
+    # error by more than 3. A first-order scheme reduces it by about 2, and a
+    # second-order scheme by about 4. The window drops the one-sided nodes.
+    function window_error(grid)
+        prob = nonlinear_laplacian_problem(exponential, t, x, grid)
+        du = nonlinear_laplacian_rhs(prob)
+        errs = [
+            abs(du[i] - exp(prob.u0[i]))
+                for i in eachindex(du, prob.u0) if 0.2 <= prob.u0[i] <= 0.8
+        ]
+        @test !isempty(errs)
+        return maximum(errs)
+    end
+    e = [window_error(alternating_laplacian_grid(m)) for m in (8, 16, 32)]
+    @test e[1] / e[2] > 3
+    @test e[2] / e[3] > 3
+
+    # Equally spaced vector grids must retain the order-four half-offset accuracy
+    # of the corresponding range grid.
+    @named cubic = PDESystem(
+        Dt(u(t, x)) ~ Dx((1 + x^3) * Dx(u(t, x))), bcs, domains, [t, x], [u(t, x)]
+    )
+    uniform_ranges = [0.0:(1 / n):1.0 for n in (16, 32, 64)]
+    multiplied_grids = [collect(0:n) .* (1 / n) for n in (20, 40, 80)]
+    for grid in Iterators.flatten((uniform_ranges, map(collect, uniform_ranges), multiplied_grids))
+        prob = nonlinear_laplacian_problem(cubic, t, x, grid; approx_order = 4)
+        du = nonlinear_laplacian_rhs(prob)
+        interior = [
+            abs(du[i] - 3 * prob.u0[i]^2)
+                for i in eachindex(du, prob.u0) if 0.2 <= prob.u0[i] <= 0.8
+        ]
+        @test !isempty(interior)
+        @test maximum(interior) < 1.0e-8
+    end
+end
+
+@testset "Nonuniform Dirichlet diffusion spectrum" begin
+    @parameters t x
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    bcs = [u(0.0, x) ~ sinpi(x), u(t, 0.0) ~ 0.0, u(t, 1.0) ~ 0.0]
+    domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)]
+
+    cases = (
+        ([1, 3, 4, 6, 3, 6, 1, 1, 2, 4], 1 + 30exp(-300 * (x - 29 / 31)^2)),
+        ([1, 2, 1, 16, 1, 8, 2, 8, 8, 2], 1 + 20exp(-5000 * (x - 1 / 14)^2)),
+        # The compact correction is invertible on this grid but gives a negative face weight.
+        ([1, 5, 10, 9, 4, 3, 8, 1, 7, 9], 1 + x),
+    )
+    for (steps, diffusivity) in cases
+        @named pdesys = PDESystem(
+            Dt(u(t, x)) ~ Dx(diffusivity * Dx(u(t, x))), bcs, domains, [t, x], [u(t, x)]
+        )
+        grid = cumsum([0; steps]) ./ sum(steps)
+        prob = nonlinear_laplacian_problem(pdesys, t, x, grid; approx_order = 4)
+        n = length(prob.u0)
+        basis = Matrix{eltype(prob.u0)}(I, n, n)
+        operator = reduce(hcat, [nonlinear_laplacian_rhs(prob, e) for e in eachcol(basis)])
+        @test n == length(grid) - 2
+        @test maximum(real, eigvals(operator)) < 0
+    end
+
+    @named quadratic_state = PDESystem(
+        Dt(u(t, x)) ~ Dx((1 + x) * Dx(u(t, x))),
+        [u(0.0, x) ~ x^2, u(t, 0.0) ~ 0.0, u(t, 1.0) ~ 1.0],
+        domains, [t, x], [u(t, x)]
+    )
+    steps = [3, 2, 3, 2, 3, 4, 3, 2, 3, 2]
+    irregular = cumsum([0; steps]) ./ sum(steps)
+    for grid in (alternating_laplacian_grid(10), irregular)
+        prob = nonlinear_laplacian_problem(quadratic_state, t, x, grid; approx_order = 4)
+        @test maximum(abs, nonlinear_laplacian_rhs(prob) .- (2 .+ 4 .* sqrt.(prob.u0))) < 1.0e-8
+    end
 end
