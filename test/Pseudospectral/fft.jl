@@ -12,11 +12,11 @@ const MOL = MethodOfLines
     for spec in (
                 FourierCollocation(16), FourierCollocation(15), ChebyshevCollocation(17),
                 ChebyshevCollocation(16),
-            ), d in 1:4
+            ), d in (1, 2, 3, 4, 6)
         N = spec.n
         grid = MOL.spectral_grid(spec, -3.0, 5.0)
         D = MOL.spectral_diff_matrix(spec, grid, d)
-        op = MOL.fast_spectral_operator(spec, grid, d, D)
+        op = MOL.spectral_operators(spec, grid, d)[2]
         @test op !== nothing
         tol = 1.0e-9 * norm(D, Inf)
         v = randn(N)
@@ -40,6 +40,105 @@ const MOL = MethodOfLines
     D = MOL.spectral_diff_matrix(spec, grid, 2)
     op = MOL.fast_spectral_operator(spec, grid, 2, D)
     @test MOL.apply_along(op, grid .^ 11, Val(1)) ≈ 110 .* grid .^ 9 atol = 1.0e-9
+end
+
+@testset "Fourier Nyquist term near floatmax" begin
+    keeps_finite(op, ref, X, J) = all(isfinite, MOL.apply_along(op, X, J)) ||
+        !all(isfinite, MOL.apply_along(ref, X, J))
+    function operators(N, len, d)
+        spec = FourierCollocation(N)
+        grid = MOL.spectral_grid(spec, 0.0f0, len)
+        base = MOL.spectral_base_matrix(spec, grid, d)
+        base_fast = MOL.fast_spectral_operator(spec, grid, d, base)
+        return base, base_fast, MOL.spectral_operators(spec, grid, d)...
+    end
+
+    # a coefficient above floatmax / 2N leaves both operators exactly as without it
+    for (N, len, d) in ((4, 1.9f-9, 4), (4, 2.1f-9, 4), (8, 8.0f-6, 6))
+        base, base_fast, mat, fast = operators(N, len, d)
+        for v in (fill(0.01f0, N), Float32[0.01f0 * (-1)^i for i in 1:N])
+            @test isequal(MOL.apply_along(mat, v, Val(1)), MOL.apply_along(base, v, Val(1)))
+            @test isequal(MOL.apply_along(fast, v, Val(1)), MOL.apply_along(base_fast, v, Val(1)))
+            @test isequal(Matrix(mat) * v, base * v)
+        end
+    end
+
+    # the derivative of the alternating input `amplitude * (-1)^i`, which only the term gives
+    exact(N, len, d, v) = (-1)^(d ÷ 2) * (N * (π / Float64(len)))^d .* Float64.(v)
+    near(x, y) = isapprox(Float64.(x), y; rtol = 1.0e-3)
+    # the term is applied where it fits, and for values whose alternating sum overflows
+    for (N, len, d, amplitude) in (
+            (8, 100.0f0, 2, 1.0f38), (10, 100.0f0, 2, floatmax(Float32)), (8, 1.5f-5, 6, 2.0f0),
+            (256, 1.0f0, 8, 1.0f0), (8, 1.0f-2, 4, nextfloat(0.0f0)),
+        )
+        base, base_fast, mat, fast = operators(N, len, d)
+        v = Float32[amplitude * (-1)^i for i in 1:N]
+        want = exact(N, len, d, v)
+        @test near(MOL.apply_along(mat, v, Val(1)), want)
+        @test near(MOL.apply_along(mat, [v v], Val(1)), [want want])
+        @test near(MOL.apply_along(mat, permutedims([v v]), Val(2)), permutedims([want want]))
+        @test near(MOL.apply_along(mat[2:3, :], v, Val(1)), want[2:3])
+        # the FFT of the largest input would overflow where the dense product does not
+        amplitude <= 1.0f36 && @test near(MOL.apply_along(fast, v, Val(1)), want)
+    end
+    # integer, unsigned and Bool inputs are summed in the float type, not wrapped
+    spec = FourierCollocation(8)
+    grid = MOL.spectral_grid(spec, 0.0, 2π)
+    mat, fast = MOL.spectral_operators(spec, grid, 2)
+    for T in (UInt, Int8, Int, Bool)
+        x = T.(T === Bool ? [1, 0, 1, 0, 1, 0, 1, 0] : [100, 0, 100, 0, 100, 0, 100, 0])
+        @test MOL.apply_along(mat, x, Val(1)) ≈ Matrix(mat) * x
+        @test MOL.apply_along(mat, [x x], Val(1)) ≈ Matrix(mat) * [x x]
+        @test MOL.apply_along(fast, x, Val(1)) ≈ Matrix(mat) * x
+    end
+    # the pointwise rows of the symbolic form are those without the term
+    base, base_fast, mat, fast = operators(8, 100.0f0, 2)
+    @test isequal(MOL.pointwise_matrix(mat), base)
+    @test MOL.pointwise_matrix(base) === base
+
+    # nothing that is finite without the term is lost with it
+    for (N, len, d, amplitude) in (
+            (8, 100.0f0, 2, 1.0f38), (8, 2.0f0, 2, 1.0f36), (8, 2.0f-2, 6, 3.0f19),
+        )
+        base, base_fast, mat, fast = operators(N, len, d)
+        nyquist = Float32[amplitude * (-1)^i for i in 1:N]
+        resolved = Float32[amplitude * cospi(2.0f0 * i / N) for i in 1:N]
+        for v in (nyquist, resolved, fill(amplitude, N))
+            @test keeps_finite(mat, base, v, Val(1))
+            @test keeps_finite(fast, base_fast, v, Val(1))
+            @test keeps_finite(mat[2:3, :], base[2:3, :], v, Val(1))
+            @test keeps_finite(mat, base, permutedims([v v]), Val(2))
+            @test keeps_finite(fast, base_fast, permutedims([v v]), Val(2))
+        end
+        @test all(isfinite, mat)
+    end
+    # a constant has no derivative, with or without the term
+    base, base_fast, mat, fast = operators(8, 100.0f0, 2)
+    c = fill(0.01f0, 8)
+    @test isequal(MOL.apply_along(mat, c, Val(1)), MOL.apply_along(base, c, Val(1)))
+end
+
+@testset "Fourier diffusion damps the Nyquist mode" begin
+    @parameters t x
+    @variables u(..)
+    N = 8
+    eq = Differential(t)(u(t, x)) ~ (Differential(x)^2)(u(t, x))
+    bcs = [u(0, x) ~ cos(4x), u(t, 0) ~ u(t, 2π)]
+    domains = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 2π)]
+    @named pdesys = PDESystem(eq, bcs, domains, [t, x], [u(t, x)])
+    for fft in (false, true)
+        disc = PseudospectralDiscretization([x => FourierCollocation(N; fft)], t)
+        sys, _ = symbolic_discretize(pdesys, disc)
+        @test occursin("FourierFFTDerivative", string(get_eqs(sys)[1])) == fft
+        prob = discretize(pdesys, disc)
+        du = -16 .* prob.u0
+        res = similar(du)
+        prob.f(res, du, prob.u0, prob.p, 0.0)
+        @test norm(res, Inf) < 1.0e-10
+        sol = solve(prob; abstol = 1.0e-10, reltol = 1.0e-10)
+        @test successful_retcode(sol)
+        @test sol[u(t, x)][end, :] ≈ exp(-16) .* cos.(4 .* sol[x]) atol = 1.0e-8
+    end
 end
 
 @testset "Chebyshev heat equation with FFT derivatives" begin

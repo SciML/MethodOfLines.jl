@@ -22,7 +22,8 @@ Whole-direction Fourier derivative applied with real FFTs: `irfft(mult .* rfft(X
 along one axis, with `mult = (i k)^d` over the `rfft` modes and the Nyquist mode
 zeroed, which is the mode-space form of the dense matrix `D1^d`. `mat` is that
 matrix, used for element types the FFT plans do not cover (dual numbers during
-Jacobian evaluation). Plans are cached per array size and axis.
+Jacobian evaluation). Plans are cached per array size and axis. The Nyquist mode of
+even orders is added by [`MethodOfLines.NyquistOperator`](@ref).
 """
 struct FourierFFTDerivative{T, M <: AbstractMatrix{T}}
     n::Int
