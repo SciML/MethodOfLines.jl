@@ -24,4 +24,3 @@ jobs:
           script: "benchmark/benchmarks.jl"
           tune: "true"
           extra-pkgs: "ModelingToolkit,DomainSets,SciMLBase,OrdinaryDiffEqSSPRK,StableRNGs"
-          job-summary: "${{ github.event.pull_request.head.repo.fork }}"

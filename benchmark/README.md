@@ -36,7 +36,7 @@ through the NU path - the key overhead-isolation comparison), `stretched`, `pert
 [the AirspeedVelocity GitHub Action](https://github.com/marketplace/actions/benchmark-pr-with-airspeedvelocity)
 on every pull request against `master`. It runs `SUITE` on both the merge-base and the PR
 head (freezing the PR's copy of `benchmark/benchmarks.jl` for both revisions) and posts a
-runtime/memory comparison table as a PR comment (job summary for fork PRs). Suite sizes in
+runtime/memory comparison table as a PR comment. Suite sizes in
 `benchmarks.jl` are chosen to keep the two-revision job under roughly an hour; superseded
 runs on the same PR are cancelled via the workflow's `concurrency` group.
 
