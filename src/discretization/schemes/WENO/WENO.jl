@@ -104,8 +104,8 @@ function array_scheme_split(::FunctionalScheme{typeof(weno_f)})
 end
 
 # Uniform WENO has a wall derivative at the second and penultimate nodes.
-# Two Dirichlet walls fix the endpoint values needed by those stencils.
-function centered_weno_dirichlet_axis(s, u, x, bcmap)
+# Two Dirichlet walls supply the endpoint samples, including edge-grid ghosts.
+function uniform_weno_dirichlet_axis(s, u, x, bcmap)
     s.dxs[x] isa Real && length(s, x) >= 7 || return false
     bs = bcmap[operation(u)][x]
     return length(bs) == 2 &&
@@ -192,12 +192,17 @@ struct WENOProductMatch{T}
     orientation::Int
 end
 
-weno_product_matches(pde, s, u, bcmap, scheme) = ()
+weno_product_matches(pde, s, u, bcmap, scheme, approx_order) = ()
 
 # Match additive terms ±a*Dx(u) with a co-located field a and a unit time derivative.
-function weno_product_matches(pde, s, u, bcmap, scheme::FunctionalScheme{typeof(weno_f)})
+function weno_product_matches(pde, s, u, bcmap, scheme::FunctionalScheme{typeof(weno_f)}, approx_order)
     matches = WENOProductMatch{typeof(u)}[]
-    get_grid_type(s) <: CenterAlignedGrid && s.time !== nothing || return matches
+    grid_type = get_grid_type(s)
+    (
+        grid_type <: CenterAlignedGrid ||
+            (grid_type <: EdgeAlignedGrid && approx_order <= 4)
+    ) &&
+        s.time !== nothing || return matches
     # A custom FunctionalScheme can share the interior callable.
     scheme.interior_points == scheme.boundary_points == 5 && scheme.is_nonuniform &&
         length(scheme.ps) == 1 && scheme.lower isa _WENOBoundaryVec &&
@@ -207,7 +212,7 @@ function weno_product_matches(pde, s, u, bcmap, scheme::FunctionalScheme{typeof(
         return matches
     axes = ivs(u, s)
     isempty(axes) && return matches
-    all(x -> centered_weno_dirichlet_axis(s, u, x, bcmap), axes) || return matches
+    all(x -> uniform_weno_dirichlet_axis(s, u, x, bcmap), axes) || return matches
     dt = Differential(s.time)(Num(u))
     timecoef, rest, linear = Symbolics.linear_expansion(Num(pde.lhs - pde.rhs), dt)
     linear || return matches
