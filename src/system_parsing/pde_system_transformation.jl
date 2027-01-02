@@ -9,8 +9,9 @@ function PDEBase.transform_pde_system!(
     )
     if disc isa MOLFiniteDifference
         if disc.advection_scheme isa HermiteScheme
-            disc.should_transform ||
-                return expand_unhandled_spatial_derivatives!(v, boundarymap, sys)
+            disc.should_transform || return expand_unhandled_spatial_derivatives!(
+                v, boundarymap, sys; keep_direct_flux = true
+            )
         elseif !disc.should_transform || has_interfaces(boundarymap)
             return expand_unhandled_spatial_derivatives!(v, boundarymap, sys)
         end
@@ -113,7 +114,9 @@ function _has_direct_derivative(ex, x, depvar_ops)
     return false
 end
 
-function expand_unhandled_spatial_derivatives!(v, boundarymap, sys)
+function expand_unhandled_spatial_derivatives!(
+        v, boundarymap, sys; keep_direct_flux = false
+    )
     rewrite = SymbolicUtils.Rewriters.Postwalk() do ex
         iscall(ex) || return nothing
         op = operation(ex)
@@ -122,7 +125,7 @@ function expand_unhandled_spatial_derivatives!(v, boundarymap, sys)
         nllap = nonlinlap_check(arg, op)
         if nllap !== nothing
             _has_transverse_derivative(nllap, op.x, v.x̄) || return nothing
-        elseif _has_direct_derivative(arg, op.x, v.depvar_ops)
+        elseif keep_direct_flux && _has_direct_derivative(arg, op.x, v.depvar_ops)
             return nothing
         end
         while iscall(arg) && operation(arg) isa Differential

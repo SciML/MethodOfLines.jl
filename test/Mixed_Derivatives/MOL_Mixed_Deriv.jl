@@ -385,3 +385,43 @@ end
     ]
     @test maximum(abs, sol_nested[u(t, x, y)] .- asol_nested) < 0.01
 end
+
+@testset "Mixed derivative in a flux with two same-axis derivatives (WENO)" begin
+    @parameters t x y
+    @variables u(..) w(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    Dy = Differential(y)
+    U = u(t, x, y)
+    W = w(t, x, y)
+    domains = [t ∈ Interval(0.0, 0.05), x ∈ Interval(0.0, 2pi), y ∈ Interval(0.0, 2pi)]
+    disc = MOLFiniteDifference([x => 17, y => 17], t; advection_scheme = WENOScheme())
+
+    flux = Dx(Dx(U) * Dx(Dy(U)))
+    bcs = [u(0, x, y) ~ sin(x) * cos(y), u(t, 0, y) ~ u(t, 2pi, y), u(t, x, 0) ~ u(t, x, 2pi)]
+    @named original = PDESystem([Dt(U) ~ flux], bcs, domains, [t, x, y], [U])
+    @named expanded = PDESystem(
+        [Dt(U) ~ expand_derivatives(flux)], bcs, domains, [t, x, y], [U]
+    )
+    sys_original, _ = symbolic_discretize(original, disc)
+    sys_expanded, _ = symbolic_discretize(expanded, disc)
+    @test isequal(equations(sys_original), equations(sys_expanded))
+
+    u_exact(t, x, y) = exp(-t) * sin(x) * cos(y)
+    forcing(t, x, y) = -u_exact(t, x, y) -
+        exp(-t) * cos(y)^3 * (cos(x)^3 - 2 * cos(x) * sin(x)^2)
+    eqs = [
+        Dt(U) ~ Dx(Dx(U) * Dx(W) * (Dy^2)(W)) + forcing(t, x, y),
+        Dt(W) ~ 0,
+    ]
+    bcs = [
+        u(0, x, y) ~ u_exact(0, x, y), w(0, x, y) ~ cos(x) * cos(y),
+        u(t, 0, y) ~ u(t, 2pi, y), u(t, x, 0) ~ u(t, x, 2pi),
+        w(t, 0, y) ~ w(t, 2pi, y), w(t, x, 0) ~ w(t, x, 2pi),
+    ]
+    @named pdesys = PDESystem(eqs, bcs, domains, [t, x, y], [U, W])
+    sol = solve(discretize(pdesys, disc); saveat = 0.05)
+    @test SciMLBase.successful_retcode(sol)
+    asol = [u_exact(ti, xi, yi) for ti in sol[t], xi in sol[x], yi in sol[y]]
+    @test maximum(abs, sol[U] .- asol) < 0.01
+end
