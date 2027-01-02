@@ -2,9 +2,12 @@
 
 # Packages and inclusions
 using ModelingToolkit, MethodOfLines, LinearAlgebra, Test
-using ModelingToolkit: Differential, get_unknowns
+using ModelingToolkit: Differential, get_ps, get_unknowns
+using ModelingToolkitBase: ProblemTypeCtx, extend, get_initial_conditions
 using NonlinearSolve
 using DomainSets
+using Symbolics: unwrap
+using SymbolicUtils: getmetadata
 
 # Handrolled discrete laplace problem
 @testset "Hand rolled 1D Laplace" begin
@@ -210,4 +213,115 @@ end
     xs = sol[x]
     ys = sol[y]
     @test sol[u(x, y)][2:(end - 1), 2:(end - 1)] ≈ [xi * yi for xi in xs[2:(end - 1)], yi in ys[2:(end - 1)]] atol = 1.0e-8
+end
+
+@testset "Stationary parameter defaults" begin
+    @parameters x D a = 2.0 D_declared = 0.1
+    @variables u(..)
+    Dxx = Differential(x)^2
+    bcs = [u(0) ~ 0.0, u(1) ~ 0.0]
+    domains = [x ∈ Interval(0.0, 1.0)]
+    cases = (
+        ("all pairs", D, [D => 0.1, a => 2.0]),
+        ("all bare", D_declared, [D_declared, a]),
+        ("pair first", D, [D => 0.1, a]),
+        ("bare first", D, [a, D => 0.1]),
+    )
+    @testset "$label" for (label, diffusivity, ps) in cases
+        errors = Float64[]
+        @testset "n = $n" for n in (8, 16, 32)
+            eq = diffusivity * Dxx(u(x)) + a * u(x) ~ x
+            pdesys = PDESystem(eq, bcs, domains, [x], [u(x)], ps; name = :stationary_defaults)
+            h = 1 / n
+            disc = MOLFiniteDifference([x => h], nothing)
+            prob = discretize(pdesys, disc)
+            @test prob.ps[diffusivity] == 0.1
+            @test prob.ps[a] == 2.0
+            sol = NonlinearSolve.solve(prob, NewtonRaphson(); abstol = 1.0e-10)
+            @test sol.retcode == ReturnCode.Success
+            xs = range(0.0, 1.0; length = n + 1)
+            @test sol[x] == xs
+
+            # Assemble the centered second difference with zero boundary values.
+            c = 0.1 / h^2
+            offdiag = fill(c, n - 2)
+            matrix = Tridiagonal(offdiag, fill(2.0 - 2c, n - 1), offdiag)
+            discrete = [0.0; matrix \ xs[2:(end - 1)]; 0.0]
+            @test sol[u(x)] ≈ discrete atol = 1.0e-10 rtol = 0
+
+            # Solve 0.1*u'' + 2*u = x with the two zero boundary values.
+            k = sqrt(2.0 / 0.1)
+            analytic = (xs .- sin.(k .* xs) ./ sin(k)) ./ 2.0
+            push!(errors, norm(sol[u(x)] - analytic, Inf))
+        end
+        @test length(errors) == 3
+        @test all(ratio -> 3.5 < ratio < 4.5, errors[1:(end - 1)] ./ errors[2:end])
+    end
+end
+
+@testset "Stationary array parameter defaults and order" begin
+    @parameters x D a = 2.0 c[1:2]
+    @variables u(..)
+    eq = D * (Differential(x)^2)(u(x)) + a * u(x) ~ c[1] * x + c[2]
+    bcs = [u(0) ~ 0.0, u(1) ~ 0.0]
+    domains = [x ∈ Interval(0.0, 1.0)]
+    @testset "$ps" for (ps, ordered) in (
+            ([D => 0.1, a => 2.0, c => [3.0, 4.0]], [D, a, c]),
+            ([D => 0.1, a, c => [3.0, 4.0]], [D, a, c]),
+            ([a, c => [3.0, 4.0], D => 0.1], [a, c, D]),
+        )
+        pdesys = PDESystem(
+            eq, bcs, domains, [x], [u(x)], ps;
+            name = :stationary_arrays, initial_conditions = Dict(D => 0.3)
+        )
+        disc = MOLFiniteDifference([x => 1 / 8], nothing)
+        sys, _ = symbolic_discretize(pdesys, disc)
+        @test isequal(get_ps(sys), unwrap.(ordered))
+        @test isequal(get_ps(pdesys), ps)
+        prob = discretize(pdesys, disc)
+        @test prob.ps[D] == 0.1
+        @test prob.ps[a] == 2.0
+        @test prob.ps[c] == [3.0, 4.0]
+    end
+end
+
+@testset "Stationary source metadata survives extend" begin
+    @parameters x D
+    @variables u(..) aux
+    ps = [D => 0.25]
+    pdesys = PDESystem(
+        D * (Differential(x)^2)(u(x)) ~ x,
+        [u(0) ~ 0.0, u(1) ~ 0.0],
+        [x ∈ Interval(0.0, 1.0)], [x], [u(x)], ps;
+        name = :stationary_source, initial_conditions = Dict(D => 0.5)
+    )
+    sys, _ = symbolic_discretize(pdesys, MOLFiniteDifference([x => 1 / 8], nothing))
+    @named extra = System([0 ~ aux - 1], [aux], [])
+    extended = extend(sys, extra)
+    for result in (sys, extended)
+        source_pde = getmetadata(result, ProblemTypeCtx, nothing).pdesys
+        @test isequal(get_ps(source_pde), ps)
+        @test isequal(get_initial_conditions(source_pde), get_initial_conditions(pdesys))
+    end
+end
+
+@testset "Stationary grouped real endpoint boundary conditions" begin
+    @parameters x
+    @variables u(..)
+    eq = (Differential(x)^2)(u(x)) ~ 2
+    domains = [x ∈ Interval(0.0, 1.0)]
+    cases = (
+        ("grouped", [[1.0 ~ u(0.0), 0 ~ u(1.0) - 2.0]]),
+        ("grouped reversed", [[0 ~ u(1.0) - 2.0, 1.0 ~ u(0.0)]]),
+        ("flat", [1.0 ~ u(0.0), 0 ~ u(1.0) - 2.0]),
+    )
+    @testset "$label" for (label, bcs) in cases
+        pdesys = PDESystem([eq], bcs, domains, [x], [u(x)]; name = :stationary_grouped_bcs)
+        disc = MOLFiniteDifference([x => 1 / 8], nothing, approx_order = 2)
+        prob = discretize(pdesys, disc)
+        sol = NonlinearSolve.solve(prob, NewtonRaphson(); abstol = 1.0e-10)
+        @test sol.retcode == ReturnCode.Success
+        xs = sol[x]
+        @test sol[u(x)] ≈ 1 .+ xs .^ 2 atol = 1.0e-10 rtol = 0
+    end
 end
