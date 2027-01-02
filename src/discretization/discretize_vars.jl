@@ -324,16 +324,16 @@ end
 
 @inline function add_MTK_metadata(arrvar, original)
     METADATA = [
-        ModelingToolkit.VariableBounds
-        ModelingToolkit.VariableConnectType
-        ModelingToolkit.VariableDescription
-        ModelingToolkit.VariableInput
-        ModelingToolkit.VariableIrreducible
-        ModelingToolkit.VariableMisc
-        ModelingToolkit.VariableOutput
-        ModelingToolkit.VariableStatePriority
-        ModelingToolkit.VariableType
-        ModelingToolkit.VariableUnit
+        ModelingToolkitBase.VariableBounds
+        ModelingToolkitBase.VariableConnectType
+        ModelingToolkitBase.VariableDescription
+        ModelingToolkitBase.VariableInput
+        ModelingToolkitBase.VariableIrreducible
+        ModelingToolkitBase.VariableMisc
+        ModelingToolkitBase.VariableOutput
+        ModelingToolkitBase.VariableStatePriority
+        ModelingToolkitBase.VariableType
+        ModelingToolkitBase.VariableUnit
     ]
     for ctx in METADATA
         if hasmetadata(original, ctx)

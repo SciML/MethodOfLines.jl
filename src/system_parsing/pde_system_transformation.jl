@@ -231,7 +231,7 @@ function descend_to_incompatible(term, v)
                 euler = isequal(
                     op.domain.domain.left, v.intervals[op.domain.variables][1]
                 ) &&
-                    isequal(op.domain.domain.right, Num(op.domain.variables))
+                    is_running_integral(op)
                 whole = isequal(
                     op.domain.domain.left, v.intervals[op.domain.variables][1]
                 ) &&

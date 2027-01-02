@@ -131,9 +131,8 @@ end
     for t in terms
         for r in rules
             try
-                if r(t) !== nothing
-                    push!(spherical_diffusion_rules, t => r(t))
-                end
+                rhs = r(t)
+                rhs === nothing || push!(spherical_diffusion_rules, t => rhs)
             catch e
                 rethrow(e)
             end

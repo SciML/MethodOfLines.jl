@@ -113,6 +113,19 @@ end
     @test maximum(abs.(sol_ode[u(t, x)] .- sol_dae[u(t, x)])) < 1.0e-6
 end
 
+@testset "A coefficient with a value next to the network" begin
+    @parameters D
+    term = NN(u(t, x), θ)[1]
+    sol = solve_tight(discretize(heat_system(term; name = :nn_heat), disc))
+    for ps in ([D => 1.0, NN, θ], [NN, θ, D => 1.0])
+        @named pdesys = PDESystem(
+            Dt(u(t, x)) ~ D * Dxx(u(t, x)) + term, heat_bcs(u), domains, [t, x], [u(t, x)], ps
+        )
+        sol_D = solve_tight(discretize(pdesys, disc))
+        @test sol_D[u(t, x)] ≈ sol[u(t, x)]
+    end
+end
+
 @testset "One network shared by two fields" begin
     eqs = [
         Dt(u(t, x)) ~ Dxx(u(t, x)) + NN(u(t, x), θ)[1],

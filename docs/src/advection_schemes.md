@@ -28,6 +28,8 @@ Problems with first order derivatives which multiply one another will need to us
 
 Supports only first order derivatives, other odd order derivatives are unsupported with this scheme.
 
+On a uniform grid with a single prescribed inflow value and the default `approx_order`, the inflow extrapolation stencil needs at least six grid points. The two outflow padding points use only interior samples, so short grids can reduce the degree of the extrapolation polynomial.
+
 Nonuniform grids are supported: when a grid vector is supplied for a spatial variable, a node-centered nonuniform WENO-5 reconstruction (4th order accurate in smooth regions) is used, with one-sided reconstructions at physical boundaries. See the [WENO tutorial](@ref weno_tutorial) for a worked example.
 
 Periodic and interface boundary conditions are supported on nonuniform grids. Stencils that wrap across a periodic boundary or an interface between two domains are evaluated with the exact physical coordinates of the connected grid, so no accuracy is lost at the seam. The grids on either side of an interface do not need to match when a nonuniform grid vector is supplied for both connected variables. This applies to first-order (advection) derivatives only: systems with spatial derivative orders above 1 in variables connected by a mismatched-grid interface are rejected at discretization time, since higher-order stencils are not coordinate-aware at the interface.

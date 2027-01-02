@@ -252,7 +252,7 @@ function attach_point_ports(sys, ports; checks = true)
         initial_conditions = ModelingToolkitBase.get_initial_conditions(sys),
         tspan = ModelingToolkitBase.get_tspan(sys),
         metadata = [
-            ModelingToolkit.ProblemTypeCtx => getmetadata(sys, ModelingToolkit.ProblemTypeCtx, nothing),
+            ModelingToolkitBase.ProblemTypeCtx => getmetadata(sys, ModelingToolkitBase.ProblemTypeCtx, nothing),
         ],
         name = nameof(sys), checks
     )
