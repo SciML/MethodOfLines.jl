@@ -75,6 +75,7 @@ versions = ["lts", "1", "pre"]
 
 [Pseudospectral]
 versions = ["lts", "1", "pre"]
+num_threads = 2
 
 [Complex]
 versions = ["lts", "1", "pre"]
