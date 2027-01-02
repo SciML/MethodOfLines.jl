@@ -23,14 +23,17 @@ axis_cumsum_pad_3(A::AbstractArray) = _axis_cumsum_pad(A, 3)
 
 Symbolics.@register_array_symbolic axis_cumsum_pad_1(A::AbstractArray) begin
     size = ntuple(i -> i == 1 ? size(A, i) + 1 : size(A, i), ndims(A))
+    ndims = ndims(A)
     eltype = Real
 end
 Symbolics.@register_array_symbolic axis_cumsum_pad_2(A::AbstractArray) begin
     size = ntuple(i -> i == 2 ? size(A, i) + 1 : size(A, i), ndims(A))
+    ndims = ndims(A)
     eltype = Real
 end
 Symbolics.@register_array_symbolic axis_cumsum_pad_3(A::AbstractArray) begin
     size = ntuple(i -> i == 3 ? size(A, i) + 1 : size(A, i), ndims(A))
+    ndims = ndims(A)
     eltype = Real
 end
 
@@ -54,14 +57,17 @@ axis_sum_3(A::AbstractArray) = _axis_sum(A, 3)
 
 Symbolics.@register_array_symbolic axis_sum_1(A::AbstractArray) begin
     size = ntuple(i -> size(A, i + 1), ndims(A) - 1)
+    ndims = ndims(A) - 1
     eltype = Real
 end
 Symbolics.@register_array_symbolic axis_sum_2(A::AbstractArray) begin
     size = ntuple(i -> size(A, i < 2 ? i : i + 1), ndims(A) - 1)
+    ndims = ndims(A) - 1
     eltype = Real
 end
 Symbolics.@register_array_symbolic axis_sum_3(A::AbstractArray) begin
     size = ntuple(i -> size(A, i < 3 ? i : i + 1), ndims(A) - 1)
+    ndims = ndims(A) - 1
     eltype = Real
 end
 
@@ -126,6 +132,7 @@ end
 array_weight_scale(w::AbstractArray, A::AbstractArray) = broadcast(*, w, A)
 Symbolics.@register_array_symbolic array_weight_scale(w::AbstractArray, A::AbstractArray) begin
     size = size(A)
+    ndims = ndims(A)
     eltype = Real
 end
 
