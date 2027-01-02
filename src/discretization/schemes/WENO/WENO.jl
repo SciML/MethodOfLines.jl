@@ -192,12 +192,17 @@ struct WENOProductMatch{T}
     orientation::Int
 end
 
-weno_product_matches(pde, s, u, bcmap, scheme) = ()
+weno_product_matches(pde, s, u, bcmap, scheme, approx_order) = ()
 
 # Match additive terms ±a*Dx(u) with a co-located field a and a unit time derivative.
-function weno_product_matches(pde, s, u, bcmap, scheme::FunctionalScheme{typeof(weno_f)})
+function weno_product_matches(pde, s, u, bcmap, scheme::FunctionalScheme{typeof(weno_f)}, approx_order)
     matches = WENOProductMatch{typeof(u)}[]
-    get_grid_type(s) <: Union{CenterAlignedGrid, EdgeAlignedGrid} && s.time !== nothing || return matches
+    grid_type = get_grid_type(s)
+    (
+        grid_type <: CenterAlignedGrid ||
+            (grid_type <: EdgeAlignedGrid && approx_order <= 4)
+    ) &&
+        s.time !== nothing || return matches
     # A custom FunctionalScheme can share the interior callable.
     scheme.interior_points == scheme.boundary_points == 5 && scheme.is_nonuniform &&
         length(scheme.ps) == 1 && scheme.lower isa _WENOBoundaryVec &&

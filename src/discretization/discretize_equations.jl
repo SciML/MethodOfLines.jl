@@ -138,7 +138,9 @@ function PDEBase.discretize_equation!(
         eqvar, bcmap, depvars, s::DiscreteSpace, derivweights, indexmap,
         discretization::MOLFiniteDifference
     )
-    products = weno_product_matches(pde, s, eqvar, bcmap, derivweights.advection_scheme)
+    products = weno_product_matches(
+        pde, s, eqvar, bcmap, derivweights.advection_scheme, derivweights.approx_order
+    )
     nbceqs0 = length(disc_state.bceqs)
     # Boundary handling is shared with the pointwise fallback.
     boundaryvalfuncs = generate_boundary_val_funcs(

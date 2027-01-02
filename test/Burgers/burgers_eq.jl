@@ -134,6 +134,28 @@ end
     end
 end
 
+@testset "Edge-aligned higher-order WENO preserves steady accuracy" begin
+    @parameters t x
+    @variables u(..)
+    U = u(t, x)
+    Dt, Dx = Differential.((t, x))
+    exact(x) = 1 + 0.01 * exp(x)
+    equation = Dt(U) ~ -U * Dx(U) + exact(x) * (0.01 * exp(x))
+    bcs = [u(0, x) ~ exact(x), u(t, 0) ~ exact(0), u(t, 1) ~ exact(1)]
+    domain = [t ∈ Interval(0.0, 1.0), x ∈ Interval(0.0, 1.0)]
+    @named pde = PDESystem(equation, bcs, domain, [t, x], [U])
+    disc = MOLFiniteDifference(
+        [x => 32], t; advection_scheme = WENOScheme(), grid_align = edge_align, approx_order = 6
+    )
+    sol = solve(
+        discretize(pde, disc); abstol = 1.0e-10, reltol = 1.0e-10, dtmax = 0.03, saveat = 0.25,
+        maxiters = 50_000
+    )
+    err = maximum(abs, sol[U][end, 2:(end - 1)] .- exact.(sol[x][2:(end - 1)]))
+    @test successful_retcode(sol) && last(sol.t) == 1.0
+    @test err < 1.0e-6
+end
+
 @testset "Inviscid Burgers equation, 1D, u(0, x) ~ x, Non-Uniform" begin
     @parameters x t
     @variables u(..)

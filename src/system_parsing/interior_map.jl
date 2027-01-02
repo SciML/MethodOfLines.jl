@@ -80,10 +80,12 @@ function PDEBase.construct_var_equation_mapping(
         #TODO: Allow asymmetry
         pdeorders = Dict(map(x -> x => d_orders(x, [pde]), s.x̄))
 
-        # Paired-Dirichlet WENO product stencils use the physical wall values.
+        # Paired-Dirichlet WENO products use endpoint samples, including ghosts on edge-aligned grids.
         extentorders = pdeorders
         if discretization isa MOLFiniteDifference
-            products = weno_product_matches(pde, s, u, boundarymap, discretization.advection_scheme)
+            products = weno_product_matches(
+                pde, s, u, boundarymap, discretization.advection_scheme, discretization.approx_order
+            )
             if !isempty(products)
                 extentorders = copy(pdeorders)
                 for m in products
