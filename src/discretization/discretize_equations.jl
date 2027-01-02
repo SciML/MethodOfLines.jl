@@ -186,15 +186,20 @@ function PDEBase.discretize_equation!(
     nbceqs = length(disc_state.bceqs)
     generate_extrap_eqs!(disc_state, pde, eqvar, s, derivweights, interiormap, bcmap)
     array_lift_bceqs!(disc_state, nbceqs, s)
-    # corner values are only read by mixed derivative stencils
-    cornerweights = derivweights.advection_scheme isa HermiteScheme ||
-        has_mixed_derivative(interiormap, s) ? derivweights : nothing
+    # Mixed derivative stencils read the corners, which are then extrapolated so that no
+    # wall data is evaluated off its face. Without them 2D WENO only returns the corners,
+    # so it can take the prescribed values.
+    mixed = has_mixed_derivative(interiormap, s)
+    weno2d = ndims(s.discvars[eqvar]) == 2 &&
+        derivweights.advection_scheme isa FunctionalScheme{typeof(weno_f)}
+    cornerweights = derivweights.advection_scheme isa HermiteScheme || weno2d || mixed ?
+        derivweights : nothing
     try
         vcat!(
             disc_state.bceqs,
             array_corner_eqs(
                 s, interiormap, eqvar, ndims(s.discvars[eqvar]);
-                bcmap, derivweights = cornerweights
+                bcmap, derivweights = cornerweights, prescribe = weno2d && !mixed
             )
         )
     catch e
@@ -4079,7 +4084,9 @@ in 3D — a count that does not depend on the grid resolution.
 Without this the 3D edges stay pointwise and cost `12n - 10` equations, which is what
 keeps 3D at `O(n)` once the faces are sliced.
 """
-function array_corner_eqs(s, interiormap, u, N; bcmap = nothing, derivweights = nothing)
+function array_corner_eqs(
+        s, interiormap, u, N; bcmap = nothing, derivweights = nothing, prescribe = false
+    )
     N >= 2 || throw(ArrayFormFallback("no corner region below 2 dimensions"))
     interior = interiormap.I[interiormap.pde[u]]
     length(interior) == 0 && throw(ArrayFormFallback("empty interior"))
@@ -4099,11 +4106,33 @@ function array_corner_eqs(s, interiormap, u, N; bcmap = nothing, derivweights = 
         ranges = ntuple(j -> bands[j][combo[j]], N)
         any(isempty, ranges) && continue
         J = [j for j in 1:N if combo[j] != 2]
-        eq = array_corner_extrapolation(s, u, ranges, J, lo, hi, bcmap, derivweights)
+        eq = prescribe ? weno_dirichlet_corner(s, u, ranges, J, bcmap, derivweights) : nothing
+        if eq === nothing
+            eq = array_corner_extrapolation(s, u, ranges, J, lo, hi, bcmap, derivweights)
+        end
         # a single point too: the scalar equation reads the state elementwise
         push!(eqs, eq === nothing ? arr[ranges...] ~ zeros(map(length, ranges)) : eq)
     end
     return eqs
+end
+
+# On an edge grid the returned corner node is a ghost. Impose the prescribed
+# value at the physical corner with the same tensor product as a corner trace.
+function weno_dirichlet_corner(s, u, ranges, J, bcmap, derivweights)
+    coords = Dict(
+        x => (first(ranges[j]) == 1 ? first(s.axies[x]) : last(s.axies[x]))
+            for (j, x) in enumerate(ivs(u, s))
+    )
+    vals = array_dirichlet_corner_data(s, u, ranges, J, bcmap; coords)
+    vals === nothing && return nothing
+    if get_grid_type(s) <: CenterAlignedGrid
+        return array_variable(u, s)[ranges...] ~ vals
+    elseif get_grid_type(s) <: EdgeAlignedGrid
+        trace = operation(u)(map(a -> get(coords, a, a), arguments(u))...)
+        lhs = array_edge_aligned_boundary_value(trace, s, nothing, nothing, derivweights)
+        return array_lift_or_keep(lhs ~ only(vals), s)
+    end
+    return nothing
 end
 
 """
@@ -4123,7 +4152,8 @@ The row is scaled to unit 1-norm: same solution, but the integer Lagrange weight
 
 The region stays at 0 where nothing needs it or the extrapolation does not apply: no
 `bcmap`/`derivweights` (callers other than the finite difference path, and systems without
-a mixed derivative, whose stencils never read these points), an adjacent periodic
+a mixed derivative, whose stencils never read these points, other than 2D WENO and
+HermiteScheme), an adjacent periodic
 direction (periodic stencils wrap to interior images and do not read the corner), a
 boundary band wider than one point, or an interior too short for the stencil.
 """

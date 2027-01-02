@@ -2,6 +2,7 @@
 
 using Test
 using ModelingToolkit, MethodOfLines, DomainSets, OrdinaryDiffEq, SciMLBase
+using Symbolics: @register_symbolic, unwrap
 include(joinpath(@__DIR__, "..", "shared", "ode_discretize.jl"))
 
 const M = MethodOfLines
@@ -10,6 +11,34 @@ const M = MethodOfLines
 @variables u(..)
 Dt = Differential(t)
 Dx = Differential(x)
+
+weno_shared_wall(a, b) = (a + b) / 2
+@register_symbolic weno_shared_wall(a, b)
+
+@testset "WENO corner data with shared subexpressions" begin
+    @parameters p
+    visits = Ref(0)
+    depvars = Iterators.map((u(t, x),)) do field
+        visits[] += 1
+        field
+    end
+    space = (; ū = depvars)
+    for depth in (8, 16)
+        expr = p
+        for _ in 1:depth
+            expr = weno_shared_wall(expr, expr)
+        end
+        visits[] = 0
+        @test M._is_corner_data(unwrap(expr), space, (x,); finite = true)
+        @test depth <= visits[] <= 2 * depth
+    end
+
+    @test !M._is_corner_data(unwrap(weno_shared_wall(p, x)), space, (x,); finite = true)
+    @test !M._is_corner_data(unwrap(weno_shared_wall(p, u(t, x))), space, (x,); finite = true)
+    for expr in (weno_shared_wall(p, Inf), p + Inf, Inf * p, t + Inf * p)
+        @test !M._is_corner_data(unwrap(expr), space, (x,); finite = true)
+    end
+end
 
 function build_discrete_system(pdesys, disc)
     v = M.VariableMap(pdesys, disc)

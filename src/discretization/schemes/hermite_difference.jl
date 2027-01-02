@@ -428,6 +428,12 @@ function array_hermite_rules(pde, s, depvars, pdeorders, derivweights, ranges, i
 end
 
 function array_hermite_corner_dirichlet(s, u, ranges, J, bcmap)
+    val = array_dirichlet_corner_data(s, u, ranges, J, bcmap)
+    val === nothing && return nothing
+    return array_variable(u, s)[ranges...] ~ val
+end
+
+function array_dirichlet_corner_data(s, u, ranges, J, bcmap; coords = nothing)
     args = ivs(u, s)
     all(j -> length(ranges[j]) == 1, J) || return nothing
     uop = operation(u)
@@ -444,6 +450,11 @@ function array_hermite_corner_dirichlet(s, u, ranges, J, bcmap)
         isempty(dir) && return nothing
         if val === nothing
             b = first(dir)
+            if coords !== nothing
+                F = array_physical_corner_value(b, s, args, coords)
+                F === nothing || (val = fill(F, map(length, ranges)))
+                continue
+            end
             F = symbolic_linear_solve(b.eq, b.u)
             isequal(Symbolics.value(F), NaN) && return nothing
             val = map(CartesianIndices(map(length, ranges))) do I
@@ -453,23 +464,56 @@ function array_hermite_corner_dirichlet(s, u, ranges, J, bcmap)
             all(w -> _is_corner_data(Symbolics.unwrap(w), s, args), val) || return nothing
         end
     end
-    val === nothing && return nothing
-    arr = array_variable(u, s)
-    return arr[ranges...] ~ val
+    return val
 end
 
-function _is_corner_data(ex, s, args)
-    ex isa SymbolicUtils.BasicSymbolic || return true
-    iscall(ex) || return !any(a -> isequal(ex, Symbolics.unwrap(a)), args)
-    op = operation(ex)
-    op isa Differential && return false
-    if op === getindex
-        base, idxs = Iterators.peel(arguments(ex))
-        return all(i -> unwrap_const(i) isa Integer, idxs) &&
-            any(p -> isequal(unwrap(p isa Pair ? first(p) : p), base), params(s))
+# The corner lies on no face, so wall data need not exist or be finite there. Any failure to
+# evaluate it makes this wall unusable; errors on the face itself still surface there.
+function array_physical_corner_value(b, s, args, coords)
+    a, r, linear = Symbolics.linear_expansion(b.eq.lhs - b.eq.rhs, b.u)
+    linear || return nothing
+    try
+        a = Symbolics.value(substitute(expand_derivatives(a), coords; fold = Val(true)))
+        a isa Number && isfinite(a) && !iszero(a) || return nothing
+        r = Symbolics.value(substitute(expand_derivatives(r), coords; fold = Val(true)))
+        val = -r / a
+        usable = _is_corner_data(val, s, args; finite = true) && _is_finite_at_start(val, s)
+        return usable ? val : nothing
+    catch err
+        err isa InterruptException && rethrow()
+        return nothing
     end
-    any(isequal(op, operation(unwrap(d))) for d in s.ū) && return false
-    return all(a -> _is_corner_data(a, s, args), arguments(ex))
+end
+
+# Data left symbolic in time or parameters can still be 0/0 or throw when it is run, so
+# evaluate it once at the initial time with the parameter values of the `PDESystem`.
+function _is_finite_at_start(val, s)
+    subs = Dict{Any, Any}(unwrap(first(p)) => last(p) for p in params(s) if p isa Pair)
+    s.time === nothing || (subs[unwrap(s.time)] = s.vars.intervals[s.time][1])
+    v = Symbolics.value(substitute(val, subs; fold = Val(true)))
+    return !(v isa Number) || isfinite(v)
+end
+
+function _is_corner_data(ex, s, args; finite = false)
+    nonfinite(x) = x isa Number && !isfinite(x)
+    recurse(node) = operation(node) !== getindex
+    return !SymbolicUtils.query(ex; recurse) do node
+        finite && nonfinite(unwrap_const(node)) && return true
+        node isa SymbolicUtils.BasicSymbolic || return false
+        iscall(node) || return any(a -> isequal(node, Symbolics.unwrap(a)), args)
+        if finite && (SymbolicUtils.isadd(node) || SymbolicUtils.ismul(node))
+            # query visits the symbolic keys, while coefficients and exponents are stored separately.
+            (nonfinite(node.coeff) || any(nonfinite, values(node.dict))) && return true
+        end
+        op = operation(node)
+        op isa Differential && return true
+        if op === getindex
+            base, idxs = Iterators.peel(arguments(node))
+            all(i -> unwrap_const(i) isa Integer, idxs) || return true
+            return !any(p -> isequal(unwrap(p isa Pair ? first(p) : p), base), params(s))
+        end
+        return any(isequal(op, operation(unwrap(d))) for d in s.ū)
+    end
 end
 
 const _fused_operations = (+, -, *, /)

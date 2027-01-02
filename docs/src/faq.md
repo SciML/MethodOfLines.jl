@@ -101,12 +101,14 @@ There are changes in the works to roll this back in to `for` loops over each poi
 No PDE or boundary condition applies at a corner (a grid point on two or more boundaries).
 If the system has a mixed spatial derivative such as `Dx(Dy(u))`, the stencils next to a
 corner read it, so MethodOfLines sets each corner by extrapolating from the neighbouring
-boundary points along one direction. Otherwise nothing reads the corners and they are held
-at 0. They are also held at 0 next to a periodic direction or an interface between domains,
-when a boundary band is wider than one point, when the interior is too short for the
-extrapolation stencil, and for array-valued dependent variables such as `u(..)[1:n]`.
-For HermiteScheme, corners and edges shared by Dirichlet faces take the prescribed values
-where the boundary data can be evaluated.
+boundary points along one direction. Without one nothing reads the corners and they are
+held at 0, except with 2D WENO, which returns the prescribed Dirichlet values where it can
+and extrapolates otherwise (see [Advection Schemes](advection_schemes.md)), and with
+HermiteScheme, where corners and edges shared by Dirichlet faces take the prescribed values
+where the boundary data can be evaluated. Corners are also held at 0 next to a periodic
+direction or an interface between domains, when a boundary band is wider than one point,
+when the interior is too short for the extrapolation stencil, and for array-valued
+dependent variables such as `u(..)[1:n]`.
 
 ## Why does a steady solve return `Stalled` although the answer is exact?
 
