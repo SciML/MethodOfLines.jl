@@ -427,37 +427,6 @@ function array_hermite_rules(pde, s, depvars, pdeorders, derivweights, ranges, i
     return mixedrules, derivrules
 end
 
-function array_hermite_corner_dirichlet(s, u, ranges, J, bcmap)
-    args = ivs(u, s)
-    all(j -> length(ranges[j]) == 1, J) || return nothing
-    uop = operation(u)
-    val = nothing
-    for j in J
-        x = args[j]
-        atlow = first(ranges[j]) == 1
-        raw = get(bcmap[uop], x, [])
-        bcs = filter(b -> !(b isa InterfaceBoundary), raw)
-        isempty(bcs) && return nothing
-        length(bcs) == length(raw) || return nothing
-        onside(b) = atlow ? b isa LowerBoundary : b isa UpperBoundary
-        dir = filter(b -> onside(b) && b.order == 0, bcs)
-        isempty(dir) && return nothing
-        if val === nothing
-            b = first(dir)
-            F = symbolic_linear_solve(b.eq, b.u)
-            isequal(Symbolics.value(F), NaN) && return nothing
-            val = map(CartesianIndices(map(length, ranges))) do I
-                sub = Dict(args[k] => s.grid[args[k]][ranges[k][I[k]]] for k in 1:length(args))
-                substitute(expand_derivatives(F), sub)
-            end
-            all(w -> _is_corner_data(Symbolics.unwrap(w), s, args), val) || return nothing
-        end
-    end
-    val === nothing && return nothing
-    arr = array_variable(u, s)
-    return arr[ranges...] ~ val
-end
-
 function _is_corner_data(ex, s, args)
     ex isa SymbolicUtils.BasicSymbolic || return true
     iscall(ex) || return !any(a -> isequal(ex, Symbolics.unwrap(a)), args)

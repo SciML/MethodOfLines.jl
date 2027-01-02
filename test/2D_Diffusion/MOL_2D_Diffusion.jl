@@ -62,7 +62,6 @@ include(joinpath(@__DIR__, "..", "shared", "ode_discretize.jl"))
     r_space_x = sol[x]
     r_space_y = sol[y]
     asf = [analytic_sol_func(t_max, X, Y) for X in r_space_x, Y in r_space_y]
-    asf[1, 1] = asf[1, end] = asf[end, 1] = asf[end, end] = 0.0
 
     # Test against exact solution
     sol′ = sol[u(t, x, y)]
@@ -132,7 +131,6 @@ end
     r_space_x = sol[x]
     r_space_y = sol[y]
     asf = [analytic_sol_func(t_max, X, Y) for X in r_space_x, Y in r_space_y]
-    asf[1, 1] = asf[1, end] = asf[end, 1] = asf[end, end] = 0.0
 
     m = max(asf...)
     sol′ = sol[u(t, x, y)]
