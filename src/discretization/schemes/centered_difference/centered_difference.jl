@@ -57,8 +57,12 @@ function central_difference_weights_and_stencil(
 end
 
 function central_difference(D, II, s, bs, jx, u, ufunc)
-    j, x = jx
+    _, x = jx
     weights, Itap = central_difference_weights_and_stencil(D, II, s, bs, jx, u)
+    return central_difference(weights, Itap, x, u, ufunc)
+end
+
+function central_difference(weights, Itap, x, u, ufunc)
     return sym_dot(weights, ufunc(u, Itap, x))
 end
 

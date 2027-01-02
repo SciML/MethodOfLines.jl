@@ -449,11 +449,12 @@ function PDEBase.discretize_equation!(
     end
 
     interior = interiormap.I[pde]
+    eligibility = rule_eligibility(pde, s)
     eqs = if isempty(interior)
         [
             discretize_equation_at_point(
                 CartesianIndex(), s, depvars, pde, derivweights,
-                bcmap, eqvar, indexmap, boundaryvalfuncs
+                bcmap, eqvar, indexmap, boundaryvalfuncs; eligibility
             ),
         ]
     else
@@ -469,7 +470,7 @@ function PDEBase.discretize_equation!(
                 map(interior) do II
                     discretize_equation_at_point(
                         II, s, depvars, pde, derivweights,
-                        bcmap, eqvar, indexmap, boundaryvalfuncs
+                        bcmap, eqvar, indexmap, boundaryvalfuncs; eligibility
                     )
                 end
             )

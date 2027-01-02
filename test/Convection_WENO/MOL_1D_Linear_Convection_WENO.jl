@@ -2,11 +2,49 @@
 
 # Packages and inclusions
 using ModelingToolkit, MethodOfLines, DiffEqBase, LinearAlgebra, Test, DomainSets
-using OrdinaryDiffEqSSPRK: SSPRK33
+using OrdinaryDiffEqSSPRK: SSPRK22, SSPRK33
 using OrdinaryDiffEqRosenbrock: Rodas4P
+using SciMLBase: successful_retcode
 include(joinpath(@__DIR__, "..", "shared", "ode_discretize.jl"))
 #using Plots
 # Tests
+
+@testset "Uniform WENO with a single Dirichlet inflow" begin
+    @parameters t x
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+
+    eq = Dt(u(t, x)) ~ -Dx(u(t, x))
+    bcs = [u(0, x) ~ exp(-100 * (x - 0.5)^2), u(t, 0) ~ 0.0]
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
+    @named pdesys = PDESystem(eq, bcs, domains, [t, x], [u(t, x)])
+
+    disc = MOLFiniteDifference([x => 0.02], t; advection_scheme = WENOScheme())
+    prob = ode_discretize(pdesys, disc)
+    sol = solve(prob, SSPRK22(); dt = 1.0e-3)
+    @test successful_retcode(sol)
+end
+
+@testset "Uniform WENO affine outflow on a six-point grid" begin
+    @parameters t x
+    @variables u(..)
+    Dt = Differential(t)
+    Dx = Differential(x)
+    t_end = 0.1
+    domains = [t ∈ Interval(0.0, t_end), x ∈ Interval(0.0, 1.0)]
+    disc = MOLFiniteDifference([x => 0.2], t; advection_scheme = WENOScheme())
+
+    for a in (-1, 1)
+        inflow = a > 0 ? 0.0 : 1.0
+        eq = Dt(u(t, x)) ~ -a * Dx(u(t, x))
+        bcs = [u(0, x) ~ 2 + x, u(t, inflow) ~ 2 + inflow - a * t]
+        @named pdesys = PDESystem(eq, bcs, domains, [t, x], [u(t, x)])
+        sol = solve(ode_discretize(pdesys, disc), SSPRK22(); dt = 1.0e-3)
+        @test successful_retcode(sol)
+        @test maximum(abs, sol[u(t, x)][end, :] .- (2 .+ sol[x] .- a * t_end)) < 1.0e-8
+    end
+end
 
 @testset "Test 00: Dt(u(t,x)) ~ -Dx(u(t,x))" begin
     # Parameters, variables, and derivatives

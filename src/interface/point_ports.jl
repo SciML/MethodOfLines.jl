@@ -131,7 +131,7 @@ end
 """
 The `PointPort`s among the subsystems of `pdesys`.
 """
-point_port_systems(pdesys) = filter(sys -> port_spec(sys) !== nothing, ModelingToolkit.get_systems(pdesys))
+point_port_systems(pdesys) = filter(sys -> port_spec(sys) !== nothing, ModelingToolkitBase.get_systems(pdesys))
 
 function reject_point_ports(pdesys, f)
     isempty(point_port_systems(pdesys)) && return

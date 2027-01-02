@@ -33,10 +33,8 @@ function PDEBase.generate_system(
     ps = ModelingToolkitBase.get_ps(pdesys)
     ps = ps === nothing || ps === SciMLBase.NullParameters() ? Num[] : ps
     # parameters given as `p => value` carry their defaults
-    if !isempty(ps) && first(ps) isa Pair
-        merge!(defaults, Dict{Any, Any}(ps))
-        ps = Num[first(p) for p in ps]
-    end
+    merge!(defaults, Dict{Any, Any}(p for p in ps if p isa Pair))
+    ps = [p isa Pair ? first(p) : p for p in ps]
     sys = ModelingToolkitBase.System(
         alleqs, t, get_system_unknowns(s), ps;
         initial_conditions = defaults, initialization_eqs = init_eqs, guesses, tspan,

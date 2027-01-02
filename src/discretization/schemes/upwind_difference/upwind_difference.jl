@@ -269,9 +269,8 @@ end
     # wind_exprs = []
     for t in terms
         for r in rules
-            if r(t) !== nothing
-                push!(wind_rules, t => r(t))
-            end
+            rhs = r(t)
+            rhs === nothing || push!(wind_rules, t => rhs)
         end
     end
 
