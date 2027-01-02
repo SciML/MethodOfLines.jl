@@ -467,19 +467,31 @@ function array_dirichlet_corner_data(s, u, ranges, J, bcmap; coords = nothing)
     return val
 end
 
+# The corner lies on no face, so wall data need not exist or be finite there. Any failure to
+# evaluate it makes this wall unusable; errors on the face itself still surface there.
 function array_physical_corner_value(b, s, args, coords)
     a, r, linear = Symbolics.linear_expansion(b.eq.lhs - b.eq.rhs, b.u)
     linear || return nothing
-    val = try
+    try
         a = Symbolics.value(substitute(expand_derivatives(a), coords; fold = Val(true)))
         a isa Number && isfinite(a) && !iszero(a) || return nothing
         r = Symbolics.value(substitute(expand_derivatives(r), coords; fold = Val(true)))
-        -r / a
+        val = -r / a
+        usable = _is_corner_data(val, s, args; finite = true) && _is_finite_at_start(val, s)
+        return usable ? val : nothing
     catch err
-        err isa DomainError || rethrow()
+        err isa InterruptException && rethrow()
         return nothing
     end
-    return _is_corner_data(val, s, args; finite = true) ? val : nothing
+end
+
+# Data left symbolic in time or parameters can still be 0/0 or throw when it is run, so
+# evaluate it once at the initial time with the parameter values of the `PDESystem`.
+function _is_finite_at_start(val, s)
+    subs = Dict{Any, Any}(unwrap(first(p)) => last(p) for p in params(s) if p isa Pair)
+    s.time === nothing || (subs[unwrap(s.time)] = s.vars.intervals[s.time][1])
+    v = Symbolics.value(substitute(val, subs; fold = Val(true)))
+    return !(v isa Number) || isfinite(v)
 end
 
 function _is_corner_data(ex, s, args; finite = false)

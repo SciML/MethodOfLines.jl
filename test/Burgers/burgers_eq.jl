@@ -1,6 +1,7 @@
 using ModelingToolkit, MethodOfLines, LinearAlgebra, OrdinaryDiffEq, Test
 using DomainSets
 using StableRNGs
+using Interpolations: linear_interpolation
 using SciMLBase: DAEProblem, successful_retcode
 using Symbolics: @register_symbolic
 #using Plots
@@ -278,26 +279,35 @@ end
     end
 end
 
-@testset "WENO Dirichlet corner values on centered and edge-aligned grids" begin
+@testset "WENO corner values on centered and edge-aligned grids" begin
     @parameters t x y
     @variables u(..)
-    Dt, Dxx, Dyy = Differential(t), Differential(x)^2, Differential(y)^2
+    Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
     field = u(t, x, y)
     exact(t, x, y) = 1 + t + x + 2y + x * y
-    @named pdesys = PDESystem(
-        Dt(field) ~ Dxx(field) + Dyy(field) + 1,
-        [
-            u(0, x, y) ~ exact(0, x, y),
-            u(t, 0, y) ~ exact(t, 0, y), u(t, 1, y) ~ exact(t, 1, y),
-            u(t, x, 0) ~ exact(t, x, 0), u(t, x, 1) ~ exact(t, x, 1),
-        ],
-        [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)],
-        [t, x, y], [field]
-    )
     analytic = Dict(field => ((p, t, x, y) -> exact(t, x, y)))
-    for grid_align in (center_align, edge_align)
+    # Only the mixed term reads the corners; without it they are still returned.
+    # Grid vectors keep the corner bands one node wide with the mixed term.
+    uniform, vector = 1 / 8, collect(0.0:0.125:1.0)
+    dirichlet_x = [u(t, 0, y) ~ exact(t, 0, y), u(t, 1, y) ~ exact(t, 1, y)]
+    neumann_x = [Dx(u(t, 0, y)) ~ 1 + y, Dx(u(t, 1, y)) ~ 1 + y]
+    for (mixed, dx, x_walls) in (
+                (0.0, uniform, dirichlet_x), (0.0, uniform, neumann_x), (0.8, vector, dirichlet_x),
+            ), grid_align in (center_align, edge_align)
+        eq = Dx(Dx(field)) + Dy(Dy(field)) + (1 - mixed)
+        iszero(mixed) || (eq += mixed * Dx(Dy(field)))
+        @named pdesys = PDESystem(
+            Dt(field) ~ eq,
+            [
+                u(0, x, y) ~ exact(0, x, y);
+                x_walls;
+                u(t, x, 0) ~ exact(t, x, 0); u(t, x, 1) ~ exact(t, x, 1)
+            ],
+            [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)],
+            [t, x, y], [field]
+        )
         disc = MOLFiniteDifference(
-            [x => 1 / 8, y => 1 / 8], t; grid_align, advection_scheme = WENOScheme()
+            [x => dx, y => dx], t; grid_align, advection_scheme = WENOScheme()
         )
         grid = get_discrete(pdesys, disc)
         prob = discretize(pdesys, disc; analytic)
@@ -347,12 +357,19 @@ end
 weno_open_wall(y) = iszero(y) ? throw(DomainError(y, "open wall excludes zero")) : 1.0
 @register_symbolic weno_open_wall(y)
 
+# Sampled data that covers every face node but not the corner
+const WENO_SAMPLED_WALL = linear_interpolation([0.01, 1.0], [1.0, 1.0])
+weno_sampled_wall(y) = WENO_SAMPLED_WALL(y)
+@register_symbolic weno_sampled_wall(y)
+weno_sampled_wall(t, y) = WENO_SAMPLED_WALL(y)
+@register_symbolic weno_sampled_wall(t, y)
+
 @testset "WENO mixed-diffusion corners with unavailable wall data" begin
     @parameters t x y p
     @variables u(..)
     Dt, Dx, Dy = Differential(t), Differential(x), Differential(y)
     field = u(t, x, y)
-    eq = Dt(field) ~ Dx(Dx(field)) + Dy(Dy(field)) + 0.8 * Dx(Dy(field))
+    laplacian = Dx(Dx(field)) + Dy(Dy(field))
     domains = [t ∈ Interval(0.0, 0.05), x ∈ Interval(0.0, 1.0), y ∈ Interval(0.0, 1.0)]
     g = [0.0, 0.09, 0.21, 0.37, 0.51, 0.68, 0.81, 0.91, 1.0]
     analytic = Dict(field => ((p, t, x, y) -> 1.0))
@@ -360,14 +377,27 @@ weno_open_wall(y) = iszero(y) ? throw(DomainError(y, "open wall excludes zero"))
     direct_y = u(t, x, 0) ~ 1.0
     open_x = u(t, 0, y) ~ weno_open_wall(y)
     open_y = u(t, x, 0) ~ weno_open_wall(x)
+    # Without the mixed term the corners are only returned and take the wall data; with it
+    # they are read by the stencils.
+    singular_x = u(t, 0, y) ~ log1p(expm1(t + y)) / (t + y)
+    singular_y = u(t, x, 0) ~ log1p(expm1(t + x)) / (t + x)
+    sampled_x = u(t, 0, y) ~ weno_sampled_wall(y)
+    moving_x = u(t, 0, y) ~ weno_sampled_wall(t, y)
+    moving_y = u(t, x, 0) ~ weno_sampled_wall(t, x)
     for (wall, lower_x, lower_y, ps) in (
                 ("time-dependent pivot", (y + t) * u(t, 0, y) ~ y + log1p(expm1(t)), direct_y, []),
                 ("parameter-dependent pivot", (y + p) * u(t, 0, y) ~ y + log1p(expm1(p)), direct_y, [p => 0.0]),
                 ("open wall", open_x, direct_y, []),
                 ("two open walls", open_x, open_y, []),
                 ("direct walls", direct_x, direct_y, []),
-            ), grid_align in (center_align, edge_align)
-        @testset "$wall, $grid_align" begin
+                ("singular in time at the corner", singular_x, direct_y, []),
+                ("two walls singular in time at the corner", singular_x, singular_y, []),
+                ("sampled wall", sampled_x, direct_y, []),
+                ("sampled time-dependent wall", moving_x, direct_y, []),
+                ("two sampled time-dependent walls", moving_x, moving_y, []),
+            ), grid_align in (center_align, edge_align), cross in (0.8, 0.0)
+        eq = Dt(field) ~ iszero(cross) ? laplacian : laplacian + cross * Dx(Dy(field))
+        @testset "$wall, $grid_align, cross=$cross" begin
             @named pdesys = PDESystem(
                 [eq], [u(0, x, y) ~ 1.0, lower_x, u(t, 1, y) ~ 1.0, lower_y, u(t, x, 1) ~ 1.0],
                 domains, [t, x, y], [field], ps

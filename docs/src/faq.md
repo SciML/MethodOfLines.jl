@@ -98,19 +98,17 @@ There are changes in the works to roll this back in to `for` loops over each poi
 
 ## What values do the corners of my domain take?
 
-For HermiteScheme, corners and edges shared by Dirichlet faces take the prescribed values
-where the boundary data can be evaluated.
-In 2D, WENO also uses prescribed corner values when both adjoining order-zero walls
-have one-node boundary bands and at least one supplies usable linear data at the corner.
-On edge-aligned grids, WENO imposes the value on the interpolant at the physical corner.
-See [Advection Schemes](advection_schemes.md).
-
-When no prescribed corner value applies, stencils for mixed spatial derivatives such as
-`Dx(Dy(u))` can still read the corner. MethodOfLines then extrapolates from neighbouring
-boundary points along one direction. It holds corners at 0 when nothing reads them or
-when extrapolation is unavailable, such as next to a periodic direction or interface,
-with a boundary band wider than one point, with an interior too short for the stencil,
-or for array-valued dependent variables such as `u(..)[1:n]`.
+No PDE or boundary condition applies at a corner (a grid point on two or more boundaries).
+If the system has a mixed spatial derivative such as `Dx(Dy(u))`, the stencils next to a
+corner read it, so MethodOfLines sets each corner by extrapolating from the neighbouring
+boundary points along one direction. Without one nothing reads the corners and they are
+held at 0, except with 2D WENO, which returns the prescribed Dirichlet values where it can
+and extrapolates otherwise (see [Advection Schemes](advection_schemes.md)), and with
+HermiteScheme, where corners and edges shared by Dirichlet faces take the prescribed values
+where the boundary data can be evaluated. Corners are also held at 0 next to a periodic
+direction or an interface between domains, when a boundary band is wider than one point,
+when the interior is too short for the extrapolation stencil, and for array-valued
+dependent variables such as `u(..)[1:n]`.
 
 ## Why does a steady solve return `Stalled` although the answer is exact?
 
