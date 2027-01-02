@@ -33,19 +33,22 @@ function (f::SingleTimeInterpolation)(args::Vararg{Union{Number, AbstractVector}
     )
 end
 
+# The nodes of the interpolation of `u`, one vector per argument.
+function interpolation_nodes(u, ivs, ivgrid, discretespace)
+    return map((arguments(u)...,)) do arg
+        i = findfirst(isequal(arg), ivs)
+        @assert i !== nothing "Independent variable $arg not found in ivs $ivs."
+        isequal(arg, discretespace.time) ? collect(ivgrid[i]) :
+            collect(ivgrid[i]) .+ staggered_shift(discretespace, u, arg)
+    end
+end
+
 function build_interpolation(
         umap, dvs, ivs, ivgrid, sol, pdesys, replaced_vars, discretespace
     )
     return mapreduce(vcat, Num.(dvs)) do k
         args = arguments(k.val)
-        nodes = (
-            map(args) do arg
-                i = findfirst(isequal(arg), ivs)
-                @assert i !== nothing "Independent variable $arg not found in ivs $ivs."
-                isequal(arg, discretespace.time) ? collect(ivgrid[i]) :
-                    collect(ivgrid[i]) .+ staggered_shift(discretespace, k.val, arg)
-            end...,
-        )
+        nodes = interpolation_nodes(k.val, ivs, ivgrid, discretespace)
         @assert all(
             map(
                 pair -> isequal(first(pair[1]), pair[2]), zip(axes.(nodes), axes(umap[k]))
