@@ -304,3 +304,24 @@ end
         @test isequal(get_initial_conditions(source_pde), get_initial_conditions(pdesys))
     end
 end
+
+@testset "Stationary grouped real endpoint boundary conditions" begin
+    @parameters x
+    @variables u(..)
+    eq = (Differential(x)^2)(u(x)) ~ 2
+    domains = [x ∈ Interval(0.0, 1.0)]
+    cases = (
+        ("grouped", [[1.0 ~ u(0.0), 0 ~ u(1.0) - 2.0]]),
+        ("grouped reversed", [[0 ~ u(1.0) - 2.0, 1.0 ~ u(0.0)]]),
+        ("flat", [1.0 ~ u(0.0), 0 ~ u(1.0) - 2.0]),
+    )
+    @testset "$label" for (label, bcs) in cases
+        pdesys = PDESystem([eq], bcs, domains, [x], [u(x)]; name = :stationary_grouped_bcs)
+        disc = MOLFiniteDifference([x => 1 / 8], nothing, approx_order = 2)
+        prob = discretize(pdesys, disc)
+        sol = NonlinearSolve.solve(prob, NewtonRaphson(); abstol = 1.0e-10)
+        @test sol.retcode == ReturnCode.Success
+        xs = sol[x]
+        @test sol[u(x)] ≈ 1 .+ xs .^ 2 atol = 1.0e-10 rtol = 0
+    end
+end
