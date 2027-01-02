@@ -106,3 +106,14 @@ with_ports(d::MOLFiniteDifference{G}, ports) where {G} = MOLFiniteDifference{G}(
 )
 
 PDEBase.get_time(disc::MOLFiniteDifference) = disc.time
+
+function supported_conditions(disc::MOLFiniteDifference)
+    hermite = disc.advection_scheme isa HermiteScheme
+    return PDEBase.SupportedConditions(;
+        geometries = (:interval, :box), dirichlet = true, neumann = true, robin = true,
+        periodic = true, interface = !hermite, time_dependent = true,
+        notes = hermite ?
+            "Conditions must be supplied at the edge of the domain. Rectangle domains are lowered to box conditions by `PDEBase.to_box_bcs`. `HermiteScheme` needs a center-aligned grid, and `HermiteScheme()` a time-dependent system. Interface conditions connecting different variables are not supported. Periodic conditions require a scalar grid specification (a step size or a point count) in that direction: node vectors are rejected, even equally spaced ones." :
+            "Conditions must be supplied at the edge of the domain. Rectangle domains are lowered to box conditions by `PDEBase.to_box_bcs`. Interface conditions connect variables on adjacent intervals, with the interface axis in the same argument position of both variables, and disable system transformation. Both sides of an interface must use the same grid representation: use matching scalar grid specifications (equal step sizes that evenly divide each interval, or equal integer point counts on intervals of equal length so that the resulting steps match), or supply explicit node vectors on both sides. Unequal explicit node vectors are supported for first-order advection: use first-order upwinding with `UpwindScheme()` and matching physical interface coordinates, or `WENOScheme()`. Node vectors are compared by their node values, not their spacing, so equally spaced vectors on adjacent intervals are unequal. Higher spatial derivative orders are not supported on unequal grids. Periodic conditions on explicit grids (node vectors or ranges, even equally spaced ones) support first-order advection only, with first-order upwinding or `WENOScheme()` (at least seven nodes including both endpoints at the default approximation order; higher orders can increase the requirement)."
+    )
+end
