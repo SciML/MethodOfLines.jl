@@ -1,3 +1,73 @@
+# Whether the first gap of `x2`, which a forward stencil of the uniform axis `x` reaches across an
+# upper interface, differs from the step of `x` (equal point counts on intervals of different length).
+# Equal nominal spacings differ by at most the rounding of the endpoints (two units in the last place,
+# shared over the cells of a step) or of the nodes (one and a half), capped at sqrt(eps) of the spacing;
+# below that the uniform weights are kept bit for bit. Rounding to nearest reaches the bound only when
+# every endpoint is a tie, so a difference of exactly the bound counts as distinct gaps.
+function _upper_seam_gap_differs(s, x, x2)
+    g, g2 = s.grid[x], s.grid[x2]
+    stepped = s.dxs[x2] isa Number
+    lo, hi = minmax(promote(s.dxs[x], stepped ? s.dxs[x2] : abs(g2[2] - g2[1]))...)
+    rounding = if stepped
+        scale = maximum(abs, promote(first(g), last(g), first(g2), last(g2)))
+        2 * eps(float(scale)) / (min(length(g), length(g2)) - 1)
+    else
+        3 * eps(float(maximum(abs, promote(g[end - 1], g[end], g2[1], g2[2])))) / 2
+    end
+    return hi - lo >= min(rounding, sqrt(eps(float(typeof(hi)))) * hi)
+end
+
+# The axis across the upper interface that the forward stencil at `II` reaches, when its first gap
+# differs from the step of `x`; otherwise `nothing`.
+@inline function _upper_seam_partner(D, II, s, bs, jx)
+    j, x = jx
+    II[j] + D.stencil_length - 1 > length(s, x) || return nothing
+    for b in bs
+        isupper(b) && !isequal(b.x2, x) && return _upper_seam_gap_differs(s, x, b.x2) ? b.x2 : nothing
+    end
+    return nothing
+end
+
+# Whether `weights` differentiate some power of `x - x_seam`, up to the degree of the stencil, worse
+# than `uniform` do. A miss within sqrt(eps) of the derivative's scale over the widest offset is rounding.
+function _misses_moments_more(order, offsets, seam, weights, uniform)
+    q = Rational{BigInt}
+    w, u = q.(weights), q.(uniform)
+    nodes = offsets .- seam
+    tol = q(sqrt(eps(eltype(weights)))) * factorial(big(order))
+    span = maximum(abs, offsets)
+    return any(0:(length(nodes) - 1)) do k
+        exact = k < order ? zero(q) : factorial(big(k)) // factorial(big(k - order)) * (-seam)^(k - order)
+        powers = nodes .^ k
+        miss = abs(sum(w .* powers) - exact)
+        miss > abs(sum(u .* powers) - exact) && miss > tol * span^(k - order)
+    end
+end
+
+# Weights at node `i0` of `x` for the taps `i0 + k`, those past the last node continuing onto `x2`.
+# Offsets and weights are exact from the grid samples, so gaps of any sizes neither round taps together
+# nor under- or overflow in the recurrence, and are rounded once. As in `calculate_weights`, the middle
+# weight takes up the rounding of the sum. Nodes stored at one coordinate, weights that are not
+# representable, and rounded weights that are less accurate than `uniform`, the weights of the step of
+# `x`, fall back to `uniform`.
+function _upper_seam_weights(order, s, x, x2, i0, taps, uniform)
+    g, g2 = s.grid[x], s.grid[x2]
+    n = length(g)
+    q = Rational{BigInt}
+    offsets = [
+        i0 + k <= n ? q(g[i0 + k]) - q(g[i0]) : q(g[n]) - q(g[i0]) + q(g2[i0 + k - n + 1]) - q(g2[1])
+            for k in taps
+    ]
+    allunique(offsets) || return uniform
+    T = float(promote_type(eltype(g), eltype(g2)))
+    weights = T.(calculate_weights(order, zero(q), offsets))
+    weights[div(end, 2) + 1] -= sum(weights)
+    all(isfinite, weights) || return uniform
+    all(isfinite, uniform) || return weights
+    seam = q(g[n]) - q(g[i0])
+    return _misses_moments_more(order, offsets, seam, weights, uniform) ? uniform : weights
+end
+
 @inline function _upwind_difference(
         D::DerivativeOperator{T, N, Wind, DX}, II, s, bs,
         ispositive, u, jx
@@ -10,6 +80,10 @@
             weights = D.high_boundary_coefs[length(s, x) - II[j] + 1]
             offset = length(s, x) - II[j]
             Itap = [II + (i + offset) * I1 for i in (-D.boundary_stencil_length + 1):0]
+        elseif hasupper && (x2 = _upper_seam_partner(D, II, s, bs, jx)) !== nothing
+            taps = 0:(D.stencil_length - 1)
+            Itap = [bwrap(II + i * I1, bs, s, jx) for i in taps]
+            weights = _upper_seam_weights(D.derivative_order, s, x, x2, II[j], taps, D.stencil_coefs)
         else
             weights = D.stencil_coefs
             Itap = [bwrap(II + i * I1, bs, s, jx) for i in 0:(D.stencil_length - 1)]
