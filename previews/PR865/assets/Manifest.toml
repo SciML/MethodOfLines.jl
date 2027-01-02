@@ -2,7 +2,7 @@
 
 julia_version = "1.13.6"
 manifest_format = "2.1"
-project_hash = "cc0429fcd291e964ec20c61a030377f7302108f2"
+project_hash = "6a4a72b0feb0ec19a3d2bf47ee54ecbc3cb63211"
 
 [[deps.ADTypes]]
 git-tree-sha1 = "00374eeeb7065e0d08fbc44a813d41ed109a4ffa"
@@ -252,10 +252,10 @@ weakdeps = ["Adapt", "BandedMatrices", "SparseArrays"]
 
 [[deps.BracketingNonlinearSolve]]
 deps = ["ADTypes", "CommonSolve", "ConcreteStructs", "DifferentiationInterface", "FiniteDiff", "NonlinearSolveBase", "PrecompileTools", "Reexport", "SciMLBase", "SciMLLogging"]
-git-tree-sha1 = "4ba31e8e2a3b9d59db38d59df6e840f6e0b1bdd2"
+git-tree-sha1 = "9283914fb367c4aa77f9fad404c4dd681027a5b3"
 registries = "General"
 uuid = "70df07ce-3d50-431d-a3e7-ca6ddb60ac1e"
-version = "1.17.0"
+version = "1.17.1"
 weakdeps = ["ChainRulesCore", "ForwardDiff"]
 
     [deps.BracketingNonlinearSolve.extensions]
@@ -400,10 +400,10 @@ version = "1.5.5+2"
 
 [[deps.ComponentArrays]]
 deps = ["Adapt", "ArrayInterface", "ChainRulesCore", "ConstructionBase", "Functors", "LinearAlgebra", "PrecompileTools", "Random", "StaticArrayInterface", "StaticArraysCore"]
-git-tree-sha1 = "2b885b9a8e238f215a88dc459774ba20a72a60a8"
+git-tree-sha1 = "928df54887fb256efb144e7ce0e65829400ad368"
 registries = "General"
 uuid = "b0b7db55-cfe3-40fc-9ded-d10e2dbeff66"
-version = "0.15.58"
+version = "0.15.60"
 
     [deps.ComponentArrays.extensions]
     ComponentArraysGPUArraysExt = "GPUArrays"
@@ -448,10 +448,10 @@ weakdeps = ["InverseFunctions"]
 
 [[deps.ConcreteStructs]]
 deps = ["PrecompileTools"]
-git-tree-sha1 = "30462aea526799b68c47124f191298d5b4a77426"
+git-tree-sha1 = "f18c1a81bbdcf71078ab7031af0ea0abef5cb9ae"
 registries = "General"
 uuid = "2569d6c7-a4a2-43d3-a901-331e8e4be471"
-version = "0.2.12"
+version = "0.2.13"
 
 [[deps.ConsoleProgressMonitor]]
 deps = ["Logging", "ProgressMeter"]
@@ -531,10 +531,10 @@ version = "1.9.1"
 
 [[deps.DiffEqBase]]
 deps = ["Accessors", "ArrayInterface", "BracketingNonlinearSolve", "DocStringExtensions", "FastBroadcast", "FastClosures", "FastPower", "FunctionWrappers", "FunctionWrappersWrappers", "LinearAlgebra", "Logging", "Markdown", "MuladdMacro", "PrecompileTools", "Printf", "RecursiveArrayTools", "Reexport", "RespecializeParams", "SciMLBase", "SciMLLogging", "SciMLOperators", "SciMLStructures", "StaticArraysCore", "SymbolicIndexingInterface", "TruncatedStacktraces"]
-git-tree-sha1 = "ef8062979a90e2a47a7172b3c588dbadb9a25af8"
+git-tree-sha1 = "9462e51cd4a41d5c7f225074801a7b123df5fd1c"
 registries = "General"
 uuid = "2b5f629d-d688-5b77-993f-72d75c75574e"
-version = "7.23.6"
+version = "7.23.8"
 
     [deps.DiffEqBase.extensions]
     DiffEqBaseCUDAExt = "CUDA"
@@ -575,10 +575,10 @@ version = "7.23.6"
 
 [[deps.DiffEqCallbacks]]
 deps = ["ConcreteStructs", "DataStructures", "DiffEqBase", "DifferentiationInterface", "LinearAlgebra", "PrecompileTools", "Random", "RecipesBase", "RecursiveArrayTools", "SciMLBase", "StaticArraysCore"]
-git-tree-sha1 = "cc21f543ae66873af5622674ea68f112b3be6a88"
+git-tree-sha1 = "2a1b8d2e8fa10954318010c6c80ca38e6074ac93"
 registries = "General"
 uuid = "459566f4-90b8-5000-8ac3-15dfb0a30def"
-version = "4.20.5"
+version = "4.20.7"
 weakdeps = ["Functors"]
 
     [deps.DiffEqCallbacks.extensions]
@@ -586,10 +586,10 @@ weakdeps = ["Functors"]
 
 [[deps.DiffEqNoiseProcess]]
 deps = ["CommonSolve", "DiffEqBase", "Distributions", "GPUArraysCore", "LinearAlgebra", "PoissonRandom", "PrecompileTools", "QuadGK", "Random", "RecursiveArrayTools", "ResettableStacks", "SciMLBase", "StaticArraysCore", "Statistics"]
-git-tree-sha1 = "7e2bab6e712d23df48b3052ce351139aedb0673b"
+git-tree-sha1 = "17dcc7218d293e68bd6c26fb10ba83ac427b61a0"
 registries = "General"
 uuid = "77a26b50-5914-5dd7-bc55-306e6241c503"
-version = "5.36.9"
+version = "5.36.11"
 weakdeps = ["Optim", "ReverseDiff"]
 
     [deps.DiffEqNoiseProcess.extensions]
@@ -666,10 +666,10 @@ version = "0.7.22"
 
 [[deps.DispatchDoctor]]
 deps = ["MacroTools", "Preferences"]
-git-tree-sha1 = "09da1768122d1a42f0b0e50a8d95f316096e14f8"
+git-tree-sha1 = "26166feed7cedfcbf57c635e67488e8823452231"
 registries = "General"
 uuid = "8d63f2c5-f18a-4cf2-ba9d-b3f60fc568c8"
-version = "0.4.31"
+version = "0.4.32"
 weakdeps = ["ChainRulesCore", "EnzymeCore"]
 
     [deps.DispatchDoctor.extensions]
@@ -750,10 +750,10 @@ version = "1.0.7"
 
 [[deps.Enzyme]]
 deps = ["CEnum", "EnzymeCore", "Enzyme_jll", "GPUCompiler", "InteractiveUtils", "LLVM", "Libdl", "LinearAlgebra", "Logging", "ObjectFile", "PrecompileTools", "Preferences", "Printf", "Random", "ScopedValues", "SparseArrays"]
-git-tree-sha1 = "dd8f81876006dc351d4a0a1cca7a37d9baf1a0e0"
+git-tree-sha1 = "7a2ec4a32fccbb490c2ab71700ec10b3404c2ca0"
 registries = "General"
 uuid = "7da242da-08ed-463a-9acd-ee780be4f1d9"
-version = "0.13.244"
+version = "0.13.247"
 
     [deps.Enzyme.extensions]
     EnzymeBFloat16sExt = "BFloat16s"
@@ -791,10 +791,10 @@ weakdeps = ["Adapt", "ChainRulesCore"]
 
 [[deps.Enzyme_jll]]
 deps = ["Artifacts", "JLLWrappers", "LazyArtifacts", "Libdl", "TOML"]
-git-tree-sha1 = "84ce79faa60fbd82e074745308f7c8a5f7b5949a"
+git-tree-sha1 = "5ae6f34f2204915a09735837ca3724b751b298d0"
 registries = "General"
 uuid = "7cc45869-7501-5eee-bdea-0790c847d4ef"
-version = "0.0.324+0"
+version = "0.0.325+0"
 
 [[deps.EpollShim_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl"]
@@ -910,10 +910,10 @@ weakdeps = ["PDMats", "SparseArrays", "StaticArrays", "Statistics"]
 
 [[deps.FindFirstFunctions]]
 deps = ["PrecompileTools"]
-git-tree-sha1 = "92a9c32d8728048b67b1e30ace0dc61a41cd39d1"
+git-tree-sha1 = "29e764ef8ee9b7bc9c3367f54064bb5707742304"
 registries = "General"
 uuid = "64ca27bc-2ba2-4a57-88aa-44e436879224"
-version = "3.4.3"
+version = "3.4.4"
 
     [deps.FindFirstFunctions.extensions]
     FindFirstFunctionsEnzymeCoreExt = "EnzymeCore"
@@ -1637,10 +1637,10 @@ version = "1.13.0"
 
 [[deps.LinearSolve]]
 deps = ["AMD", "Accessors", "ArrayInterface", "ConcreteStructs", "DocStringExtensions", "EnumX", "GPUArraysCore", "InteractiveUtils", "Krylov", "LHLFactorization", "Libdl", "LinearAlgebra", "MKL_jll", "Markdown", "OpenBLAS_jll", "PrecompileTools", "Preferences", "PureKLU", "RecursiveArrayTools", "Reexport", "SciMLBase", "SciMLLogging", "SciMLOperators", "SciMLStructures", "SparseArrays", "SparseColumnPivotedQR", "SpecializedDeepcopy", "StaticArrays", "StaticArraysCore"]
-git-tree-sha1 = "b35ca6a30e43c4e8c59cf72806a6b03fe90c37c2"
+git-tree-sha1 = "98502294c78ca50e6fb8f2f853f36d066e2de583"
 registries = "General"
 uuid = "7ed4a6bd-45f5-4d41-b270-4a48e9bafcae"
-version = "5.26.16"
+version = "5.26.20"
 
     [deps.LinearSolve.extensions]
     LinearSolveAMDGPUExt = "AMDGPU"
@@ -1956,18 +1956,18 @@ uuid = "d0879d2d-cac2-40c8-9cee-1863dc0c7391"
 version = "0.1.3"
 
 [[deps.MatchMaker]]
-deps = ["DocStringExtensions", "EnumX", "FunctionWrappers", "Graphs", "Moshi", "Preferences", "SymbolicUtils", "TermInterface"]
-git-tree-sha1 = "09510818ee7a5c4b6d28cd8f15921594330b893b"
+deps = ["DocStringExtensions", "EnumX", "FunctionWrappers", "Graphs", "Moshi", "PrecompileTools", "Preferences", "SymbolicUtils", "TermInterface"]
+git-tree-sha1 = "1323aaf680ec85d4c51ca08cb9d28f26d94fcfc7"
 registries = "General"
 uuid = "a3da1e36-6513-4d47-b86d-5347c7de0145"
-version = "1.3.4"
+version = "1.3.6"
 
 [[deps.MaybeInplace]]
-deps = ["ArrayInterface", "LinearAlgebra", "MacroTools", "PrecompileTools"]
-git-tree-sha1 = "d3876e5f37eafa4e760a22ff0b847e268b751ece"
+deps = ["ArrayInterface", "LinearAlgebra", "PrecompileTools"]
+git-tree-sha1 = "c1d5f72d812b4cad3354c4b31c29482d783969ee"
 registries = "General"
 uuid = "bb5d69b7-63fc-4a16-80bd-7e42200c7bdb"
-version = "0.1.10"
+version = "0.1.11"
 weakdeps = ["SparseArrays"]
 
     [deps.MaybeInplace.extensions]
@@ -1981,9 +1981,9 @@ version = "0.3.3"
 
 [[deps.MethodOfLines]]
 deps = ["DiffEqBase", "DomainSets", "Interpolations", "Latexify", "LinearAlgebra", "ModelingToolkit", "ModelingToolkitBase", "PDEBase", "PrecompileTools", "RuntimeGeneratedFunctions", "SciMLBase", "Setfield", "StaticArrays", "SymbolicIndexingInterface", "SymbolicUtils", "Symbolics", "TermInterface"]
-path = "/home/runner/_work/MethodOfLines.jl/MethodOfLines.jl"
+path = "/home/runner/work/MethodOfLines.jl/MethodOfLines.jl"
 uuid = "94925ecb-adb7-4558-8ed8-f975c56a0bf4"
-version = "1.9.19"
+version = "1.9.23"
 weakdeps = ["AbstractFFTs", "ModelingToolkitNeuralNets"]
 
     [deps.MethodOfLines.extensions]
@@ -2002,11 +2002,11 @@ uuid = "a63ad114-7e13-5084-954f-fe012c677804"
 version = "1.11.0"
 
 [[deps.ModelingToolkit]]
-deps = ["ADTypes", "Accessors", "BipartiteGraphs", "BlockArrays", "Combinatorics", "CommonSolve", "ConstructionBase", "DataStructures", "DiffEqBase", "DifferentiationInterface", "DocStringExtensions", "FillArrays", "ForwardDiff", "Graphs", "InteractiveUtils", "Libdl", "LinearAlgebra", "ModelingToolkitBase", "ModelingToolkitTearing", "Moshi", "OrderedCollections", "PreallocationTools", "PrecompileTools", "REPL", "RuntimeGeneratedFunctions", "SCCNonlinearSolve", "SciMLBase", "SciMLLogging", "SciMLPublic", "SciMLStructures", "SimpleNonlinearSolve", "SparseArrays", "StateSelection", "StaticArrays", "SymbolicIndexingInterface", "SymbolicUtils", "Symbolics", "TermInterface", "UnPack"]
-git-tree-sha1 = "0fed08ab3b4c2fd6b963eb237abde4622f96a6c5"
+deps = ["ADTypes", "Accessors", "BipartiteGraphs", "Combinatorics", "CommonSolve", "ConstructionBase", "DataStructures", "DiffEqBase", "DifferentiationInterface", "DocStringExtensions", "FillArrays", "ForwardDiff", "Graphs", "InteractiveUtils", "Libdl", "LinearAlgebra", "ModelingToolkitBase", "ModelingToolkitTearing", "Moshi", "OrderedCollections", "PreallocationTools", "PrecompileTools", "REPL", "RuntimeGeneratedFunctions", "SCCNonlinearSolve", "SciMLBase", "SciMLLogging", "SciMLPublic", "SciMLStructures", "SimpleNonlinearSolve", "SparseArrays", "StateSelection", "StaticArrays", "SymbolicIndexingInterface", "SymbolicUtils", "Symbolics", "TermInterface", "UnPack"]
+git-tree-sha1 = "0b7f9dafb074e3b479e5a50dcb8cf34546b53ef8"
 registries = "General"
 uuid = "961ee093-0014-501f-94e3-6117800e7a78"
-version = "11.50.1"
+version = "11.50.3"
 
     [deps.ModelingToolkit.extensions]
     MTKFMIExt = "FMIImport"
@@ -2026,10 +2026,10 @@ version = "11.50.1"
 
 [[deps.ModelingToolkitBase]]
 deps = ["ADTypes", "AbstractTrees", "Accessors", "ArrayInterface", "BandedMatrices", "BipartiteGraphs", "BlockArrays", "Combinatorics", "CommonSolve", "Compat", "ConstructionBase", "DataStructures", "DiffEqBase", "DiffEqCallbacks", "DifferentiationInterface", "DocStringExtensions", "DomainSets", "EnumX", "EnzymeCore", "ExprTools", "FillArrays", "ForwardDiff", "FunctionWrappers", "FunctionWrappersWrappers", "Graphs", "ImplicitDiscreteSolve", "InteractiveUtils", "IntervalSets", "JumpProcesses", "Libdl", "LinearAlgebra", "Moshi", "NaNMath", "NonlinearSolveBase", "OffsetArrays", "OrderedCollections", "PreallocationTools", "PrecompileTools", "Printf", "REPL", "Random", "ReadOnlyArrays", "ReadOnlyDicts", "RecursiveArrayTools", "Reexport", "RuntimeGeneratedFunctions", "SCCNonlinearSolve", "SciMLBase", "SciMLLogging", "SciMLPublic", "SciMLStructures", "Serialization", "SimpleNonlinearSolve", "SparseArrays", "SpecialFunctions", "StaticArrays", "StaticArraysCore", "SymbolicIndexingInterface", "SymbolicUtils", "Symbolics", "TermInterface", "UnPack"]
-git-tree-sha1 = "ef6dbb3bdb50f46adcdd39e69f1f03e62de6e21d"
+git-tree-sha1 = "7a7b87d30d1dcfd4538af3add0e93ba1dbd83b56"
 registries = "General"
 uuid = "7771a370-6774-4173-bd38-47e70ca0b839"
-version = "1.86.6"
+version = "1.86.12"
 
     [deps.ModelingToolkitBase.extensions]
     MTKBifurcationKitExt = "BifurcationKit"
@@ -2062,10 +2062,10 @@ version = "1.86.6"
 
 [[deps.ModelingToolkitNeuralNets]]
 deps = ["ComponentArrays", "EnzymeCore", "Lux", "LuxCore", "ModelingToolkitBase", "PrecompileTools", "Random", "SciMLPublic", "SymbolicUtils", "Symbolics"]
-git-tree-sha1 = "5b986884e0bbfc244698aef002006708979f6860"
+git-tree-sha1 = "e8b2f1d8d41b69674e99b96f416df5518ca2e02c"
 registries = "General"
 uuid = "f162e290-f571-43a6-83d9-22ecc16da15f"
-version = "3.0.3"
+version = "3.0.4"
 
 [[deps.ModelingToolkitTearing]]
 deps = ["Accessors", "BipartiteGraphs", "CommonSolve", "DocStringExtensions", "Graphs", "LinearAlgebra", "ModelingToolkitBase", "Moshi", "OffsetArrays", "OrderedCollections", "SciMLBase", "SparseArrays", "StateSelection", "SymbolicIndexingInterface", "SymbolicUtils", "Symbolics", "UUIDs"]
@@ -2091,10 +2091,10 @@ version = "2026.12.3"
 
 [[deps.MuladdMacro]]
 deps = ["PrecompileTools"]
-git-tree-sha1 = "8d3f213a2dfbb7c78f2b0ea1090e17c8618e8134"
+git-tree-sha1 = "618455a1e918bbd7b364689c0a7d4b1b6a1d42f7"
 registries = "General"
 uuid = "46d2c3a1-f734-5fdb-9937-b9b9aeba4221"
-version = "0.2.9"
+version = "0.2.10"
 
 [[deps.MultivariatePolynomials]]
 deps = ["LinearAlgebra", "MutableArithmetics", "StarAlgebras"]
@@ -2214,10 +2214,10 @@ version = "4.34.2"
 
 [[deps.NonlinearSolveBase]]
 deps = ["ADTypes", "Accessors", "Adapt", "ArrayInterface", "CommonSolve", "Compat", "ConcreteStructs", "DifferentiationInterface", "EnumX", "EnzymeCore", "FastClosures", "FunctionWrappers", "FunctionWrappersWrappers", "LinearAlgebra", "LogExpFunctions", "Markdown", "MaybeInplace", "PreallocationTools", "PrecompileTools", "Preferences", "Printf", "RecursiveArrayTools", "RespecializeParams", "SciMLBase", "SciMLJacobianOperators", "SciMLLogging", "SciMLOperators", "SciMLStructures", "StaticArraysCore", "SymbolicIndexingInterface", "TimerOutputs"]
-git-tree-sha1 = "09cc48dd49a846970f33f20488753349ee19ecdf"
+git-tree-sha1 = "f54373a7b06a961bd675c49affd77e7f57f1f3cc"
 registries = "General"
 uuid = "be0214bd-f91f-a760-ac4e-3421ce2b2da0"
-version = "2.60.0"
+version = "2.61.0"
 
     [deps.NonlinearSolveBase.extensions]
     NonlinearSolveBaseBandedMatricesExt = "BandedMatrices"
@@ -2363,18 +2363,18 @@ version = "0.4.14"
     Reactant = "3c362404-f566-11ee-1572-e11a4b42c853"
 
 [[deps.Optimization]]
-deps = ["ADTypes", "ArrayInterface", "ConsoleProgressMonitor", "DocStringExtensions", "LinearAlgebra", "Logging", "LoggingExtras", "OptimizationBase", "Printf", "Reexport", "SciMLBase", "SparseArrays", "TerminalLoggers"]
-git-tree-sha1 = "733c9bd18e27b7641a600583fdbf20a8c48afc62"
+deps = ["ADTypes", "ArrayInterface", "ConsoleProgressMonitor", "DocStringExtensions", "LinearAlgebra", "Logging", "LoggingExtras", "OptimizationBase", "Reexport", "SciMLBase", "SparseArrays", "TerminalLoggers"]
+git-tree-sha1 = "592c0d349ffd8d7c943debf68b9c3b399951bfe6"
 registries = "General"
 uuid = "7f7a1694-90dd-40f0-9382-eb1efda571ba"
-version = "5.9.3"
+version = "5.9.4"
 
 [[deps.OptimizationBase]]
 deps = ["ADTypes", "ArrayInterface", "DifferentiationInterface", "DocStringExtensions", "FastClosures", "LinearAlgebra", "PrecompileTools", "SciMLBase", "SciMLLogging", "SparseArrays", "SparseConnectivityTracer", "SparseMatrixColorings", "SymbolicIndexingInterface"]
-git-tree-sha1 = "1c81a6a82f1a86767ce8a43f7867e6970d2eccce"
+git-tree-sha1 = "a070226767f57def0d21bf8a7d6aeea2b09b7edf"
 registries = "General"
 uuid = "bca83a33-5cc9-4baa-983d-23429ab6bcbb"
-version = "5.11.5"
+version = "5.12.1"
 
     [deps.OptimizationBase.extensions]
     OptimizationChainRulesCoreExt = "ChainRulesCore"
@@ -2402,17 +2402,17 @@ version = "5.11.5"
 
 [[deps.OptimizationOptimJL]]
 deps = ["Optim", "OptimizationBase", "SciMLBase", "SparseArrays"]
-git-tree-sha1 = "64770cd42d8898253509999d233571f601cf68d1"
+git-tree-sha1 = "7758778055fd778f900fcabec1db43e6663d5eaf"
 registries = "General"
 uuid = "36348300-93cb-4f02-beb5-3c3902f8871e"
-version = "0.4.27"
+version = "0.4.28"
 
 [[deps.OptimizationOptimisers]]
 deps = ["Logging", "Optimisers", "OptimizationBase", "SciMLBase", "SciMLLogging"]
-git-tree-sha1 = "7196fef02f9b01ae77a20cdecedc98107f65ea9f"
+git-tree-sha1 = "59d0effb01198249fc54b5156c34676146f119d2"
 registries = "General"
 uuid = "42dfb2eb-d2b4-4451-abcd-913932933ac1"
-version = "0.3.29"
+version = "0.3.30"
 
 [[deps.Opus_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl"]
@@ -2436,10 +2436,10 @@ version = "7.8.4"
 
 [[deps.OrdinaryDiffEqBDF]]
 deps = ["ADTypes", "ArrayInterface", "DiffEqBase", "FastBroadcast", "LinearAlgebra", "MacroTools", "MuladdMacro", "OrdinaryDiffEqCore", "OrdinaryDiffEqDifferentiation", "OrdinaryDiffEqNonlinearSolve", "OrdinaryDiffEqSDIRK", "PrecompileTools", "Preferences", "RecursiveArrayTools", "Reexport", "SciMLBase", "TruncatedStacktraces"]
-git-tree-sha1 = "8103853d7916c426a52ff1b8c686c5a41bb85d09"
+git-tree-sha1 = "1d15e251d0dfa4c742dd710dc42ba923d347df73"
 registries = "General"
 uuid = "6ad6398a-0878-4a85-9266-38940aa047c8"
-version = "2.8.3"
+version = "2.8.5"
 
 [[deps.OrdinaryDiffEqCore]]
 deps = ["ADTypes", "Accessors", "Adapt", "ArrayInterface", "BinaryHeaps", "CommonSolve", "ConstructionBase", "DiffEqBase", "DocStringExtensions", "EnumX", "EnzymeCore", "FastBroadcast", "FastClosures", "FastPower", "FindFirstFunctions", "FunctionWrappers", "FunctionWrappersWrappers", "InteractiveUtils", "LinearAlgebra", "Logging", "MacroTools", "MuladdMacro", "PrecompileTools", "Preferences", "Printf", "Random", "RecursiveArrayTools", "Reexport", "SciMLBase", "SciMLLogging", "SciMLOperators", "SciMLStructures", "SymbolicIndexingInterface", "TruncatedStacktraces"]
@@ -2489,10 +2489,10 @@ version = "2.13.2"
 
 [[deps.OrdinaryDiffEqRosenbrock]]
 deps = ["ADTypes", "ArrayInterface", "DiffEqBase", "DifferentiationInterface", "FastBroadcast", "FiniteDiff", "ForwardDiff", "LinearAlgebra", "LinearSolve", "MacroTools", "MuladdMacro", "OrdinaryDiffEqCore", "OrdinaryDiffEqDifferentiation", "OrdinaryDiffEqRosenbrockTableaus", "PrecompileTools", "Preferences", "RecursiveArrayTools", "Reexport", "SciMLBase"]
-git-tree-sha1 = "dc3568190769c1bdb570ee5f742ec6729faf4618"
+git-tree-sha1 = "e4dfef4ffe6e58701228dabe5839b37574735a0a"
 registries = "General"
 uuid = "43230ef6-c299-4910-a778-202eb28ce4ce"
-version = "2.9.6"
+version = "2.9.8"
 
 [[deps.OrdinaryDiffEqRosenbrockTableaus]]
 git-tree-sha1 = "3bfa24acc7cd4bf92f1a2f84ac7b126522ef74af"
@@ -2535,10 +2535,10 @@ version = "10.50.0"
 
 [[deps.PDEBase]]
 deps = ["DomainSets", "IntervalSets", "LinearAlgebra", "ModelingToolkitBase", "PrecompileTools", "SciMLBase", "SciMLPublic", "SymbolicIndexingInterface", "SymbolicUtils", "Symbolics", "TermInterface"]
-git-tree-sha1 = "ccde339cf573694332687b183281104858ff0861"
+git-tree-sha1 = "098e165a58487e8378cc61beba9c961f8d602dfe"
 registries = "General"
 uuid = "a7812802-0625-4b9e-961c-d332478797e5"
-version = "0.1.56"
+version = "0.1.59"
 
 [[deps.PDMats]]
 deps = ["LinearAlgebra", "SparseArrays", "SuiteSparse"]
@@ -2632,10 +2632,10 @@ version = "0.2.4"
 
 [[deps.PreallocationTools]]
 deps = ["Adapt", "ArrayInterface", "PrecompileTools", "SciMLPublic"]
-git-tree-sha1 = "002c1ad269cc229e64564df3325f067bd27815a7"
+git-tree-sha1 = "41bdcf35ca12a19e48c13b83e7c55ca9f2e58d18"
 registries = "General"
 uuid = "d236fae5-4411-538c-8e31-a6e3d9e00b46"
-version = "1.8.0"
+version = "1.8.2"
 weakdeps = ["EnzymeCore", "ForwardDiff", "ReverseDiff", "SparseArrays"]
 
     [deps.PreallocationTools.extensions]
@@ -2763,10 +2763,10 @@ version = "6.10.2+1"
 
 [[deps.QuadGK]]
 deps = ["DataStructures", "LinearAlgebra"]
-git-tree-sha1 = "5e8e8b0ab68215d7a2b14b9921a946fee794749e"
+git-tree-sha1 = "3385a3df365823c5c1ba5c27ef423157c4dc639c"
 registries = "General"
 uuid = "1fd47b50-473d-5c70-9696-f719f8f3bcdc"
-version = "2.11.3"
+version = "2.11.4"
 weakdeps = ["Enzyme"]
 
     [deps.QuadGK.extensions]
@@ -2846,10 +2846,10 @@ version = "0.6.12"
 
 [[deps.RecursiveArrayTools]]
 deps = ["Adapt", "ArrayInterface", "GPUArraysCore", "LinearAlgebra", "PrecompileTools", "RecipesBase", "SciMLPublic", "SciMLStructures", "StaticArraysCore", "SymbolicIndexingInterface"]
-git-tree-sha1 = "0b2054259d355ad5fd884bb20d4023c503bcde12"
+git-tree-sha1 = "61e114515456855cbdcc9789324da9a1c99f51ef"
 registries = "General"
 uuid = "731186ca-8d62-57ce-b412-fbd966d074cd"
-version = "4.8.1"
+version = "4.8.3"
 
     [deps.RecursiveArrayTools.extensions]
     RecursiveArrayToolsCUDAExt = "CUDA"
@@ -2985,10 +2985,10 @@ version = "0.5.29"
 
 [[deps.SCCNonlinearSolve]]
 deps = ["CommonSolve", "NonlinearSolveBase", "SciMLBase", "SciMLPublic", "SymbolicIndexingInterface"]
-git-tree-sha1 = "65814aa2d1d7771f98f7ed2e9322a4402001ce93"
+git-tree-sha1 = "3f0eaab92461e7eef9adab61cbb679ebacb852e2"
 registries = "General"
 uuid = "9dfe8606-65a1-4bb3-9748-cb89d1561431"
-version = "1.17.3"
+version = "1.17.4"
 weakdeps = ["ChainRulesCore", "EnzymeCore", "ForwardDiff"]
 
     [deps.SCCNonlinearSolve.extensions]
@@ -3039,11 +3039,11 @@ uuid = "6ac6d60f-d740-5983-97d7-a4482c0689f4"
 version = "2025.4.0+0"
 
 [[deps.SciMLBase]]
-deps = ["ADTypes", "Accessors", "Adapt", "ArrayInterface", "CommonSolve", "ConstructionBase", "Distributed", "DocStringExtensions", "EnumX", "FindFirstFunctions", "FunctionWrappersWrappers", "IteratorInterfaceExtensions", "LinearAlgebra", "Logging", "LoggingExtras", "Markdown", "PreallocationTools", "PrecompileTools", "Preferences", "Printf", "Random", "RecipesBase", "RecursiveArrayTools", "RuntimeGeneratedFunctions", "SciMLLogging", "SciMLOperators", "SciMLPublic", "SciMLStructures", "StaticArraysCore", "Statistics", "SymbolicIndexingInterface"]
-git-tree-sha1 = "e510099f534afa762e2e335d15b39e62cf169f83"
+deps = ["ADTypes", "Accessors", "Adapt", "ArrayInterface", "CommonSolve", "ConstructionBase", "Distributed", "DocStringExtensions", "EnumX", "FindFirstFunctions", "FunctionWrappersWrappers", "LinearAlgebra", "Logging", "LoggingExtras", "PreallocationTools", "PrecompileTools", "Preferences", "Printf", "Random", "RecipesBase", "RecursiveArrayTools", "RuntimeGeneratedFunctions", "SciMLLogging", "SciMLOperators", "SciMLPublic", "SciMLStructures", "StaticArraysCore", "Statistics", "SymbolicIndexingInterface"]
+git-tree-sha1 = "220ed0692f0f6d569581764766fc265e772918a0"
 registries = "General"
 uuid = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
-version = "3.65.0"
+version = "3.67.4"
 
     [deps.SciMLBase.extensions]
     SciMLBaseChainRulesCoreExt = "ChainRulesCore"
@@ -3052,6 +3052,7 @@ version = "3.65.0"
     SciMLBaseEnzymeExt = "Enzyme"
     SciMLBaseForwardDiffExt = "ForwardDiff"
     SciMLBaseFunctionPropertiesExt = "FunctionProperties"
+    SciMLBaseJLArraysExt = "JLArrays"
     SciMLBaseMakieExt = ["Makie", "GeometryBasics"]
     SciMLBaseMeasurementsExt = "Measurements"
     SciMLBaseMonteCarloMeasurementsExt = "MonteCarloMeasurements"
@@ -3078,6 +3079,7 @@ version = "3.65.0"
     ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
     FunctionProperties = "f62d2435-5019-4c03-9749-2d4c77af0cbc"
     GeometryBasics = "5c1252a2-5f33-56bf-86c9-59e7332b4326"
+    JLArrays = "27aeb0d3-9eb9-45fb-866b-73c2ecf80fcb"
     Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
     Measurements = "eff96d63-e80a-5855-80a2-b1b0885c5ab7"
     MonteCarloMeasurements = "0987c9cc-fe09-11e8-30f0-b96dd679fdca"
@@ -3115,10 +3117,10 @@ weakdeps = ["Tracy"]
 
 [[deps.SciMLOperators]]
 deps = ["Accessors", "Adapt", "ArrayInterface", "DocStringExtensions", "LinearAlgebra", "PrecompileTools", "SciMLPublic"]
-git-tree-sha1 = "6c4ed4c4d1e6740186a6c75b949d90d8bb25a287"
+git-tree-sha1 = "b8922b75662729982dbf073b373cf1c172c25a3b"
 registries = "General"
 uuid = "c0aeaf25-5076-4817-a8d5-81caf7dfa961"
-version = "1.32.2"
+version = "1.32.4"
 
     [deps.SciMLOperators.extensions]
     SciMLOperatorsDifferentiationInterfaceExt = ["ADTypes", "DifferentiationInterface"]
@@ -3139,11 +3141,11 @@ uuid = "431bcebd-1456-4ced-9d72-93c2757fff0b"
 version = "1.3.2"
 
 [[deps.SciMLSensitivity]]
-deps = ["ADTypes", "Accessors", "Adapt", "ArrayInterface", "ChainRulesCore", "ConstructionBase", "DiffEqBase", "DiffEqCallbacks", "DiffEqNoiseProcess", "Distributions", "Enzyme", "FastBroadcast", "FiniteDiff", "ForwardDiff", "FunctionProperties", "FunctionWrappersWrappers", "Functors", "GPUArraysCore", "IntervalSets", "LinearAlgebra", "LinearSolve", "Markdown", "NonlinearSolveBase", "OrdinaryDiffEqCore", "PreallocationTools", "PrecompileTools", "QuadGK", "Random", "RandomNumbers", "RecursiveArrayTools", "Reexport", "ReverseDiff", "SciMLBase", "SciMLJacobianOperators", "SciMLLogging", "SciMLOperators", "SciMLStructures", "SparseArrays", "StaticArrays", "StaticArraysCore", "Statistics", "SymbolicIndexingInterface", "Tracker", "Zygote"]
-git-tree-sha1 = "073c2bc6eafd811c26412932947bba83799f03da"
+deps = ["ADTypes", "Accessors", "Adapt", "ArrayInterface", "ChainRulesCore", "ConstructionBase", "DiffEqBase", "DiffEqCallbacks", "DiffEqNoiseProcess", "Distributions", "Enzyme", "FastBroadcast", "FiniteDiff", "ForwardDiff", "FunctionProperties", "FunctionWrappersWrappers", "Functors", "GPUArraysCore", "IntervalSets", "LinearAlgebra", "LinearSolve", "Markdown", "NonlinearSolveBase", "OrdinaryDiffEqCore", "PreallocationTools", "PrecompileTools", "QuadGK", "Random", "RandomNumbers", "RecursiveArrayTools", "Reexport", "ReverseDiff", "SciMLBase", "SciMLJacobianOperators", "SciMLLogging", "SciMLOperators", "SciMLStructures", "SparseArrays", "Statistics", "SymbolicIndexingInterface", "Tracker", "Zygote"]
+git-tree-sha1 = "7828f3356e95e772aa640af296565d32062e0a2e"
 registries = "General"
 uuid = "1ed8b502-d754-442c-8d5d-10ac956f44a1"
-version = "7.120.3"
+version = "7.120.9"
 
     [deps.SciMLSensitivity.extensions]
     SciMLSensitivityMooncakeExt = "Mooncake"
@@ -3209,10 +3211,10 @@ version = "0.1.0"
 
 [[deps.SimpleNonlinearSolve]]
 deps = ["ADTypes", "Accessors", "ArrayInterface", "BracketingNonlinearSolve", "CommonSolve", "ConcreteStructs", "DifferentiationInterface", "FastClosures", "FiniteDiff", "ForwardDiff", "LineSearch", "LinearAlgebra", "MaybeInplace", "NonlinearSolveBase", "PrecompileTools", "Reexport", "SciMLBase", "SciMLLogging", "StaticArraysCore"]
-git-tree-sha1 = "879687eef9f4f5c67a801b5e8b0a6ab5a3f0ac50"
+git-tree-sha1 = "d23da757e504c2ad9a496b282dc10099d413ca54"
 registries = "General"
 uuid = "727e6d20-b764-4bd8-a329-72de5adea6c7"
-version = "2.15.4"
+version = "2.15.6"
 weakdeps = ["ChainRulesCore", "ReverseDiff", "Tracker"]
 
     [deps.SimpleNonlinearSolve.extensions]
@@ -3267,10 +3269,10 @@ version = "2.2.2"
 
 [[deps.SparseConnectivityTracer]]
 deps = ["ADTypes", "DocStringExtensions", "FillArrays", "LinearAlgebra", "Random", "SparseArrays"]
-git-tree-sha1 = "e12461a6d86b11c7438fa9b7d515e6e67dccdaad"
+git-tree-sha1 = "717880172d69fc94bd855f8b112abb8efadcda87"
 registries = "General"
 uuid = "9f842d2f-2579-4b1d-911e-f412cf18a3f5"
-version = "1.2.5"
+version = "1.2.6"
 weakdeps = ["ChainRulesCore", "LogExpFunctions", "NNlib", "NaNMath", "SpecialFunctions"]
 
     [deps.SparseConnectivityTracer.extensions]
@@ -3289,10 +3291,10 @@ version = "0.1.3"
 
 [[deps.SparseMatrixColorings]]
 deps = ["ADTypes", "DocStringExtensions", "LinearAlgebra", "PrecompileTools", "Random", "SparseArrays"]
-git-tree-sha1 = "7143e58a1ce776485bc0e2c1df746b098f0b9381"
+git-tree-sha1 = "8ffb34b7cf57529591803508e11c295b686871cc"
 registries = "General"
 uuid = "0a514795-09f3-496d-8182-132a7b665d35"
-version = "0.4.30"
+version = "0.4.32"
 
     [deps.SparseMatrixColorings.extensions]
     SparseMatrixColoringsAMDGPUExt = "AMDGPU"
@@ -3368,10 +3370,10 @@ version = "1.11.2"
 
 [[deps.Static]]
 deps = ["CommonWorldInvalidations", "IfElse", "PrecompileTools", "SciMLPublic"]
-git-tree-sha1 = "92ea95a62a47c542a6712cbd43bc5c88d558ad30"
+git-tree-sha1 = "d2b79a899e28ddabcd5dc189a00186d8c6d3cc89"
 registries = "General"
 uuid = "aedffcd0-7271-4cad-89d0-dc628f76c6d3"
-version = "1.4.7"
+version = "1.4.12"
 
 [[deps.StaticArrayInterface]]
 deps = ["ArrayInterface", "Compat", "IfElse", "LinearAlgebra", "PrecompileTools", "SciMLPublic", "Static"]
@@ -3387,10 +3389,10 @@ weakdeps = ["OffsetArrays", "StaticArrays"]
 
 [[deps.StaticArrays]]
 deps = ["LinearAlgebra", "PrecompileTools", "Random", "StaticArraysCore"]
-git-tree-sha1 = "4e12d46deb7ac062b990724f37256e1561e2173d"
+git-tree-sha1 = "86afd219ae83319648d090055094d05a5fab4b74"
 registries = "General"
 uuid = "90137ffa-7385-5640-81b9-e52037218182"
-version = "1.9.27"
+version = "1.9.28"
 weakdeps = ["ChainRulesCore", "Statistics"]
 
     [deps.StaticArrays.extensions]
@@ -3525,17 +3527,17 @@ weakdeps = ["PrettyTables"]
 
 [[deps.SymbolicLimits]]
 deps = ["PrecompileTools", "ScopedValues", "SpecialFunctions", "SymbolicUtils", "TermInterface"]
-git-tree-sha1 = "aee3e100b961df3989e28b7a6e9f50649a86122f"
+git-tree-sha1 = "e21f5cee5ff609334462057ce1e84844a0a729ca"
 registries = "General"
 uuid = "19f23fe9-fdab-4a78-91af-e7b7767979c3"
-version = "1.3.7"
+version = "1.3.8"
 
 [[deps.SymbolicUtils]]
 deps = ["AbstractTrees", "Accessors", "ArrayInterface", "Combinatorics", "ConstructionBase", "DataStructures", "DocStringExtensions", "DynamicPolynomials", "EnumX", "ExproniconLite", "Graphs", "LinearAlgebra", "MacroTools", "Moshi", "MultivariatePolynomials", "MutableArithmetics", "NaNMath", "OrderedCollections", "PrecompileTools", "ReadOnlyArrays", "SciMLPublic", "SparseArrays", "SpecialFunctions", "StaticArraysCore", "SymbolicIndexingInterface", "TaskLocalValues", "TermInterface", "WeakCacheSets"]
-git-tree-sha1 = "5c867d6a331ac2516db5a42b57b5d57133e04ed4"
+git-tree-sha1 = "d23da6a7a10159e057f7d95de64a6f42d4b60953"
 registries = "General"
 uuid = "d1185830-fcd6-423d-90d6-eec64667417b"
-version = "4.61.2"
+version = "4.61.7"
 
     [deps.SymbolicUtils.extensions]
     SymbolicUtilsChainRulesCoreExt = "ChainRulesCore"
@@ -3550,11 +3552,11 @@ version = "4.61.2"
     ReverseDiff = "37e2e3b7-166d-5795-8a7a-e32c996b4267"
 
 [[deps.Symbolics]]
-deps = ["ADTypes", "AbstractPlutoDingetjes", "Accessors", "ArrayInterface", "Bijections", "CommonWorldInvalidations", "ConstructionBase", "DataStructures", "DiffRules", "DocStringExtensions", "DomainSets", "DynamicPolynomials", "IntervalSets", "Libdl", "LinearAlgebra", "LogExpFunctions", "MacroTools", "Markdown", "MatchMaker", "Moshi", "MultivariatePolynomials", "MutableArithmetics", "NaNMath", "PrecompileTools", "Preferences", "Primes", "RecipesBase", "RuntimeGeneratedFunctions", "SciMLPublic", "SparseArrays", "SpecialFunctions", "StaticArraysCore", "SymbolicIndexingInterface", "SymbolicLimits", "SymbolicUtils", "TermInterface"]
-git-tree-sha1 = "2975e918116ca0a683d56bded363403eb12ea2e4"
+deps = ["ADTypes", "AbstractPlutoDingetjes", "Accessors", "ArrayInterface", "Bijections", "CommonWorldInvalidations", "ConstructionBase", "DataStructures", "DiffRules", "DocStringExtensions", "DomainSets", "IntervalSets", "LinearAlgebra", "LogExpFunctions", "MacroTools", "Markdown", "MatchMaker", "Moshi", "MultivariatePolynomials", "MutableArithmetics", "NaNMath", "PrecompileTools", "Preferences", "Primes", "RecipesBase", "RuntimeGeneratedFunctions", "SciMLPublic", "SparseArrays", "SpecialFunctions", "StaticArraysCore", "SymbolicIndexingInterface", "SymbolicLimits", "SymbolicUtils", "TermInterface"]
+git-tree-sha1 = "e5b23b9d9546b0adfbe48ad51c3feec4d7083b45"
 registries = "General"
 uuid = "0c5d862f-8b57-4792-8d23-62f2024744c7"
-version = "7.56.5"
+version = "7.56.18"
 
     [deps.Symbolics.extensions]
     SymbolicsD3TreesExt = "D3Trees"
