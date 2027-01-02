@@ -138,3 +138,29 @@ end
     @test SciMLBase.successful_retcode(sol)
     @test all(isfinite, sol[u(t, x)][end, :])
 end
+
+@testset "Edge-aligned WENO products for both wind signs" begin
+    T_END = 0.5
+    k = 2π
+    U = u(t, x)
+    for wind in (1.0, -1.0)
+        exact(time, position) = wind * (1 + 0.3 * sin(k * (position - wind * time)))
+        # u_t = -0.3k cos, u_x = 0.3k wind cos
+        forcing = 0.3 * k * cos(k * (x - wind * t)) * (wind * exact(t, x) - 1)
+        eq = Dt(U) ~ -U * Dx(U) + forcing
+        bcs = [u(0, x) ~ exact(0, x), u(t, 0) ~ exact(t, 0), u(t, 1) ~ exact(t, 1)]
+        domains = [t ∈ Interval(0.0, T_END), x ∈ Interval(0.0, 1.0)]
+        @named pdesys = PDESystem(eq, bcs, domains, [t, x], [U])
+        disc = MOLFiniteDifference(
+            [x => 1 / 40], t; advection_scheme = WENOScheme(), grid_align = edge_align
+        )
+        sol = solve(
+            ode_discretize(pdesys, disc), Rodas5P(); abstol = 1.0e-10, reltol = 1.0e-10,
+            saveat = [T_END]
+        )
+        xs = sol[x][2:(end - 1)]
+        err = maximum(abs, sol[U][end, 2:(end - 1)] .- exact.(T_END, xs))
+        @test SciMLBase.successful_retcode(sol)
+        @test err < 8.0e-5
+    end
+end
