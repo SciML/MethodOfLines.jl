@@ -154,6 +154,43 @@ function check_no_spatial_differentials(eqs, pde, s)
     return nothing
 end
 
+# The first derivative in `ex` taken along the boundary rather than normal to it: one in a
+# direction other than `normal` in which a dependent variable it acts on is still free.
+function find_tangential_differential(ex, normal, s)
+    ex = safe_unwrap(ex)
+    _issym(ex) || return nothing
+    op = operation(ex)
+    if op isa Differential && !isequal(op.x, safe_unwrap(normal)) &&
+            any(x -> isequal(op.x, safe_unwrap(x)), s.x̄)
+        vs = get_depvars(arguments(ex)[1], s.vars.depvar_ops)
+        any(v -> any(isequal(op.x), arguments(v)), vs) && return ex
+    end
+    for arg in arguments(ex)
+        found = find_tangential_differential(arg, normal, s)
+        found === nothing || return found
+    end
+    return nothing
+end
+
+# Boundary conditions have no stencil for derivatives along the boundary. `eqs` are the
+# equations generated for `boundary`: a coefficient which vanishes there removes the
+# derivative, and such a condition discretizes.
+function check_no_tangential_derivatives(eqs, boundary, s)
+    bc = boundary.eq
+    term = find_tangential_differential(bc.lhs, boundary.x, s)
+    term === nothing && (term = find_tangential_differential(bc.rhs, boundary.x, s))
+    term === nothing && return nothing
+    all(eqs) do eq
+        find_spatial_differential(eq.lhs, s.x̄) === nothing &&
+            find_spatial_differential(eq.rhs, s.x̄) === nothing
+    end && return nothing
+    throw(
+        ArgumentError(
+            lazy"The boundary condition $bc on a $(boundary.x) boundary contains $term, a derivative which is not normal to that boundary. This is not yet supported: apart from time derivatives, boundary conditions may only contain derivatives in the direction of the boundary, see \"Known Limitations\" in the MethodOfLines documentation."
+        )
+    )
+end
+
 function PDEBase.discretize_equation!(
         disc_state::PDEBase.EquationState, pde::Equation, interiormap,
         eqvar, bcmap, depvars, s::DiscreteSpace, derivweights, indexmap,
@@ -167,6 +204,7 @@ function PDEBase.discretize_equation!(
     )
     eqvarbcs = mapreduce(x -> bcmap[operation(eqvar)][x], vcat, s.x̄)
     for boundary in eqvarbcs
+        nbceqs = length(disc_state.bceqs)
         try
             vcat!(
                 disc_state.bceqs,
@@ -178,10 +216,12 @@ function PDEBase.discretize_equation!(
             @debug "Array form falling back to pointwise boundary equations for $(boundary.eq): $reason"
             # Each pointwise equation (every 1D boundary, for one) is still respelled as
             # a one-element slice equation.
-            nbceqs = length(disc_state.bceqs)
             generate_bc_eqs!(disc_state, s, boundaryvalfuncs, interiormap, boundary)
             array_lift_bceqs!(disc_state, nbceqs, s)
         end
+        check_no_tangential_derivatives(
+            @view(disc_state.bceqs[(nbceqs + 1):end]), boundary, s
+        )
     end
     nbceqs = length(disc_state.bceqs)
     generate_extrap_eqs!(disc_state, pde, eqvar, s, derivweights, interiormap, bcmap)
