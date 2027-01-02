@@ -102,6 +102,7 @@ function boundary_value_maps(
     u = depvar(u_, s)
     args = ivs(u, s)
     j = findfirst(isequal(x_), args)
+    u_indexmap = Dict(x => i for (i, x) in enumerate(args))
     IIold = II
 
     # We need to construct a new index in case the value at the boundary appears in an equation one dimension lower
@@ -128,7 +129,7 @@ function boundary_value_maps(
 
     depvarbcmaps = [
         v_ => half_offset_centered_difference(
-            derivweights.interpmap[x_], II, s, [],
+            derivweights.interpmap[x_], Idx(II, s, depvar(v_, s), u_indexmap), s, [],
             (x2i(s, depvar(v_, s), x_), x_), depvar(v_, s), ufunc
         )
             for v_ in [u_; othervars]
@@ -189,6 +190,7 @@ function boundary_value_maps(
     u = depvar(u_, s)
     args = ivs(u, s)
     j = findfirst(isequal(x_), args)
+    u_indexmap = Dict(x => i for (i, x) in enumerate(args))
     IIold = II
     # We need to construct a new index in case the value at the boundary appears in an equation one dimension lower
     II = newindex(u_, II, s, indexmap)
@@ -211,7 +213,10 @@ function boundary_value_maps(
             for d in derivweights.orders[x_]
     ]
     # generate_cartesian_rules(II, s, [u], derivweights, depvarbcmaps, indexmap, []);
-    depvarbcmaps = [v_ => s.discvars[depvar(v_, s)][II] for v_ in [u_; othervars]]
+    depvarbcmaps = [
+        v_ => s.discvars[depvar(v_, s)][Idx(II, s, depvar(v_, s), u_indexmap)]
+            for v_ in [u_; othervars]
+    ]
 
     # Only make a map if the integral will actually come out to the same number of dimensions as the boundary value
     integralvs = unwrap.(
@@ -267,6 +272,7 @@ function boundary_value_maps(
     u = depvar(u_, s)
     args = ivs(u, s)
     j = findfirst(isequal(x_), args)
+    u_indexmap = Dict(x => i for (i, x) in enumerate(args))
     IIold = II
     # We need to construct a new index in case the value at the boundary appears in an equation one dimension lower
     II = newindex(u_, II, s, indexmap)
@@ -295,7 +301,10 @@ function boundary_value_maps(
             filter(r -> !isequal(r.first, hrule.first), depvarderivbcmaps); hrule
         ]
     end
-    depvarbcmaps = [v_ => s.discvars[depvar(v_, s)][II] for v_ in [u_; othervars]]
+    depvarbcmaps = [
+        v_ => s.discvars[depvar(v_, s)][Idx(II, s, depvar(v_, s), u_indexmap)]
+            for v_ in [u_; othervars]
+    ]
 
     # Only make a map if the integral will actually come out to the same number of dimensions as the boundary value
     integralvs = unwrap.(
