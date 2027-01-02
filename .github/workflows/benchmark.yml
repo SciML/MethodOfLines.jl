@@ -25,3 +25,5 @@ jobs:
           tune: "true"
           extra-pkgs: "ModelingToolkit,DomainSets,SciMLBase,OrdinaryDiffEqSSPRK,StableRNGs"
           job-summary: "${{ github.event.pull_request.head.repo.fork }}"
+          # Saved on every run but rarely reused: a PR can only restore its own earlier runs.
+          cache: 'false'
