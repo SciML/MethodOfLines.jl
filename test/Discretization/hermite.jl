@@ -434,48 +434,38 @@ end
     @test occursin(r"\(v\(t\)\)\[1(:\d+)?\]", v2) && occursin(r"\(v\(t\)\)\[3(:\d+)?\]", v2)
 end
 
-@testset "HermiteScheme preserves conservative mixed fluxes" begin
-    @parameters t x y
+_hermite_opaque_profile(x) = 0.75 * x
+@register_symbolic _hermite_opaque_profile(x)
+
+@testset "HermiteScheme with should_transform = false preserves get_discrete and callbacks" begin
+    @parameters t x
     @variables u(..) v(..)
     Dt = Differential(t)
     Dx = Differential(x)
-    Dy = Differential(y)
-    U = u(t, x, y)
-    V = v(t, x, y)
-    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 2pi), y ∈ Interval(0.0, 2pi)]
+    U = u(t, x)
+    V = v(t, x)
+    domains = [t ∈ Interval(0.0, 0.1), x ∈ Interval(0.0, 1.0)]
     bcs = [
-        u(0, x, y) ~ sin(x) * cos(y), v(0, x, y) ~ cos(x) * cos(y),
-        u(t, 0, y) ~ u(t, 2pi, y), v(t, 0, y) ~ v(t, 2pi, y),
-        u(t, x, 0) ~ exp(-t) * sin(x) * cos(y),
-        u(t, x, 2pi) ~ exp(-t) * sin(x) * cos(y),
-        v(t, x, 0) ~ cos(x) * cos(y), v(t, x, 2pi) ~ cos(x) * cos(y),
+        u(0, x) ~ 0.0, v(0, x) ~ 0.0,
+        u(t, 0) ~ u(t, 1), v(t, 0) ~ v(t, 1),
     ]
     @named pdesys = PDESystem(
-        [Dt(U) ~ Dx(Dx(U) * Dx(V) * (Dy^2)(V)), Dt(V) ~ 0],
-        bcs, domains, [t, x, y], [U, V]
+        [Dt(U) ~ (Dx^2)(U) + Dx(_hermite_opaque_profile(x)), Dt(V) ~ 0],
+        bcs, domains, [t, x], [U, V]
     )
-    ygrid = [2pi * (j / 16)^1.2 for j in 0:16]
+    cb = MOLDiscCallback((s, p) -> p, 0.75, Symbolics.unwrap(Dx(_hermite_opaque_profile(x))))
     disc = MOLFiniteDifference(
-        [x => 17, y => ygrid], t; should_transform = false,
-        advection_scheme = HermiteScheme(deriv_var = [(u, x) => v])
+        [x => 17], t; should_transform = false,
+        advection_scheme = HermiteScheme(deriv_var = u => v),
+        callbacks = [cb]
     )
-    sys, _ = symbolic_discretize(pdesys, disc)
-    target = only(
-        filter(
-            eq -> occursin("Differential(t, 1)((u(t))[9, 3])", string(eq)),
-            equations(sys)
-        )
-    )
-    unknowns = ModelingToolkit.get_unknowns(sys)
-    xgrid = range(0, 2pi, length = 17)
-    ugrid = [sin(xi) * cos(yi) for xi in xgrid, yi in ygrid]
-    vgrid = [cos(xi) * cos(yi) for xi in xgrid, yi in ygrid]
-    uvar = only(filter(w -> string(w) == "u(t)", unknowns))
-    vvar = only(filter(w -> string(w) == "v(t)", unknowns))
-    rules = Dict{Any, Any}(uvar => ugrid, vvar => vgrid, Dt(uvar[9, 3]) => 0)
-    valued = Symbolics.substitute(target.lhs, rules)
-    rate = -Symbolics.symbolic_to_float(valued)
-    @test isapprox(rate, -cos(ygrid[3])^3; rtol = 0.1)
+    grid = get_discrete(pdesys, disc)
+    @test length(grid[x]) == 17
+    prob = discretize(pdesys, disc)
+    sol = solve(prob; saveat = [0.1])
+    @test successful_retcode(sol)
+    u_final = sol[u(t, x)][end, :]
+    @test maximum(abs.(u_final .- 0.075)) < 1e-9
 end
 
 @testset "HermiteScheme automatic transformation picks the Dt(u) equation" begin

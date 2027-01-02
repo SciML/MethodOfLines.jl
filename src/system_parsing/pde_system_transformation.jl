@@ -9,9 +9,7 @@ function PDEBase.transform_pde_system!(
     )
     if disc isa MOLFiniteDifference
         if disc.advection_scheme isa HermiteScheme
-            disc.should_transform || return expand_unhandled_spatial_derivatives!(
-                v, boundarymap, sys; keep_direct_flux = true
-            )
+            disc.should_transform || return sys
         elseif !disc.should_transform || has_interfaces(boundarymap)
             return expand_unhandled_spatial_derivatives!(v, boundarymap, sys)
         end
@@ -93,30 +91,7 @@ function _has_transverse_derivative(ex, x, xs)
     return false
 end
 
-function _is_direct_derivative(ex, x, depvar_ops)
-    ex = safe_unwrap(ex)
-    iscall(ex) || return false
-    op = operation(ex)
-    op isa Differential || return false
-    isequal(op.x, x) && op.order == 1 || return false
-    arg = safe_unwrap(only(arguments(ex)))
-    return iscall(arg) && any(isequal(operation(arg)), depvar_ops)
-end
-
-function _has_direct_derivative(ex, x, depvar_ops)
-    ex = safe_unwrap(ex)
-    iscall(ex) || return false
-    op = operation(ex)
-    (op == *) || (op == /) || return false
-    for arg in arguments(ex)
-        _is_direct_derivative(arg, x, depvar_ops) && return true
-    end
-    return false
-end
-
-function expand_unhandled_spatial_derivatives!(
-        v, boundarymap, sys; keep_direct_flux = false
-    )
+function expand_unhandled_spatial_derivatives!(v, boundarymap, sys)
     rewrite = SymbolicUtils.Rewriters.Postwalk() do ex
         iscall(ex) || return nothing
         op = operation(ex)
@@ -125,8 +100,6 @@ function expand_unhandled_spatial_derivatives!(
         nllap = nonlinlap_check(arg, op)
         if nllap !== nothing
             _has_transverse_derivative(nllap, op.x, v.x̄) || return nothing
-        elseif keep_direct_flux && _has_direct_derivative(arg, op.x, v.depvar_ops)
-            return nothing
         end
         while iscall(arg) && operation(arg) isa Differential
             any(isequal(operation(arg).x), v.x̄) || break
