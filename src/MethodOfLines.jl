@@ -23,7 +23,7 @@ import Setfield
 import StaticArrays
 using StaticArrays: SVector
 import Interpolations
-using Interpolations: Gridded, Linear, interpolate
+using Interpolations: Gridded, Linear, interpolate!
 import Latexify
 using Latexify: latexify
 import PrecompileTools
